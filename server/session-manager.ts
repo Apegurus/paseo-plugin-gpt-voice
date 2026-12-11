@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+
+type PaseoApi = PluginHandlerContext["paseo"];
 import {
   VOICE_CONTEXT_SYNC_KIND,
   VOICE_TRANSCRIPT_KIND,
