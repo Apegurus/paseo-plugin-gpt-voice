@@ -231,6 +231,7 @@ export class VoiceSessionManager {
         supportsMcpServers: agent.capabilities?.supportsMcpServers ?? false,
         commands,
         earlierTurnsOmitted: initialBriefing.earlierTurnsOmitted,
+        truncatedMessages: initialBriefing.truncatedMessages,
       });
 
       const transport = await this.transportAdapter.open({
@@ -665,6 +666,7 @@ export class VoiceSessionManager {
       briefText: startup.briefText,
       estimatedTokens: startup.estimatedTokens,
       earlierTurnsOmitted: startup.earlierTurnsOmitted,
+      truncatedMessages: startup.truncatedMessages,
       workState,
       epoch: tailPage.epoch,
       maxSeq: tailPage.window.maxSeq,

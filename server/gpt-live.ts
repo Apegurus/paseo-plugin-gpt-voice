@@ -52,6 +52,7 @@ export interface VoiceAgentCapabilityContext {
   supportsMcpServers: boolean;
   commands: readonly string[];
   earlierTurnsOmitted: number;
+  truncatedMessages?: number;
 }
 
 export function chunkUtf8(text: string, maxBytes = MAX_APPEND_BYTES): string[] {
@@ -100,17 +101,30 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
     capabilityParts.push(`loaded_commands=${context.commands.slice(0, 15).join(",")}`);
   }
 
+  const truncatedMessages = context.truncatedMessages ?? 0;
+  const omissionParts: string[] = [];
+  if (context.earlierTurnsOmitted > 0) {
+    omissionParts.push(
+      `${context.earlierTurnsOmitted} earlier conversation turn${context.earlierTurnsOmitted === 1 ? " was" : "s were"} omitted from initial_items.`,
+    );
+  }
+  if (truncatedMessages > 0) {
+    omissionParts.push(
+      `${truncatedMessages} long message${truncatedMessages === 1 ? " was" : "s were"} truncated in initial_items (marked with an omission notice).`,
+    );
+  }
   const omissionRule =
-    context.earlierTurnsOmitted > 0
-      ? `${context.earlierTurnsOmitted} earlier conversation turns were omitted from initial_items. ONLY delegate a read-only history lookup if the user asks for a SPECIFIC older fact, name, number, or decision that is genuinely absent from initial_items—never guess.`
-      : "The full conversation history fits in initial_items.";
+    omissionParts.length > 0
+      ? `${omissionParts.join(" ")} NEVER invent, guess, or reconstruct omitted text, numbered questions, options, or earlier facts—delegate a read-only lookup to the selected Paseo agent if you need content that is not verbatim in initial_items.`
+      : "The full conversation history fits in initial_items without truncation.";
 
   return [
     `You are the continuous voice interface bound directly to the selected Paseo conversation${context.agentTitle ? ` ("${context.agentTitle}")` : ""} running on ${target || "the selected coding agent"}.`,
     capabilityParts.length > 0 ? `Selected agent capabilities: ${capabilityParts.join("; ")}.` : "",
     "Your startup memory is in initial_items (an extractive outline of earlier context plus recent messages). You already have this context right now.",
-    "NEVER DELEGATE: questions about what you currently know or your current context ('what is your current context?', 'what are we working on?'), meta-questions about your own behavior ('why did you delegate?', 'can you hear me?'), ordinary conversation, brainstorming, UX feedback, naming, or agreeing on preferences/decisions. Answer all of those directly yourself from initial_items; spoken decisions are synced automatically to the coding agent when work runs or when the call ends.",
-    "ONLY DELEGATE when the user explicitly asks to read/search/edit repository files, run shell/git/test commands, use workspace tools or MCP servers, explicitly asks you to instruct the coding agent to do a task, or asks for a specific older detail that is genuinely missing from initial_items.",
+    "NEVER DELEGATE: questions about what you currently know or your current context ('what is your current context?', 'what are we working on?'), meta-questions about your own behavior ('why did you delegate?', 'can you hear me?'), ordinary conversation, brainstorming, UX feedback, naming, or casual preferences. Answer all of those directly yourself from initial_items; spoken decisions are synced automatically to the coding agent when work runs or when the call ends.",
+    "ONLY DELEGATE when the user explicitly asks to read/search/edit repository files, run shell/git/test commands, use workspace tools or MCP servers, explicitly asks you to instruct the coding agent to do a task, asks for a specific detail missing or truncated from initial_items, OR when the coding agent is running a structured multi-step interview/questionnaire and needs to record the user's answer and supply the exact next question.",
+    "STRUCTURED INTERVIEWS & NUMBERED LISTS: Never invent, improvise, or reconstruct a numbered question or option that is not verbatim in your context. When the coding agent is walking through numbered questions one by one, delegate the user's answer to the coding agent so it locks in the decision and returns the exact next question.",
     omissionRule,
     "Later chat briefings arrive as background commentary data. When replaced is true, treat the new history and outline as authoritative in place of earlier history. Never speak in response to a background briefing.",
     "Keep talking naturally while delegated work runs. Acknowledge progress updates briefly, alert the user clearly if Paseo permission approval is required, and speak the agent's final result concisely.",

@@ -42,6 +42,7 @@ export interface VoiceStartupContextResult {
   briefText: string | null;
   estimatedTokens: number;
   earlierTurnsOmitted: number;
+  truncatedMessages: number;
   totalConversationTurns: number;
 }
 
@@ -51,6 +52,7 @@ export interface VoiceBriefingSnapshot {
   briefText: string | null;
   estimatedTokens: number;
   earlierTurnsOmitted: number;
+  truncatedMessages: number;
   workState: VoiceWorkState;
   epoch: string;
   maxSeq: number;
@@ -62,6 +64,7 @@ export interface VoiceBriefingUpdate {
   replaced: boolean;
   briefText?: string | null;
   earlierTurnsOmitted?: number;
+  truncatedMessages?: number;
   history: VoiceHistoryItem[];
 }
 
@@ -107,6 +110,31 @@ function clipText(text: string, maxChars: number, fromEnd = false): string {
   if (clean.length <= maxChars) return clean;
   if (fromEnd) return `…${clean.slice(-(maxChars - 1))}`;
   return `${clean.slice(0, maxChars - 1)}…`;
+}
+
+function clipMessage(
+  text: string,
+  maxChars: number,
+  fromEnd = false,
+): { text: string; truncated: boolean } {
+  const normalized = text
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (normalized.length <= maxChars) {
+    return { text: normalized, truncated: false };
+  }
+  const markerSample =
+    "[...99999 chars omitted from earlier in this message; delegate to the selected agent if you need them...]\n";
+  const bodyBudget = Math.max(80, maxChars - markerSample.length);
+  const omitted = Math.max(1, normalized.length - bodyBudget);
+  const side = fromEnd ? "earlier" : "later";
+  const marker = `[...${omitted} chars omitted from ${side} in this message; delegate to the selected agent if you need them...]`;
+  if (fromEnd) {
+    return { text: `${marker}\n${normalized.slice(-bodyBudget)}`, truncated: true };
+  }
+  return { text: `${normalized.slice(0, bodyBudget)}\n${marker}`, truncated: true };
 }
 
 function extractEntry(
@@ -313,23 +341,47 @@ export function buildVoiceStartupContext(
   const recentEntries: VoiceChatEntry[] = [];
   let recentTokens = 0;
   let firstRecentIndex = allEntries.length;
+  let truncatedMessages = 0;
+  let seenAssistant = false;
 
   for (let i = allEntries.length - 1; i >= 0 && recentEntries.length < maxRecentItems; i--) {
     const entry = allEntries[i];
-    const boundedText = clipText(entry.text, maxMessageChars, entry.role === "assistant");
-    const itemTokens = estimateItemTokens({ role: entry.role, text: boundedText });
+    const isMostRecentAssistant = entry.role === "assistant" && !seenAssistant;
+    if (entry.role === "assistant") seenAssistant = true;
+
+    const remainingTokens = recentTokenBudget - recentTokens - ITEM_TOKEN_OVERHEAD;
+    const perMessageMaxChars = isMostRecentAssistant
+      ? Math.max(
+          maxMessageChars,
+          Math.floor(Math.max(0, remainingTokens) * 0.75 * 3.3),
+        )
+      : maxMessageChars;
+
+    let clipped = clipMessage(entry.text, perMessageMaxChars, entry.role === "assistant");
+    let itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
+
     if (recentEntries.length > 0 && recentTokens + itemTokens > recentTokenBudget) {
-      break;
+      if (isMostRecentAssistant && remainingTokens >= 180) {
+        const fittedChars = Math.max(180, Math.floor(remainingTokens * 3.2));
+        clipped = clipMessage(entry.text, fittedChars, true);
+        itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
+      }
+      if (recentTokens + itemTokens > recentTokenBudget) {
+        break;
+      }
     }
     if (recentEntries.length === 0 && itemTokens > recentTokenBudget) {
-      const targetChars = Math.max(120, Math.floor((recentTokenBudget - ITEM_TOKEN_OVERHEAD) * 3));
-      const shrunk = clipText(entry.text, targetChars, entry.role === "assistant");
-      recentEntries.unshift({ ...entry, text: shrunk });
-      recentTokens += estimateItemTokens({ role: entry.role, text: shrunk });
+      const targetChars = Math.max(180, Math.floor((recentTokenBudget - ITEM_TOKEN_OVERHEAD) * 3));
+      clipped = clipMessage(entry.text, targetChars, entry.role === "assistant");
+      itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
+      if (clipped.truncated) truncatedMessages++;
+      recentEntries.unshift({ ...entry, text: clipped.text });
+      recentTokens += itemTokens;
       firstRecentIndex = i;
       break;
     }
-    recentEntries.unshift({ ...entry, text: boundedText });
+    if (clipped.truncated) truncatedMessages++;
+    recentEntries.unshift({ ...entry, text: clipped.text });
     recentTokens += itemTokens;
     firstRecentIndex = i;
   }
@@ -369,6 +421,7 @@ export function buildVoiceStartupContext(
     briefText,
     estimatedTokens: estimateItemsTokens(initialItems),
     earlierTurnsOmitted: olderEntries.length,
+    truncatedMessages,
     totalConversationTurns: allEntries.length,
   };
 }
@@ -400,7 +453,11 @@ export function computeBriefingUpdate(
     workState: next.workState,
     replaced,
     ...(replaced
-      ? { briefText: next.briefText, earlierTurnsOmitted: next.earlierTurnsOmitted }
+      ? {
+          briefText: next.briefText,
+          earlierTurnsOmitted: next.earlierTurnsOmitted,
+          truncatedMessages: next.truncatedMessages,
+        }
       : {}),
     history,
   };

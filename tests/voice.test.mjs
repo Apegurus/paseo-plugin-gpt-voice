@@ -331,6 +331,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
         briefText: startup.briefText,
         estimatedTokens: startup.estimatedTokens,
         earlierTurnsOmitted: startup.earlierTurnsOmitted,
+        truncatedMessages: startup.truncatedMessages,
         workState: "idle",
         epoch: "ep_1",
         maxSeq: 43,
@@ -342,6 +343,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
         briefText: null,
         estimatedTokens: 20,
         earlierTurnsOmitted: 0,
+        truncatedMessages: 0,
         workState: "idle",
         epoch: "ep_2",
         maxSeq: 2,
@@ -365,13 +367,62 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       supportsMcpServers: true,
       commands: ["verify", "plan"],
       earlierTurnsOmitted: 14,
+      truncatedMessages: 2,
     });
     assert.match(instructions, /permission_mode=Default Permissions/);
     assert.match(instructions, /tools=files,shell,git,tests,workspace_actions/);
     assert.match(instructions, /mcp=enabled/);
     assert.match(instructions, /loaded_commands=verify,plan/);
     assert.match(instructions, /14 earlier conversation turns were omitted/);
+    assert.match(instructions, /2 long messages were truncated in initial_items/);
+    assert.match(instructions, /STRUCTURED INTERVIEWS/);
     assert.match(instructions, /NEVER DELEGATE/);
+  });
+
+  it("allocates dynamic budget to long latest assistant reports and reports truncation truthfully", () => {
+    const longPreface = "Detailed environment audit paragraph with findings and metrics.\n".repeat(160);
+    const questionsSection = [
+      "## Alignment Interview Questions",
+      "1. Schedule targets: patch broken targets today (A) or defer (B)?",
+      "2. OrangutAI disabled tools: enable read_agent_conversation + Playbooks (A) or wait (B)?",
+      "3. Profile routing notes: add notes to all profiles (A) or main four only (B)?",
+      "4. Duplicate docs: consolidate into one guide (A) or keep separate (B)?",
+      "5. Handoff contracts: file-backed handoffs (A) or raw session dumps (B)?",
+      "6. Playbooks timing: activate after Release 6 (A) or test today (B)?",
+      "7. Hygiene sweep: dry-run cleanup list today (A) or defer (B)?",
+    ].join("\n\n");
+
+    const rows = [
+      { seq: 1, item: { type: "user_message", text: "Review everything and prepare a 7-question alignment interview." } },
+      { seq: 2, item: { type: "assistant_message", text: `${longPreface}\n${questionsSection}` } },
+    ];
+
+    const startup = buildVoiceStartupContext(rows, undefined, { recentTokenBudget: 2500 });
+    assert.equal(startup.earlierTurnsOmitted, 0);
+    assert.equal(startup.truncatedMessages, 1);
+    assert.ok(startup.estimatedTokens <= 2500 + 20);
+    const latestAssistant = startup.recentEntries.at(-1)?.text ?? "";
+    assert.match(latestAssistant, /chars omitted from earlier in this message/);
+    assert.match(latestAssistant, /1\. Schedule targets/);
+    assert.match(latestAssistant, /2\. OrangutAI disabled tools/);
+    assert.match(latestAssistant, /7\. Hygiene sweep/);
+
+    const instructions = buildVoiceInstructions({
+      agentTitle: "Alignment Interview",
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      cwd: "/projects/demo",
+      modeId: "full-access",
+      modeLabel: "Full access",
+      supportsToolInvocations: true,
+      supportsMcpServers: true,
+      commands: [],
+      earlierTurnsOmitted: startup.earlierTurnsOmitted,
+      truncatedMessages: startup.truncatedMessages,
+    });
+    assert.match(instructions, /1 long message was truncated in initial_items/);
+    assert.ok(!instructions.includes("fits in initial_items without truncation"));
+    assert.match(instructions, /NEVER invent, guess, or reconstruct omitted text/);
   });
 
   it("chunks UTF-8 delegation payloads safely under 480 bytes", () => {
