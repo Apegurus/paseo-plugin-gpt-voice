@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { execCommand } from "@getpaseo/plugin/server";
 import { resolveCliBinary, sanitizeErrorText } from "./auth";
-
-const execFileAsync = promisify(execFile);
 
 export interface AgentCancelResult {
   canceled: boolean;
@@ -17,18 +14,22 @@ export function createPaseoCliCanceler(options?: {
   paseoBin?: string;
   daemonHome?: string;
   timeoutMs?: number;
+  execImpl?: typeof execCommand;
 }): AgentCanceler {
   const paseoBin = options?.paseoBin ?? resolveCliBinary("paseo", process.env.PASEO_VOICE_CLI_BIN);
   const timeoutMs = options?.timeoutMs ?? 15_000;
+  const runExec = options?.execImpl ?? execCommand;
 
   return {
     async cancel(agentId) {
-      const daemonHome = options?.daemonHome ?? process.env.PASEO_VOICE_DAEMON_HOME;
+      const daemonHome =
+        options?.daemonHome ??
+        process.env.PASEO_VOICE_DAEMON_HOME?.trim() ??
+        process.env.PASEO_HOME?.trim();
       const args = daemonHome ? ["--home", daemonHome, "stop", agentId] : ["stop", agentId];
       try {
-        await execFileAsync(paseoBin, args, {
+        await runExec(paseoBin, args, {
           timeout: timeoutMs,
-          windowsHide: true,
           env: process.env,
         });
         return {

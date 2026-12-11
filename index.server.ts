@@ -30,6 +30,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(voiceListVoicesRpc, () => listAvailableVoices());
 
   server.handle(voiceEventsSubscription, (input, { push, signal }) => {
+    if (signal.aborted) return;
     const unsubscribe = manager.subscribe(input.agentId, push);
     signal.addEventListener("abort", unsubscribe, { once: true });
   });

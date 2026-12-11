@@ -6,16 +6,20 @@ import {
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
+  TextInput,
   useToast,
 } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { voiceListVoicesRpc } from "../shared/contracts";
 import {
   DEFAULT_GPT_VOICE_SETTINGS,
+  DEFAULT_VOICE_BEHAVIOR_PROMPT,
+  MAX_CUSTOM_INSTRUCTIONS_CHARS,
   VOICE_PRESET_OPTIONS,
   gptVoiceSettings,
+  type ActiveTurnBehavior,
   type GptVoiceSettings,
 } from "../shared/settings";
 
@@ -24,6 +28,11 @@ const TOKEN_BUDGET_OPTIONS = [
   { label: "Balanced (~2,500 recent tokens, default)", value: "2500" },
   { label: "Extended (~3,500 recent tokens)", value: "3500" },
 ] as const;
+
+const BUSY_BEHAVIOR_OPTIONS: ReadonlyArray<{ label: string; value: ActiveTurnBehavior }> = [
+  { label: "Queue behind active turn (default)", value: "queue" },
+  { label: "Steer active turn immediately", value: "steer" },
+];
 
 export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const settings = useSettings(gptVoiceSettings);
@@ -109,6 +118,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   }
 
   const activeRevision = draftRevision ?? settings.revision;
+  const hasRevisionConflict = dirty && syncedRevision !== null && draftRevision !== syncedRevision;
   const voiceOptions =
     voicesQuery.data?.voices && voicesQuery.data.voices.length > 0
       ? voicesQuery.data.voices
@@ -126,6 +136,17 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
       toast.show("GPT Voice settings saved", { variant: "success" });
     }
   };
+
+  const handleReloadLatest = () => {
+    if (readyValues && syncedRevision !== null) {
+      setDraft(readyValues);
+      setDraftRevision(syncedRevision);
+      setDirty(false);
+      toast.show("Loaded latest host settings", { variant: "info" });
+    }
+  };
+
+  const customLen = draft.customInstructions.length;
 
   return (
     <ScrollView
@@ -159,6 +180,17 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(value) => update("syncContextOnHangup", value)}
           />
           <SettingsSelect
+            label="When coding agent is busy"
+            hint="How delegated voice requests behave if the selected coding agent is already mid-turn. Providers without steering fall back to queueing."
+            value={draft.activeTurnBehavior}
+            options={BUSY_BEHAVIOR_OPTIONS}
+            onValueChange={(value) => {
+              if (value === "queue" || value === "steer") {
+                update("activeTurnBehavior", value);
+              }
+            }}
+          />
+          <SettingsSelect
             label="Startup recent-history budget"
             hint="Estimated token budget for recent conversation turns seeded into GPT-Live alongside the extractive outline."
             value={String(draft.recentTokenBudget)}
@@ -173,8 +205,95 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
         </SettingsCard>
       </SettingsSection>
 
+      <SettingsSection title="Voice Instructions">
+        <SettingsCard>
+          <View style={{ padding: 14, gap: 10 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
+                Voice behavior prompt (optional)
+              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                {customLen} / {MAX_CUSTOM_INSTRUCTIONS_CHARS}
+              </Text>
+            </View>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
+              Leave empty to track the built-in default instructions. Customize tone, pacing,
+              language, or delegation preferences here—runtime agent binding, truncation safety,
+              and silent background-briefing rules are always appended automatically.
+            </Text>
+            <TextInput
+              multiline
+              numberOfLines={6}
+              maxLength={MAX_CUSTOM_INSTRUCTIONS_CHARS}
+              value={draft.customInstructions}
+              onChangeText={(text) => update("customInstructions", text)}
+              placeholder={DEFAULT_VOICE_BEHAVIOR_PROMPT}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              style={{
+                minHeight: 132,
+                padding: 10,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface1,
+                color: theme.colors.foreground,
+                fontSize: 12,
+                lineHeight: 18,
+                textAlignVertical: "top",
+              }}
+            />
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <Pressable
+                onPress={() => update("customInstructions", DEFAULT_VOICE_BEHAVIOR_PROMPT)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  backgroundColor: theme.colors.surface2,
+                }}
+              >
+                <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+                  Load built-in default into editor
+                </Text>
+              </Pressable>
+              {draft.customInstructions.trim().length > 0 && (
+                <Pressable
+                  onPress={() => update("customInstructions", "")}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 8,
+                    backgroundColor: theme.colors.surface2,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+                    Clear (use built-in default)
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection title="Save">
         <SettingsCard>
+          {hasRevisionConflict && (
+            <SettingsAction
+              label="Host settings changed externally"
+              hint="Reload the latest saved revision before saving your edits."
+              actionLabel="Reload latest"
+              disabled={settings.saving}
+              onPress={handleReloadLatest}
+            />
+          )}
           <SettingsAction
             label="Save changes"
             hint={dirty ? "Unsaved changes apply to your next voice call." : "All changes saved."}

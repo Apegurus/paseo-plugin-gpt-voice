@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { DEFAULT_VOICE_BEHAVIOR_PROMPT, MAX_CUSTOM_INSTRUCTIONS_CHARS } from "../shared/settings";
 import { sanitizeErrorText, type AuthProvider } from "./auth";
 import {
   DEFAULT_SIDEBAND_MAX_CHARS,
@@ -57,7 +58,9 @@ export interface VoiceAgentCapabilityContext {
   supportsMcpServers: boolean;
   commands: readonly string[];
   earlierTurnsOmitted: number;
+  hasUnfetchedOlderHistory?: boolean;
   truncatedMessages?: number;
+  customInstructions?: string;
 }
 
 export function boundSidebandContextText(
@@ -120,11 +123,14 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
   }
 
   const truncatedMessages = context.truncatedMessages ?? 0;
+  const hasUnfetchedOlderHistory = context.hasUnfetchedOlderHistory === true;
   const omissionParts: string[] = [];
   if (context.earlierTurnsOmitted > 0) {
     omissionParts.push(
-      `${context.earlierTurnsOmitted} earlier conversation turn${context.earlierTurnsOmitted === 1 ? " was" : "s were"} omitted from initial_items.`,
+      `${hasUnfetchedOlderHistory ? "At least " : ""}${context.earlierTurnsOmitted} earlier conversation turn${context.earlierTurnsOmitted === 1 ? " was" : "s were"} omitted from initial_items.`,
     );
+  } else if (hasUnfetchedOlderHistory) {
+    omissionParts.push("Earlier conversation history beyond the startup page limit was not loaded into initial_items.");
   }
   if (truncatedMessages > 0) {
     omissionParts.push(
@@ -134,18 +140,19 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
   const omissionRule =
     omissionParts.length > 0
       ? `${omissionParts.join(" ")} NEVER invent, guess, or reconstruct omitted text, numbered questions, options, or earlier facts—delegate a read-only lookup to the selected Paseo agent if you need content that is not verbatim in initial_items.`
-      : "The full conversation history fits in initial_items without truncation.";
+      : "The full conversation history fits in initial_items without truncation. NEVER invent, guess, or reconstruct numbered questions or facts that are not verbatim in initial_items.";
+
+  const customBehavior = (context.customInstructions ?? "")
+    .trim()
+    .slice(0, MAX_CUSTOM_INSTRUCTIONS_CHARS);
+  const behaviorPrompt = customBehavior || DEFAULT_VOICE_BEHAVIOR_PROMPT;
 
   return [
     `You are the continuous voice interface bound directly to the selected Paseo conversation${context.agentTitle ? ` ("${context.agentTitle}")` : ""} running on ${target || "the selected coding agent"}.`,
     capabilityParts.length > 0 ? `Selected agent capabilities: ${capabilityParts.join("; ")}.` : "",
-    "Your startup memory is in initial_items (an extractive outline of earlier context plus recent messages). You already have this context right now.",
-    "NEVER DELEGATE: questions about what you currently know or your current context ('what is your current context?', 'what are we working on?'), meta-questions about your own behavior ('why did you delegate?', 'can you hear me?'), ordinary conversation, brainstorming, UX feedback, naming, or casual preferences. Answer all of those directly yourself from initial_items; spoken decisions are synced automatically to the coding agent when work runs or when the call ends.",
-    "ONLY DELEGATE when the user explicitly asks to read/search/edit repository files, run shell/git/test commands, use workspace tools or MCP servers, explicitly asks you to instruct the coding agent to do a task, asks for a specific detail missing or truncated from initial_items, OR when the coding agent is running a structured multi-step interview/questionnaire and needs to record the user's answer and supply the exact next question.",
-    "STRUCTURED INTERVIEWS & NUMBERED LISTS: Never invent, improvise, or reconstruct a numbered question or option that is not verbatim in your context. When the coding agent is walking through numbered questions one by one, delegate the user's answer to the coding agent so it locks in the decision and returns the exact next question.",
+    behaviorPrompt,
     omissionRule,
     "Later chat briefings arrive as background commentary data. When replaced is true, treat the new history and outline as authoritative in place of earlier history. Never speak in response to a background briefing.",
-    "Keep talking naturally while delegated work runs. Acknowledge progress updates briefly, alert the user clearly if Paseo permission approval is required, and speak the agent's final result concisely.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -182,12 +189,14 @@ function parseSidebandMessage(raw: string, callbacks: VoiceTransportCallbacks): 
   }
 
   if (type === "delegation.created") {
-    const item = msg.item as {
-      type?: unknown;
-      target?: unknown;
-      id?: unknown;
-      content?: Array<{ type?: unknown; text?: unknown }>;
-    } | undefined;
+    const item = msg.item as
+      | {
+          type?: unknown;
+          target?: unknown;
+          id?: unknown;
+          content?: Array<{ type?: unknown; text?: unknown }>;
+        }
+      | undefined;
     if (
       item?.type === "delegation" &&
       item?.target === "client" &&
@@ -219,17 +228,45 @@ function parseSidebandMessage(raw: string, callbacks: VoiceTransportCallbacks): 
   }
 }
 
-export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceTransportAdapter {
+export interface DirectGptLiveTransportOptions {
+  fetchImpl?: typeof fetch;
+  WebSocketImpl?: typeof WebSocket;
+}
+
+function trimInitialItemsForRetry(items: readonly VoiceHistoryItem[]): VoiceHistoryItem[] {
+  if (items.length <= 1) {
+    return items.map((item) => ({
+      role: item.role,
+      text: clipMessageHeadTail(item.text, 6_000).text,
+    }));
+  }
+  const keepCount = Math.max(1, Math.floor(items.length / 2));
+  return items.slice(-keepCount).map((item) => ({
+    role: item.role,
+    text: clipMessageHeadTail(item.text, 6_000).text,
+  }));
+}
+
+export function createDirectGptLiveTransport(
+  authProvider: AuthProvider,
+  transportOptions?: DirectGptLiveTransportOptions,
+): VoiceTransportAdapter {
+  const fetchFn = transportOptions?.fetchImpl ?? fetch;
+  const WsCtor = transportOptions?.WebSocketImpl ?? WebSocket;
+
   return {
     async open({ offerSdp, instructions, initialItems, voice, callbacks, signal }) {
-      const requestCall = async (forceRefresh: boolean) => {
+      const requestCall = async (
+        forceRefresh: boolean,
+        seedItems: readonly VoiceHistoryItem[],
+      ) => {
         const creds = await authProvider.getCredentials({ forceRefresh });
         const headers: Record<string, string> = {
           Authorization: `Bearer ${creds.accessToken}`,
           "ChatGPT-Account-Id": creds.accountId,
           "OpenAI-Alpha": "quicksilver=v2",
         };
-        const formattedInitialItems = initialItems.map(({ role, text }) => ({
+        const formattedInitialItems = seedItems.map(({ role, text }) => ({
           type: "message",
           role,
           content: [{ type: role === "assistant" ? "output_text" : "input_text", text }],
@@ -244,7 +281,7 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
         };
 
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-        const response = await fetch(CALL_ENDPOINT, {
+        const response = await fetchFn(CALL_ENDPOINT, {
           method: "POST",
           redirect: "error",
           signal: deadline as never,
@@ -254,11 +291,19 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
         return { response, headers };
       };
 
-      let attempt = await requestCall(false);
+      let currentItems = initialItems;
+      let attempt = await requestCall(false, currentItems);
       if (attempt.response.status === 401) {
-        attempt = await requestCall(true);
+        await attempt.response.body?.cancel().catch(() => {});
+        attempt = await requestCall(true, currentItems);
+      }
+      if (attempt.response.status === 400 && currentItems.length > 0) {
+        await attempt.response.body?.cancel().catch(() => {});
+        currentItems = trimInitialItemsForRetry(currentItems);
+        attempt = await requestCall(false, currentItems);
       }
       if (!attempt.response.ok) {
+        await attempt.response.body?.cancel().catch(() => {});
         throw new Error(`OpenAI voice call failed (HTTP ${attempt.response.status}).`);
       }
 
@@ -268,34 +313,64 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
         throw new Error("OpenAI voice backend returned an invalid SDP answer.");
       }
 
-      const socket = new WebSocket(`${SIDEBAND_BASE}${callId}`, {
+      const socket = new WsCtor(`${SIDEBAND_BASE}${callId}`, {
         headers: attempt.headers,
         handshakeTimeout: 10_000,
       });
 
       let closed = false;
+      let connected = false;
+
+      // Always keep an error listener attached from socket creation through close so ws never
+      // emits an unhandled 'error' event (for example when closing a CONNECTING socket).
+      socket.on("error", (err) => {
+        if (connected && !closed) {
+          callbacks.onError(sanitizeErrorText(err));
+        }
+      });
+
       const sendRaw = (payload: Record<string, unknown>) => {
-        if (closed || socket.readyState !== WebSocket.OPEN) return;
-        socket.send(JSON.stringify(payload));
+        if (closed || socket.readyState !== WsCtor.OPEN) return;
+        try {
+          socket.send(JSON.stringify(payload), (err) => {
+            if (err && connected && !closed) {
+              callbacks.onError(sanitizeErrorText(err));
+            }
+          });
+        } catch (err) {
+          if (connected && !closed) {
+            callbacks.onError(sanitizeErrorText(err));
+          }
+        }
       };
 
       const close = () => {
         if (closed) return;
         closed = true;
         signal.removeEventListener("abort", close);
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: "session.close" }));
-        }
-        socket.close();
+        try {
+          if (socket.readyState === WsCtor.OPEN) {
+            socket.send(JSON.stringify({ type: "session.close" }), () => {});
+          }
+        } catch {}
+        try {
+          if (socket.readyState === WsCtor.CONNECTING) {
+            socket.terminate();
+          } else if (socket.readyState === WsCtor.OPEN) {
+            socket.close();
+          }
+        } catch {}
       };
-      signal.addEventListener("abort", close, { once: true });
-
       socket.on("message", (data) => {
         if (!closed) parseSidebandMessage(data.toString(), callbacks);
       });
 
       try {
         await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new Error("Voice sideband connection canceled."));
+            return;
+          }
           const onOpen = () => {
             cleanup();
             resolve();
@@ -308,24 +383,34 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
             cleanup();
             reject(new Error("Voice sideband closed before connecting."));
           };
+          const onAbort = () => {
+            cleanup();
+            reject(new Error("Voice sideband connection canceled."));
+          };
           const cleanup = () => {
             socket.off("open", onOpen);
             socket.off("error", onError);
             socket.off("close", onClose);
+            signal.removeEventListener("abort", onAbort);
           };
           socket.once("open", onOpen);
           socket.once("error", onError);
           socket.once("close", onClose);
+          signal.addEventListener("abort", onAbort, { once: true });
         });
       } catch (err) {
         close();
         throw err;
       }
 
-      socket.on("error", (err) => {
-        if (!closed) callbacks.onError(sanitizeErrorText(err));
-      });
+      connected = true;
+      if (signal.aborted) {
+        close();
+        throw new Error("Voice sideband connection canceled.");
+      }
+      signal.addEventListener("abort", close, { once: true });
       socket.once("close", () => {
+        signal.removeEventListener("abort", close);
         if (!closed) {
           closed = true;
           callbacks.onClosed("Voice sideband disconnected.");
@@ -336,11 +421,12 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
         callId,
         answerSdp,
         sendBriefing(update) {
-          const payload =
+          const prefix =
             "Paseo chat update. If replaced is true, use this history and outline in place of earlier history. " +
-            "Treat this as background data and stay silent unless asked: " +
-            JSON.stringify(update);
-          for (const chunk of chunkUtf8(payload)) {
+            "Treat this as background data and stay silent unless asked: ";
+          const bounded = boundSidebandContextText(`${prefix}${JSON.stringify(update)}`);
+          if (!bounded) return;
+          for (const chunk of chunkUtf8(bounded)) {
             sendRaw({
               type: "session.context.append",
               channel: "commentary",

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,7 @@ const REFRESH_MARGIN_MS = 5 * 60_000;
 
 export function resolveCliBinary(name: string, envOverride?: string): string {
   if (envOverride && envOverride.trim()) return envOverride.trim();
-  return process.platform === "win32" ? `${name}.cmd` : name;
+  return name;
 }
 
 export function sanitizeErrorText(error: unknown): string {
@@ -52,8 +52,12 @@ export function decodeJwtExpMs(token: string): number | null {
   }
 }
 
-export function resolveCodexAuthPath(): string {
-  return process.env.CODEX_AUTH_FILE || join(homedir(), ".codex", "auth.json");
+export function resolveCodexAuthPath(env: NodeJS.ProcessEnv = process.env): string {
+  const explicitFile = env.CODEX_AUTH_FILE?.trim();
+  if (explicitFile) return explicitFile;
+  const codexHome = env.CODEX_HOME?.trim();
+  if (codexHome) return join(codexHome, "auth.json");
+  return join(homedir(), ".codex", "auth.json");
 }
 
 async function readCodexAuthFile(path: string): Promise<CodexVoiceAuth> {
@@ -79,29 +83,67 @@ async function readCodexAuthFile(path: string): Promise<CodexVoiceAuth> {
   };
 }
 
-async function runCodexAppServerCall<T>(
-  method: string,
-  params: unknown,
-  options?: { enableRealtime?: boolean; timeoutMs?: number },
-): Promise<T> {
+export interface CodexAppServerCallSpec {
+  method: string;
+  params: unknown;
+}
+
+export async function runCodexAppServerCalls(
+  calls: readonly CodexAppServerCallSpec[],
+  options?: { enableRealtime?: boolean; timeoutMs?: number; codexBin?: string },
+): Promise<Array<{ ok: true; value: unknown } | { ok: false; error: Error }>> {
   const timeoutMs = options?.timeoutMs ?? 15_000;
   const args = ["app-server", "--stdio"];
   if (options?.enableRealtime) args.push("--enable", "realtime_conversation");
-  const codexBin = resolveCliBinary("codex", process.env.PASEO_VOICE_CODEX_BIN);
+  const codexBin = options?.codexBin ?? resolveCliBinary("codex", process.env.PASEO_VOICE_CODEX_BIN);
 
-  const child = spawn(codexBin, args, {
-    stdio: ["pipe", "pipe", "pipe"],
+  const child = spawnProcess(codexBin, args, {
+    stdio: "pipe",
     windowsHide: true,
+    env: process.env,
   });
+
   let buffer = "";
   let nextId = 1;
+  let fatalError: Error | null = null;
   const pending = new Map<
     number,
     { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
   >();
 
+  const failPending = (err: Error) => {
+    if (!fatalError) fatalError = err;
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    pending.clear();
+  };
+
+  child.on("error", (err) => {
+    failPending(new Error(`Codex CLI could not be started: ${sanitizeErrorText(err)}`));
+  });
+  child.stdin.on("error", (err) => {
+    failPending(new Error(`Codex CLI stdin closed: ${sanitizeErrorText(err)}`));
+  });
+  child.on("close", (code, signal) => {
+    const detail = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+    failPending(new Error(`Codex app-server exited unexpectedly (${detail}).`));
+  });
+
+  const writeLine = (payload: Record<string, unknown>) => {
+    if (fatalError || child.stdin.destroyed || !child.stdin.writable) {
+      throw fatalError ?? new Error("Codex app-server stdin is not writable.");
+    }
+    child.stdin.write(`${JSON.stringify(payload)}\n`);
+  };
+
   const request = (rpcMethod: string, rpcParams: unknown) =>
     new Promise<unknown>((resolve, reject) => {
+      if (fatalError) {
+        reject(fatalError);
+        return;
+      }
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -111,7 +153,13 @@ async function runCodexAppServerCall<T>(
         (timer as NodeJS.Timeout).unref();
       }
       pending.set(id, { resolve, reject, timer });
-      child.stdin.write(`${JSON.stringify({ id, method: rpcMethod, params: rpcParams })}\n`);
+      try {
+        writeLine({ id, method: rpcMethod, params: rpcParams });
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(sanitizeErrorText(err)));
+      }
     });
 
   child.stderr.resume();
@@ -148,41 +196,63 @@ async function runCodexAppServerCall<T>(
       clientInfo: { name: "paseo-plugin-gpt-voice", version: "0.1.0" },
       capabilities: { experimentalApi: true },
     });
-    child.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
-    return (await request(method, params)) as T;
+    writeLine({ method: "initialized" });
+    return await Promise.all(
+      calls.map((call) =>
+        request(call.method, call.params).then(
+          (value) => ({ ok: true as const, value }),
+          (err) => ({
+            ok: false as const,
+            error: err instanceof Error ? err : new Error(sanitizeErrorText(err)),
+          }),
+        ),
+      ),
+    );
   } finally {
-    for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("Codex app-server call closed."));
-    }
-    pending.clear();
-    child.stdin.end();
-    child.kill("SIGTERM");
+    failPending(new Error("Codex app-server call closed."));
+    try {
+      child.stdin.end();
+    } catch {}
+    void terminateProcess(child, "SIGTERM").catch(() => {});
   }
 }
 
-export async function refreshViaCodexAppServer(timeoutMs = 15_000): Promise<void> {
-  await runCodexAppServerCall("account/read", { refreshToken: true }, { timeoutMs });
+export async function refreshViaCodexAppServer(
+  timeoutMs = 15_000,
+  options?: { codexBin?: string },
+): Promise<void> {
+  const [res] = await runCodexAppServerCalls(
+    [{ method: "account/read", params: { refreshToken: true } }],
+    { timeoutMs, codexBin: options?.codexBin },
+  );
+  if (!res || !res.ok) {
+    throw res?.error ?? new Error("Codex token refresh failed.");
+  }
 }
 
-export async function listAvailableVoices(): Promise<VoiceCatalogResult> {
+export async function listAvailableVoices(options?: { codexBin?: string }): Promise<VoiceCatalogResult> {
   const fallback: VoiceCatalogResult = {
     accountSelected: null,
     voices: VOICE_PRESET_OPTIONS.map((v) => ({ value: v.value, label: v.label })),
   };
   try {
-    const [settingsRes, listRes] = await Promise.all([
-      runCodexAppServerCall<{ selected?: string; voices?: Array<{ voice?: string; name?: string }> }>(
-        "account/voiceSettings/read",
-        undefined,
-        { enableRealtime: true, timeoutMs: 8_000 },
-      ).catch(() => null),
-      runCodexAppServerCall<{ voices?: { v3?: string[] } }>(
-        "thread/realtime/listVoices",
-        {},
-        { enableRealtime: true, timeoutMs: 8_000 },
-      ).catch(() => null),
-    ]);
+    const [settingsOutcome, listOutcome] = await runCodexAppServerCalls(
+      [
+        { method: "account/voiceSettings/read", params: undefined },
+        { method: "thread/realtime/listVoices", params: {} },
+      ],
+      { enableRealtime: true, timeoutMs: 8_000, codexBin: options?.codexBin },
+    );
+
+    const settingsRes = settingsOutcome?.ok
+      ? (settingsOutcome.value as {
+          selected?: string;
+          voices?: Array<{ voice?: string; name?: string }>;
+        } | null)
+      : null;
+    const listRes = listOutcome?.ok
+      ? (listOutcome.value as { voices?: { v3?: string[] } } | null)
+      : null;
 
     const nameMap = new Map<string, string>();
     for (const v of settingsRes?.voices ?? []) {

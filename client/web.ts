@@ -245,6 +245,11 @@ export async function createWebVoicePeer(options: {
       },
       interruptSpeech() {
         gate.interrupt();
+        try {
+          if (!closed && channel.readyState === "open") {
+            channel.send(JSON.stringify({ type: "response.cancel" }));
+          }
+        } catch {}
       },
       close,
     };

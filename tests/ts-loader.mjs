@@ -24,9 +24,16 @@ function resolveInstalled(pkgName) {
 
 const ZOD_URL = resolveInstalled("zod");
 const WS_URL = resolveInstalled("ws");
+const PASEO_SERVER_URL = resolveInstalled("@getpaseo/plugin/server");
 
 const PASEO_STUB_URL = `data:text/javascript,${encodeURIComponent(
-  "export const defineRpc = (c) => c; export const defineSubscription = (c) => c; export const defineSettings = (c) => c;",
+  "export const defineRpc = (c) => c; export const defineSubscription = (c) => c; export const defineSettings = (c) => c; export const settingsRpc = (id) => ({ read: { name: `${id}.read` }, write: { name: `${id}.write` }, reset: { name: `${id}.reset` } });",
+)}`;
+const RN_STUB_URL = `data:text/javascript,${encodeURIComponent(
+  'export const Platform = { OS: "web" };',
+)}`;
+const REACT_STUB_URL = `data:text/javascript,${encodeURIComponent(
+  "export const useSyncExternalStore = (_sub, snap) => snap();",
 )}`;
 
 registerHooks({
@@ -37,8 +44,17 @@ registerHooks({
     if (specifier === "ws" && WS_URL) {
       return { url: WS_URL, shortCircuit: true };
     }
+    if (specifier === "@getpaseo/plugin/server" && PASEO_SERVER_URL) {
+      return { url: PASEO_SERVER_URL, shortCircuit: true };
+    }
     if (specifier === "@getpaseo/plugin") {
       return { url: PASEO_STUB_URL, shortCircuit: true };
+    }
+    if (specifier === "react-native") {
+      return { url: RN_STUB_URL, shortCircuit: true };
+    }
+    if (specifier === "react") {
+      return { url: REACT_STUB_URL, shortCircuit: true };
     }
     if (
       (specifier.startsWith("./") || specifier.startsWith("../")) &&

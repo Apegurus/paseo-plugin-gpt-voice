@@ -1,3 +1,4 @@
+import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { Platform } from "react-native";
 import {
@@ -10,6 +11,7 @@ import {
   voiceStopRpc,
   voiceTranscriptEntrySchema,
 } from "./shared/contracts";
+import { DEFAULT_GPT_VOICE_SETTINGS, gptVoiceSettings } from "./shared/settings";
 import { GptVoiceSettingsScreen } from "./client/settings-screen";
 import { voiceClientStore } from "./client/voice-store";
 import {
@@ -20,19 +22,54 @@ import {
   VoiceTranscriptTimelineItem,
 } from "./client/voice-ui";
 
+const voiceSettingsRpc = settingsRpc(gptVoiceSettings.id);
+
+function readExplorerTabIds(layout: ReturnType<PluginClientContext["workspaceLayout"]>): string[] {
+  const explorerPane = layout.get().panes.find((p) => p.kind === "explorer");
+  return explorerPane ? [...explorerPane.tabIds] : [];
+}
+
+async function resolveAutoOpenExplorer(
+  rpc: <I, O>(contract: { name: string }, input: I) => Promise<O>,
+): Promise<boolean> {
+  if (Platform.OS !== "web") return false;
+  try {
+    const res = (await (
+      rpc as (
+        contract: typeof voiceSettingsRpc.read,
+        input: Record<string, never>,
+      ) => Promise<{ status: string; values?: { autoOpenExplorer?: boolean } }>
+    )(voiceSettingsRpc.read, {})) as {
+      status?: string;
+      values?: { autoOpenExplorer?: boolean };
+    };
+    if (res?.status === "ready" && typeof res.values?.autoOpenExplorer === "boolean") {
+      return res.values.autoOpenExplorer;
+    }
+  } catch {}
+  return DEFAULT_GPT_VOICE_SETTINGS.autoOpenExplorer;
+}
+
 export default function contribute(client: PluginClientContext) {
   voiceClientStore.setExplorerBridge({
     open(workspaceId, intent) {
       const layout = client.workspaceLayout(workspaceId);
       const wasHidden = !layout.get().explorer.visible;
+      const priorTabIds = readExplorerTabIds(layout);
       layout.explorer.show();
       const loc = layout.open({ panelId: "voice" }, { placement: { type: "explorer" }, intent });
-      return { tabId: loc.tabId, wasHidden };
+      return { tabId: loc.tabId, wasHidden, priorTabIds };
     },
-    close(workspaceId, tabId, hideIfWasHidden) {
+    close(workspaceId, tabId, hideIfWasHidden, priorTabIds) {
       const layout = client.workspaceLayout(workspaceId);
       layout.close(tabId);
-      if (hideIfWasHidden) layout.explorer.hide();
+      if (!hideIfWasHidden) return;
+      const remainingTabIds = readExplorerTabIds(layout);
+      const priorSet = new Set(priorTabIds ?? []);
+      const userOpenedNewTab = remainingTabIds.some((id) => id !== tabId && !priorSet.has(id));
+      if (!userOpenedNewTab) {
+        layout.explorer.hide();
+      }
     },
   });
 
@@ -42,9 +79,9 @@ export default function contribute(client: PluginClientContext) {
     } else if (event.type === "transcript_delta") {
       voiceClientStore.applyLiveCaption(event.sessionId, event.role, event.fullText);
     } else if (event.type === "error") {
-      voiceClientStore.setRemoteError(event.message);
+      voiceClientStore.handleRemoteError(event.sessionId, event.message);
     } else if (event.type === "closed") {
-      voiceClientStore.setRemoteSession(null);
+      voiceClientStore.handleRemoteClosed(event.sessionId);
     }
   });
 
@@ -90,29 +127,14 @@ export default function contribute(client: PluginClientContext) {
     Component: VoiceContextSyncTimelineItem,
   });
 
+  // Hide the raw [Voice Context Sync] user message; the server appends a single authoritative
+  // VOICE_CONTEXT_SYNC_KIND timeline card carrying the real turn count and timestamp.
   const stopSyncUserTransformer = client.addTimelineTransformer({
     id: "voice-context-sync-collapse",
     query: { itemType: "user_message" },
     transform({ item }) {
-      const text = item.text.trim();
-      if (!text.startsWith(VOICE_CONTEXT_SYNC_PREFIX)) return undefined;
-      const firstLine = text.split("\n")[0] ?? "";
-      const sessionMatch = /session=([^\s]+)/.exec(firstLine);
-      return {
-        items: [
-          {
-            type: "plugin",
-            kind: VOICE_CONTEXT_SYNC_KIND,
-            version: 1,
-            data: {
-              sessionId: sessionMatch?.[1] ?? "unknown",
-              syncedTurns: 1,
-              summaryPreview: "Spoken context handed off to agent",
-              syncedAt: new Date().toISOString(),
-            },
-          },
-        ],
-      };
+      if (!item.text.trimStart().startsWith(VOICE_CONTEXT_SYNC_PREFIX)) return undefined;
+      return { items: [] };
     },
   });
 
@@ -135,11 +157,14 @@ export default function contribute(client: PluginClientContext) {
         await voiceClientStore.stopActive((input) => rpc(voiceStopRpc, input));
         return;
       }
+      const autoOpenExplorer = await resolveAutoOpenExplorer(
+        rpc as unknown as <I, O>(contract: { name: string }, input: I) => Promise<O>,
+      );
       await voiceClientStore.startForAgent(
         agent.id,
         (input) => rpc(voiceStartRpc, input),
         (input) => rpc(voiceStopRpc, input),
-        { autoOpenExplorer: Platform.OS === "web", workspaceId: workspace.id },
+        { autoOpenExplorer, workspaceId: workspace.id },
       );
     },
   });
@@ -154,11 +179,14 @@ export default function contribute(client: PluginClientContext) {
       if (snap.remoteSession?.agentId === agent.id) {
         await voiceClientStore.stopActive((input) => rpc(voiceStopRpc, input));
       } else {
+        const autoOpenExplorer = await resolveAutoOpenExplorer(
+          rpc as unknown as <I, O>(contract: { name: string }, input: I) => Promise<O>,
+        );
         await voiceClientStore.startForAgent(
           agent.id,
           (input) => rpc(voiceStartRpc, input),
           (input) => rpc(voiceStopRpc, input),
-          { autoOpenExplorer: Platform.OS === "web", workspaceId: workspace.id },
+          { autoOpenExplorer, workspaceId: workspace.id },
         );
       }
     },

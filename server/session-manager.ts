@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-
-type PaseoApi = PluginHandlerContext["paseo"];
 import {
   VOICE_CONTEXT_SYNC_KIND,
   VOICE_TRANSCRIPT_KIND,
@@ -20,8 +18,10 @@ import {
   buildVoiceStartupContext,
   computeBriefingUpdate,
   extractLatestAssistantReply,
+  isVoiceContextSyncAck,
   normalizePromptText,
   type RawTimelineRow,
+  type RetirementRange,
   type VoiceBriefingSnapshot,
   type VoiceContextBudgetOptions,
 } from "./context";
@@ -32,8 +32,24 @@ import {
   type VoiceTransportSession,
 } from "./gpt-live";
 
+type PaseoApi = PluginHandlerContext["paseo"];
+
 const MAX_TIMELINE_PAGES = 5;
 const TIMELINE_PAGE_LIMIT = 120;
+const DELEGATION_WAIT_TIMEOUT_MS = 10 * 60_000;
+const MAX_TIMEOUT_CONTINUATIONS = 2;
+const MAX_STORED_TRANSCRIPT_ITEMS = 200;
+
+interface TranscriptRecord {
+  readonly seq: number;
+  readonly entry: VoiceTranscriptEntry;
+}
+
+interface CloseSummary {
+  contextSynced: boolean;
+  unsyncedTurns: number;
+  runningWorkLeftActive: boolean;
+}
 
 interface ActiveSession {
   readonly id: string;
@@ -50,17 +66,19 @@ interface ActiveSession {
   status: VoiceSessionStatus;
   workState: VoiceWorkState;
   pendingPermissions: Set<string>;
+  announcedPermissions: Set<string>;
   activeDelegations: number;
+  delegationGeneration: number;
   liveCaptionRole: "user" | "assistant" | null;
   liveCaptionText: string;
   lastError: string | null;
-  transcript: VoiceTranscriptEntry[];
-  lastSyncedTranscriptCount: number;
+  transcript: TranscriptRecord[];
+  lastSyncedTurnSeq: number;
   delegatedPrompts: Set<string>;
   seenDelegations: Set<string>;
-  persistedTurnIds: Set<string>;
   turnCounter: number;
   delegationTail: Promise<void>;
+  closingPromise: Promise<CloseSummary> | null;
   briefing: VoiceBriefingSnapshot | null;
   briefingTimer: ReturnType<typeof setTimeout> | null;
   briefingReading: boolean;
@@ -79,6 +97,7 @@ export interface VoiceSessionManagerOptions {
   canceler?: AgentCanceler;
   contextBudget?: VoiceContextBudgetOptions;
   readSettings?: () => Promise<GptVoiceSettings>;
+  delegationTimeoutMs?: number;
 }
 
 export class VoiceSessionManager {
@@ -86,21 +105,28 @@ export class VoiceSessionManager {
   private readonly canceler: AgentCanceler;
   private readonly contextBudget?: VoiceContextBudgetOptions;
   private readonly readSettings: () => Promise<GptVoiceSettings>;
+  private readonly delegationTimeoutMs: number;
   private sessions = new Map<string, ActiveSession>();
   private agentToSession = new Map<string, string>();
   private subscribers = new Set<Subscriber>();
+  private startingAgentId: string | null = null;
+  private disposed = false;
 
   constructor(transportAdapter: VoiceTransportAdapter, options?: VoiceSessionManagerOptions) {
     this.transportAdapter = transportAdapter;
     this.canceler = options?.canceler ?? createPaseoCliCanceler();
     this.contextBudget = options?.contextBudget;
     this.readSettings = options?.readSettings ?? (async () => DEFAULT_GPT_VOICE_SETTINGS);
+    this.delegationTimeoutMs = options?.delegationTimeoutMs ?? DELEGATION_WAIT_TIMEOUT_MS;
   }
 
   subscribe(agentId: string | undefined, push: (event: VoiceEvent) => Promise<void>): () => void {
     const sub: Subscriber = { agentId, push };
     this.subscribers.add(sub);
-    void push({ type: "snapshot", activeSession: this.getPrimaryActiveSnapshot() }).catch(() => {});
+    void push({
+      type: "snapshot",
+      activeSession: this.getSnapshotForSubscriber(agentId),
+    }).catch(() => {});
     return () => {
       this.subscribers.delete(sub);
     };
@@ -134,6 +160,18 @@ export class VoiceSessionManager {
     estimatedSeedTokens: number;
     earlierTurnsOmitted: number;
   }> {
+    if (this.disposed) {
+      throw new Error("Voice session manager has been disposed.");
+    }
+    if (this.startingAgentId) {
+      if (this.startingAgentId === input.agentId) {
+        throw new Error("A voice session is already connecting for this conversation.");
+      }
+      throw new Error(
+        `Voice is already starting on another conversation (${this.startingAgentId}). Wait or end that call before starting a new one.`,
+      );
+    }
+
     const existingForAgent = this.agentToSession.get(input.agentId);
     if (existingForAgent) {
       const existing = this.sessions.get(existingForAgent);
@@ -149,77 +187,86 @@ export class VoiceSessionManager {
       );
     }
 
-    const settings = await this.safeReadSettings();
-    const budget: VoiceContextBudgetOptions = {
-      ...this.contextBudget,
-      recentTokenBudget: this.contextBudget?.recentTokenBudget ?? settings.recentTokenBudget,
-    };
-
-    const handle = paseo.agents.ref(input.agentId);
-    const refreshed = await handle.refresh();
-    if (!refreshed?.agent) {
-      throw new Error(`Conversation agent ${input.agentId} was not found.`);
-    }
-    const agent = refreshed.agent;
-    const initialBriefing = await this.readBriefing(
-      paseo,
-      input.agentId,
-      agent.status,
-      agent.pendingPermissions.length,
-      budget,
-    );
-
-    const commands = await this.readLoadedCommands(handle);
-    const modeLabel =
-      agent.availableModes.find((m) => m.id === agent.currentModeId)?.label ??
-      agent.currentModeId ??
-      null;
-
-    const configuredVoice =
-      input.voice ??
-      (settings.voice && settings.voice !== "account-default" ? settings.voice : undefined);
-
-    const sessionId = `vs_${randomUUID().slice(0, 12)}`;
-    const session: ActiveSession = {
-      id: sessionId,
-      agentId: agent.id,
-      agentTitle: agent.title ?? null,
-      workspaceId: agent.workspaceId ?? null,
-      provider: agent.provider,
-      model: agent.runtimeInfo?.model ?? agent.model ?? null,
-      modeLabel,
-      providerSessionId: agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null,
-      abort: new AbortController(),
-      paseo,
-      transport: null,
-      status: "connecting",
-      workState: initialBriefing.workState,
-      pendingPermissions: new Set(agent.pendingPermissions.map((p) => p.id)),
-      activeDelegations: 0,
-      liveCaptionRole: null,
-      liveCaptionText: "",
-      lastError: null,
-      transcript: [],
-      lastSyncedTranscriptCount: 0,
-      delegatedPrompts: new Set(),
-      seenDelegations: new Set(),
-      persistedTurnIds: new Set(),
-      turnCounter: 0,
-      delegationTail: Promise.resolve(),
-      briefing: initialBriefing,
-      briefingTimer: null,
-      briefingReading: false,
-      briefingDirty: false,
-      unsubscribeTimeline: null,
-      unsubscribeAgent: null,
-      activeDelegationId: null,
-    };
-
-    this.sessions.set(sessionId, session);
-    this.agentToSession.set(agent.id, sessionId);
-    this.broadcastSnapshot();
-
+    this.startingAgentId = input.agentId;
+    let session: ActiveSession | null = null;
     try {
+      const settings = await this.safeReadSettings();
+      const budget: VoiceContextBudgetOptions = {
+        ...this.contextBudget,
+        recentTokenBudget: this.contextBudget?.recentTokenBudget ?? settings.recentTokenBudget,
+      };
+
+      const handle = paseo.agents.ref(input.agentId);
+      const refreshed = await handle.refresh();
+      if (!refreshed?.agent) {
+        throw new Error(`Conversation agent ${input.agentId} was not found.`);
+      }
+      const agent = refreshed.agent;
+      const initialBriefing = await this.readBriefing(
+        paseo,
+        input.agentId,
+        agent.status,
+        agent.pendingPermissions.length,
+        budget,
+        true,
+      );
+
+      const commands = await this.readLoadedCommands(handle);
+      const modeLabel =
+        agent.availableModes.find((m) => m.id === agent.currentModeId)?.label ??
+        agent.currentModeId ??
+        null;
+
+      const configuredVoice =
+        input.voice ??
+        (settings.voice && settings.voice !== "account-default" ? settings.voice : undefined);
+
+      if (this.disposed) {
+        throw new Error("Voice session manager was disposed while starting.");
+      }
+
+      const sessionId = `vs_${randomUUID().slice(0, 12)}`;
+      session = {
+        id: sessionId,
+        agentId: agent.id,
+        agentTitle: agent.title ?? null,
+        workspaceId: agent.workspaceId ?? null,
+        provider: agent.provider,
+        model: agent.runtimeInfo?.model ?? agent.model ?? null,
+        modeLabel,
+        providerSessionId: agent.runtimeInfo?.sessionId ?? agent.persistence?.sessionId ?? null,
+        abort: new AbortController(),
+        paseo,
+        transport: null,
+        status: "connecting",
+        workState: initialBriefing.workState,
+        pendingPermissions: new Set(agent.pendingPermissions.map((p) => p.id)),
+        announcedPermissions: new Set(),
+        activeDelegations: 0,
+        delegationGeneration: 0,
+        liveCaptionRole: null,
+        liveCaptionText: "",
+        lastError: null,
+        transcript: [],
+        lastSyncedTurnSeq: 0,
+        delegatedPrompts: new Set(),
+        seenDelegations: new Set(),
+        turnCounter: 0,
+        delegationTail: Promise.resolve(),
+        closingPromise: null,
+        briefing: initialBriefing,
+        briefingTimer: null,
+        briefingReading: false,
+        briefingDirty: false,
+        unsubscribeTimeline: null,
+        unsubscribeAgent: null,
+        activeDelegationId: null,
+      };
+
+      this.sessions.set(sessionId, session);
+      this.agentToSession.set(agent.id, sessionId);
+      this.broadcastSnapshot();
+
       const instructions = buildVoiceInstructions({
         agentTitle: session.agentTitle,
         provider: session.provider,
@@ -231,36 +278,51 @@ export class VoiceSessionManager {
         supportsMcpServers: agent.capabilities?.supportsMcpServers ?? false,
         commands,
         earlierTurnsOmitted: initialBriefing.earlierTurnsOmitted,
+        hasUnfetchedOlderHistory: initialBriefing.hasUnfetchedOlderHistory,
         truncatedMessages: initialBriefing.truncatedMessages,
+        customInstructions: settings.customInstructions,
       });
 
+      const activeSession = session;
       const transport = await this.transportAdapter.open({
         offerSdp: input.offerSdp,
         instructions,
         initialItems: initialBriefing.initialItems,
         voice: configuredVoice,
-        signal: session.abort.signal,
+        signal: activeSession.abort.signal,
         callbacks: {
-          onTranscriptDelta: (role, delta) => this.handleTranscriptDelta(session, role, delta),
-          onTranscriptDone: (role, text) => void this.handleTranscriptDone(session, role, text),
-          onDelegation: (delegation) => void this.handleDelegation(session, delegation),
-          onError: (message) => this.handleTransportError(session, message),
-          onClosed: (reason) => void this.handleTransportClosed(session, reason),
+          onTranscriptDelta: (role, delta) => this.handleTranscriptDelta(activeSession, role, delta),
+          onTranscriptDone: (role, text) => void this.handleTranscriptDone(activeSession, role, text),
+          onDelegation: (delegation) => void this.handleDelegation(activeSession, delegation),
+          onError: (message) => this.handleTransportError(activeSession, message),
+          onClosed: (reason) => void this.handleTransportClosed(activeSession, reason),
         },
       });
 
-      session.transport = transport;
-      session.status = "live";
-      this.attachWatchers(session);
+      if (
+        this.disposed ||
+        activeSession.status !== "connecting" ||
+        activeSession.abort.signal.aborted ||
+        !this.sessions.has(activeSession.id)
+      ) {
+        transport.close();
+        throw new Error("Voice session was stopped while connecting.");
+      }
+
+      activeSession.transport = transport;
+      activeSession.status = "live";
+      this.attachWatchers(activeSession);
       this.broadcastSnapshot();
+      // Catch up any chat updates that landed during the WebRTC handshake.
+      this.scheduleBriefingRefresh(activeSession);
 
       return {
-        sessionId: session.id,
-        agentId: session.agentId,
-        workspaceId: session.workspaceId,
-        provider: session.provider,
-        model: session.model,
-        providerSessionId: session.providerSessionId,
+        sessionId: activeSession.id,
+        agentId: activeSession.agentId,
+        workspaceId: activeSession.workspaceId,
+        provider: activeSession.provider,
+        model: activeSession.model,
+        providerSessionId: activeSession.providerSessionId,
         callId: transport.callId,
         answerSdp: transport.answerSdp,
         seededItems: initialBriefing.initialItems.length,
@@ -268,8 +330,15 @@ export class VoiceSessionManager {
         earlierTurnsOmitted: initialBriefing.earlierTurnsOmitted,
       };
     } catch (err) {
-      this.cleanupSession(session, "error", sanitizeErrorText(err));
-      throw err;
+      const cleanMessage = sanitizeErrorText(err);
+      if (session && this.sessions.has(session.id) && session.status !== "closed" && session.status !== "closing") {
+        this.cleanupSession(session, "error", cleanMessage);
+      }
+      throw new Error(cleanMessage);
+    } finally {
+      if (this.startingAgentId === input.agentId) {
+        this.startingAgentId = null;
+      }
     }
   }
 
@@ -287,35 +356,14 @@ export class VoiceSessionManager {
     if (!session) {
       return { stopped: true, contextSynced: false, unsyncedTurns: 0, runningWorkLeftActive: false };
     }
-
-    const settings = await this.safeReadSettings();
-    const wasWorking = session.workState === "working" || session.activeDelegations > 0;
-    const syncContext = input.syncContext ?? settings.syncContextOnHangup;
-    const cancelRunningWork = input.cancelRunningWork === true;
-
-    session.status = "closing";
-    this.detachWatchers(session);
-    session.transport?.close();
-    session.abort.abort();
-
-    let runningWorkLeftActive = wasWorking;
-    if (cancelRunningWork && wasWorking) {
-      const cancelResult = await this.canceler.cancel(session.agentId);
-      runningWorkLeftActive = !cancelResult.canceled;
-    }
-
-    const unsynced = session.transcript.slice(session.lastSyncedTranscriptCount);
-    let contextSynced = false;
-    if (syncContext && unsynced.length > 0) {
-      contextSynced = await this.syncUnsyncedVoiceContext(session, unsynced);
-    }
-
-    this.finalizeSession(session, "closed", "Voice call ended by user.");
+    const summary = await this.beginSessionClose(session, {
+      reason: "Voice call ended by user.",
+      syncContextOverride: input.syncContext,
+      cancelRunningWork: input.cancelRunningWork === true,
+    });
     return {
       stopped: true,
-      contextSynced,
-      unsyncedTurns: unsynced.length,
-      runningWorkLeftActive,
+      ...summary,
     };
   }
 
@@ -326,9 +374,14 @@ export class VoiceSessionManager {
     }
     const result = await this.canceler.cancel(session.agentId);
     if (result.canceled) {
-      if (session.activeDelegationId) {
+      session.delegationGeneration++;
+      const canceledDelegationId = session.activeDelegationId;
+      session.activeDelegationId = null;
+      session.pendingPermissions.clear();
+      session.announcedPermissions.clear();
+      if (canceledDelegationId) {
         session.transport?.sendDelegationContext(
-          session.activeDelegationId,
+          canceledDelegationId,
           "commentary",
           "The user canceled the running task on the coding agent.",
         );
@@ -352,10 +405,13 @@ export class VoiceSessionManager {
     session.pendingPermissions.add(requestId);
     session.workState = "awaiting_permission";
     const notice = `The coding agent needs your permission approval in Paseo for ${toolName || "an action"}. Use Paseo's approval card to allow or deny it.`;
-    if (session.activeDelegationId) {
-      session.transport?.sendDelegationContext(session.activeDelegationId, "speakable", notice);
-    } else {
-      session.transport?.sendSessionContext("speakable", notice);
+    if (!session.announcedPermissions.has(requestId)) {
+      session.announcedPermissions.add(requestId);
+      if (session.activeDelegationId) {
+        session.transport?.sendDelegationContext(session.activeDelegationId, "speakable", notice);
+      } else {
+        session.transport?.sendSessionContext("speakable", notice);
+      }
     }
     this.broadcast({
       type: "work_lifecycle",
@@ -371,6 +427,7 @@ export class VoiceSessionManager {
     const session = this.getLiveSessionForAgent(agentId);
     if (!session) return;
     session.pendingPermissions.delete(requestId);
+    session.announcedPermissions.delete(requestId);
     if (session.pendingPermissions.size === 0 && session.activeDelegations > 0) {
       session.workState = "working";
     } else if (session.pendingPermissions.size === 0) {
@@ -393,15 +450,22 @@ export class VoiceSessionManager {
   async onAgentTurnEnded(agentId: string, outcomeKind: string): Promise<void> {
     const session = this.getLiveSessionForAgent(agentId);
     if (!session) return;
-    this.scheduleBriefingRefresh(session);
     if (outcomeKind === "failed" && session.activeDelegations === 0) {
       session.workState = "failed";
       this.broadcastSnapshot();
+    } else if (outcomeKind !== "failed" && session.activeDelegations === 0 && session.pendingPermissions.size === 0) {
+      session.workState = "idle";
+      this.broadcastSnapshot();
     }
+    this.scheduleBriefingRefresh(session);
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.startingAgentId = null;
     for (const session of this.sessions.values()) {
+      session.status = "closed";
+      session.delegationGeneration++;
       this.detachWatchers(session);
       session.transport?.close();
       session.abort.abort();
@@ -411,10 +475,63 @@ export class VoiceSessionManager {
     this.subscribers.clear();
   }
 
+  private beginSessionClose(
+    session: ActiveSession,
+    options: {
+      reason: string;
+      syncContextOverride?: boolean;
+      cancelRunningWork: boolean;
+    },
+  ): Promise<CloseSummary> {
+    if (session.closingPromise) return session.closingPromise;
+
+    const wasWorking = session.workState === "working" || session.activeDelegations > 0;
+    // Transition synchronously before any await so concurrent stop() and handleTransportClosed()
+    // cannot both run teardown or double-sync context.
+    session.status = "closing";
+    session.delegationGeneration++;
+    this.detachWatchers(session);
+    session.transport?.close();
+    session.abort.abort();
+
+    session.closingPromise = (async () => {
+      const settings = await this.safeReadSettings();
+      const syncContext = options.syncContextOverride ?? settings.syncContextOnHangup;
+
+      let runningWorkLeftActive = wasWorking;
+      if (options.cancelRunningWork && wasWorking) {
+        const cancelResult = await this.canceler.cancel(session.agentId);
+        runningWorkLeftActive = !cancelResult.canceled;
+      }
+
+      const unsyncedRecords = session.transcript.filter((r) => r.seq > session.lastSyncedTurnSeq);
+      const unsyncedEntries = unsyncedRecords.map((r) => r.entry);
+      const maxUnsyncedSeq = unsyncedRecords.at(-1)?.seq ?? session.lastSyncedTurnSeq;
+      let contextSynced = false;
+      if (syncContext && unsyncedEntries.length > 0) {
+        contextSynced = await this.syncUnsyncedVoiceContext(
+          session,
+          unsyncedEntries,
+          maxUnsyncedSeq,
+        );
+      }
+
+      this.finalizeSession(session, "closed", options.reason);
+      return {
+        contextSynced,
+        unsyncedTurns: unsyncedEntries.length,
+        runningWorkLeftActive,
+      };
+    })();
+
+    return session.closingPromise;
+  }
+
   private async safeReadSettings(): Promise<GptVoiceSettings> {
     try {
       return await this.readSettings();
-    } catch {
+    } catch (err) {
+      console.warn(`[gpt-voice] failed to read settings, using defaults: ${sanitizeErrorText(err)}`);
       return DEFAULT_GPT_VOICE_SETTINGS;
     }
   }
@@ -433,7 +550,8 @@ export class VoiceSessionManager {
         .map((cmd) => (typeof cmd?.name === "string" ? cmd.name.trim() : ""))
         .filter(Boolean)
         .slice(0, 15);
-    } catch {
+    } catch (err) {
+      console.warn(`[gpt-voice] failed to read loaded commands: ${sanitizeErrorText(err)}`);
       return [];
     }
   }
@@ -459,6 +577,13 @@ export class VoiceSessionManager {
     return this.toSnapshot(this.getPrimaryActiveSession());
   }
 
+  private getSnapshotForSubscriber(agentId?: string): VoiceSessionSnapshot | null {
+    const primary = this.getPrimaryActiveSession();
+    if (!primary) return null;
+    if (agentId && primary.agentId !== agentId) return null;
+    return this.toSnapshot(primary);
+  }
+
   private toSnapshot(session: ActiveSession | null): VoiceSessionSnapshot | null {
     if (!session) return null;
     return {
@@ -478,7 +603,7 @@ export class VoiceSessionManager {
       liveCaptionRole: session.liveCaptionRole,
       liveCaptionText: session.liveCaptionText,
       lastError: session.lastError,
-      recentTranscript: session.transcript.slice(-20),
+      recentTranscript: session.transcript.slice(-20).map((r) => r.entry),
     };
   }
 
@@ -490,8 +615,8 @@ export class VoiceSessionManager {
   }
 
   private broadcastSnapshot(): void {
-    const activeSession = this.getPrimaryActiveSnapshot();
     for (const sub of this.subscribers) {
+      const activeSession = this.getSnapshotForSubscriber(sub.agentId);
       void sub.push({ type: "snapshot", activeSession }).catch(() => {});
     }
   }
@@ -510,7 +635,13 @@ export class VoiceSessionManager {
       }
       if (ev.event.type === "timeline") {
         const itemType = ev.event.item.type;
-        if (itemType === "user_message" || itemType === "assistant_message") {
+        if (itemType === "user_message") {
+          this.scheduleBriefingRefresh(session);
+        } else if (
+          itemType === "assistant_message" &&
+          session.workState !== "working" &&
+          session.activeDelegations === 0
+        ) {
           this.scheduleBriefingRefresh(session);
         }
       }
@@ -532,7 +663,9 @@ export class VoiceSessionManager {
                 : "idle";
         if (nextWorkState !== session.workState) {
           session.workState = nextWorkState;
-          this.scheduleBriefingRefresh(session);
+          if (nextWorkState !== "working") {
+            this.scheduleBriefingRefresh(session);
+          }
           this.broadcastSnapshot();
         }
       }
@@ -576,6 +709,8 @@ export class VoiceSessionManager {
         session.workState === "working" ? "running" : "idle",
         session.pendingPermissions.size,
         budget,
+        false,
+        session.briefing,
       );
       if (session.status !== "live" || session.abort.signal.aborted) return;
       const update = computeBriefingUpdate(session.briefing, next);
@@ -583,7 +718,9 @@ export class VoiceSessionManager {
       if (update) {
         session.transport?.sendBriefing(update);
       }
-    } catch {} finally {
+    } catch (err) {
+      console.warn(`[gpt-voice] briefing refresh failed: ${sanitizeErrorText(err)}`);
+    } finally {
       session.briefingReading = false;
       if (session.briefingDirty && session.status === "live") {
         this.scheduleBriefingRefresh(session);
@@ -597,6 +734,8 @@ export class VoiceSessionManager {
     agentStatus: string,
     pendingPermissionCount: number,
     budget?: VoiceContextBudgetOptions,
+    isInitial = true,
+    previous?: VoiceBriefingSnapshot | null,
   ): Promise<VoiceBriefingSnapshot> {
     const timeline = paseo.agents.ref(agentId).timeline;
     const tailPage = await timeline.refetch({
@@ -605,10 +744,15 @@ export class VoiceSessionManager {
       projection: "projected",
     });
 
-    const retired = new Set<number>();
-    const addRetirements = (list?: ReadonlyArray<{ seq: number; retireFromSeq: number }>) => {
+    const retirements: RetirementRange[] = [];
+    const seenRetirementKeys = new Set<string>();
+    const addRetirements = (list?: ReadonlyArray<RetirementRange>) => {
       for (const r of list ?? []) {
-        for (let seq = r.retireFromSeq; seq < r.seq; seq++) retired.add(seq);
+        const key = `${r.retireFromSeq}:${r.seq}`;
+        if (!seenRetirementKeys.has(key)) {
+          seenRetirementKeys.add(key);
+          retirements.push(r);
+        }
       }
     };
     addRetirements(tailPage.retirements);
@@ -621,33 +765,48 @@ export class VoiceSessionManager {
       });
     }
 
+    const tailRetirementCount = tailPage.retirements?.length ?? 0;
+    const needsFullPaging =
+      isInitial ||
+      !previous ||
+      previous.epoch !== tailPage.epoch ||
+      previous.retirementCount !== tailRetirementCount;
+
     let hasOlder = Boolean(tailPage.hasOlder);
     let cursor = tailPage.startCursor ?? null;
-    for (let pageIndex = 1; pageIndex < MAX_TIMELINE_PAGES && hasOlder && cursor; pageIndex++) {
-      try {
-        const olderPage = await timeline.refetch({
-          direction: "before",
-          cursor,
-          limit: TIMELINE_PAGE_LIMIT,
-          projection: "projected",
-        });
-        if (olderPage.epoch !== tailPage.epoch || olderPage.entries.length === 0) break;
-        addRetirements(olderPage.retirements);
-        for (const entry of olderPage.entries) {
-          rowMap.set(entry.seqEnd, {
-            seq: entry.seqEnd,
-            item: entry.item as RawTimelineRow["item"],
+    if (needsFullPaging) {
+      for (let pageIndex = 1; pageIndex < MAX_TIMELINE_PAGES && hasOlder && cursor; pageIndex++) {
+        try {
+          const olderPage = await timeline.refetch({
+            direction: "before",
+            cursor,
+            limit: TIMELINE_PAGE_LIMIT,
+            projection: "projected",
           });
+          if (olderPage.epoch !== tailPage.epoch || olderPage.entries.length === 0) break;
+          addRetirements(olderPage.retirements);
+          for (const entry of olderPage.entries) {
+            rowMap.set(entry.seqEnd, {
+              seq: entry.seqEnd,
+              item: entry.item as RawTimelineRow["item"],
+            });
+          }
+          hasOlder = Boolean(olderPage.hasOlder);
+          cursor = olderPage.startCursor ?? null;
+        } catch (err) {
+          console.warn(`[gpt-voice] failed to page older timeline: ${sanitizeErrorText(err)}`);
+          break;
         }
-        hasOlder = Boolean(olderPage.hasOlder);
-        cursor = olderPage.startCursor ?? null;
-      } catch {
-        break;
       }
     }
 
     const rows = [...rowMap.values()].sort((a, b) => a.seq - b.seq);
-    const startup = buildVoiceStartupContext(rows, retired, budget ?? this.contextBudget);
+    const startup = buildVoiceStartupContext(rows, retirements, {
+      ...(budget ?? this.contextBudget),
+      hasUnfetchedOlderHistory: needsFullPaging
+        ? hasOlder
+        : (previous?.hasUnfetchedOlderHistory ?? hasOlder),
+    });
 
     const liveStatus = tailPage.agent?.status ?? agentStatus;
     const livePerms = tailPage.agent?.pendingPermissions.length ?? pendingPermissionCount;
@@ -666,11 +825,12 @@ export class VoiceSessionManager {
       briefText: startup.briefText,
       estimatedTokens: startup.estimatedTokens,
       earlierTurnsOmitted: startup.earlierTurnsOmitted,
+      hasUnfetchedOlderHistory: startup.hasUnfetchedOlderHistory,
       truncatedMessages: startup.truncatedMessages,
       workState,
       epoch: tailPage.epoch,
       maxSeq: tailPage.window.maxSeq,
-      retirementCount: tailPage.retirements?.length ?? 0,
+      retirementCount: tailRetirementCount,
     };
   }
 
@@ -710,9 +870,6 @@ export class VoiceSessionManager {
 
     const seq = ++session.turnCounter;
     const entryId = `voice-turn:${session.id}:${seq}`;
-    if (session.persistedTurnIds.has(entryId)) return;
-    session.persistedTurnIds.add(entryId);
-
     const entry: VoiceTranscriptEntry = {
       id: entryId,
       sessionId: session.id,
@@ -720,11 +877,9 @@ export class VoiceSessionManager {
       text: trimmed,
       observedAt: new Date().toISOString(),
     };
-    session.transcript.push(entry);
-    if (session.transcript.length > 200) {
-      const removed = session.transcript.length - 200;
-      session.transcript.splice(0, removed);
-      session.lastSyncedTranscriptCount = Math.max(0, session.lastSyncedTranscriptCount - removed);
+    session.transcript.push({ seq, entry });
+    if (session.transcript.length > MAX_STORED_TRANSCRIPT_ITEMS) {
+      session.transcript.splice(0, session.transcript.length - MAX_STORED_TRANSCRIPT_ITEMS);
     }
 
     this.broadcast({
@@ -743,7 +898,9 @@ export class VoiceSessionManager {
         version: 1,
         data: entry,
       });
-    } catch {}
+    } catch (err) {
+      console.warn(`[gpt-voice] failed to append transcript entry: ${sanitizeErrorText(err)}`);
+    }
   }
 
   private handleDelegation(
@@ -759,8 +916,72 @@ export class VoiceSessionManager {
     session.seenDelegations.add(delegation.delegationId);
     session.delegatedPrompts.add(normalizePromptText(delegation.prompt));
 
+    const myGeneration = session.delegationGeneration;
+
+    // If steering is enabled in settings and a voice delegation is already actively running,
+    // send the steering update immediately instead of waiting behind delegationTail.
+    if (session.activeDelegations > 0) {
+      return this.maybeSteerOrQueueDelegation(session, delegation, myGeneration);
+    }
+
+    return this.enqueueDelegation(session, delegation, myGeneration);
+  }
+
+  private async maybeSteerOrQueueDelegation(
+    session: ActiveSession,
+    delegation: VoiceDelegationEvent,
+    myGeneration: number,
+  ): Promise<void> {
+    const settings = await this.safeReadSettings();
+    if (
+      session.status !== "live" ||
+      session.abort.signal.aborted ||
+      myGeneration !== session.delegationGeneration
+    ) {
+      return;
+    }
+    if (settings.activeTurnBehavior === "steer" && session.activeDelegations > 0) {
+      const unsyncedRecords = session.transcript.filter((r) => r.seq > session.lastSyncedTurnSeq);
+      const syncedUpToSeq = unsyncedRecords.at(-1)?.seq ?? session.lastSyncedTurnSeq;
+      const composedPrompt = buildDelegatedPrompt(
+        delegation.prompt,
+        unsyncedRecords.map((r) => r.entry),
+      );
+      const handle = session.paseo.agents.ref(session.agentId);
+      try {
+        await handle.send(composedPrompt, {
+          activeTurnBehavior: "steer",
+          messageId: `voice-delegation:${session.id}:${delegation.delegationId}`,
+        });
+        session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, syncedUpToSeq);
+        session.transport?.sendDelegationContext(
+          delegation.delegationId,
+          "commentary",
+          "Sent steering update to the running coding agent.",
+        );
+        return;
+      } catch (err) {
+        console.warn(`[gpt-voice] steering send failed, falling back to queue: ${sanitizeErrorText(err)}`);
+      }
+    }
+    return this.enqueueDelegation(session, delegation, myGeneration);
+  }
+
+  private enqueueDelegation(
+    session: ActiveSession,
+    delegation: VoiceDelegationEvent,
+    myGeneration: number,
+  ): Promise<void> {
+    const isStillValid = () =>
+      session.status === "live" &&
+      !session.abort.signal.aborted &&
+      myGeneration === session.delegationGeneration;
+
     const run = async () => {
-      if (session.status !== "live" || session.abort.signal.aborted) return;
+      if (!isStillValid()) return;
+      const settings = await this.safeReadSettings();
+      if (!isStillValid()) return;
+
       session.activeDelegations++;
       session.activeDelegationId = delegation.delegationId;
       session.workState = "working";
@@ -774,7 +995,7 @@ export class VoiceSessionManager {
       this.broadcastSnapshot();
 
       const heartbeat = setInterval(() => {
-        if (session.status === "live" && session.activeDelegationId === delegation.delegationId) {
+        if (isStillValid() && session.activeDelegationId === delegation.delegationId) {
           session.transport?.sendDelegationContext(
             delegation.delegationId,
             "commentary",
@@ -793,46 +1014,81 @@ export class VoiceSessionManager {
           limit: 5,
           projection: "projected",
         });
+        if (!isStillValid()) return;
+
         const beforeSeq = beforePage.window.maxSeq;
+        const beforeEpoch = beforePage.epoch;
 
-        const unsyncedSnapshot = session.transcript.slice(session.lastSyncedTranscriptCount);
-        const syncedUpTo = session.transcript.length;
-        const composedPrompt = buildDelegatedPrompt(delegation.prompt, unsyncedSnapshot);
+        const unsyncedRecords = session.transcript.filter((r) => r.seq > session.lastSyncedTurnSeq);
+        const syncedUpToSeq = unsyncedRecords.at(-1)?.seq ?? session.lastSyncedTurnSeq;
+        const composedPrompt = buildDelegatedPrompt(
+          delegation.prompt,
+          unsyncedRecords.map((r) => r.entry),
+        );
 
-        const result = await handle.run(composedPrompt, {
-          activeTurnBehavior: "queue",
+        let result = await handle.run(composedPrompt, {
+          activeTurnBehavior: settings.activeTurnBehavior,
           messageId: `voice-delegation:${session.id}:${delegation.delegationId}`,
-          timeoutMs: 10 * 60_000,
+          timeoutMs: this.delegationTimeoutMs,
         });
 
-        session.lastSyncedTranscriptCount = Math.max(session.lastSyncedTranscriptCount, syncedUpTo);
+        session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, syncedUpToSeq);
+        if (!isStillValid()) return;
 
-        if (session.status !== "live" || session.abort.signal.aborted) return;
+        // If the agent paused for permission or exceeded a wait window, keep waiting via
+        // handle.waitForFinish() so the user receives the actual final result once resolved.
+        let timeoutContinuations = 0;
+        let announcedGenericPermission = false;
+        while (result.status === "permission" || result.status === "timeout") {
+          if (result.status === "permission") {
+            session.workState = "awaiting_permission";
+            if (!announcedGenericPermission && session.announcedPermissions.size === 0) {
+              announcedGenericPermission = true;
+              session.transport?.sendDelegationContext(
+                delegation.delegationId,
+                "speakable",
+                "The coding agent paused for a permission approval in Paseo. Approve or deny it in the conversation view.",
+              );
+            }
+            this.broadcastSnapshot();
+          } else if (result.status === "timeout") {
+            session.workState = "working";
+            if (timeoutContinuations >= MAX_TIMEOUT_CONTINUATIONS) {
+              session.transport?.sendDelegationContext(
+                delegation.delegationId,
+                "speakable",
+                "The coding agent is still working on that long-running task. I will stay connected and update you once it finishes.",
+              );
+              this.broadcast({
+                type: "work_lifecycle",
+                sessionId: session.id,
+                agentId: session.agentId,
+                workState: "working",
+                detail: "Delegated task is still running.",
+              });
+              return;
+            }
+            timeoutContinuations++;
+            session.transport?.sendDelegationContext(
+              delegation.delegationId,
+              "commentary",
+              "The coding agent is still running this task; continue waiting for completion.",
+            );
+          }
 
-        if (result.status === "permission") {
-          session.workState = "awaiting_permission";
-          session.transport?.sendDelegationContext(
-            delegation.delegationId,
-            "speakable",
-            "The coding agent paused for a permission approval in Paseo. Approve or deny it in the conversation view.",
-          );
-          return;
+          if (typeof handle.waitForFinish !== "function") {
+            return;
+          }
+
+          result = await handle.waitForFinish(this.delegationTimeoutMs);
+          if (!isStillValid()) return;
         }
-
-        const afterPage = await handle.timeline.refetch({
-          direction: "tail",
-          limit: 40,
-          projection: "projected",
-        });
-        const rows = afterPage.entries.map((entry) => ({
-          seq: entry.seqEnd,
-          item: entry.item as RawTimelineRow["item"],
-        }));
-        const reply = extractLatestAssistantReply(rows, beforeSeq);
 
         if (result.status === "error") {
           session.workState = "failed";
-          const msg = sanitizeErrorText(result.error ?? "The coding agent failed to complete that task.");
+          const msg = sanitizeErrorText(
+            result.error ?? "The coding agent failed to complete that task.",
+          );
           session.transport?.sendDelegationContext(
             delegation.delegationId,
             "speakable",
@@ -848,6 +1104,43 @@ export class VoiceSessionManager {
           return;
         }
 
+        const directLastMessage =
+          typeof result.lastMessage === "string" &&
+          result.lastMessage.trim() &&
+          !isVoiceContextSyncAck(result.lastMessage.trim())
+            ? result.lastMessage.trim()
+            : "";
+
+        let reply = directLastMessage;
+        if (!reply) {
+          const afterPage = await handle.timeline.refetch({
+            direction: "tail",
+            limit: 40,
+            projection: "projected",
+          });
+          if (!isStillValid()) return;
+          const rows = afterPage.entries.map((entry) => ({
+            seq: entry.seqEnd,
+            item: entry.item as RawTimelineRow["item"],
+          }));
+          // Anchor after our submitted delegated user_message when visible so prior-turn replies
+          // (from a turn that was already running before our queued prompt started) are excluded.
+          const normComposed = normalizePromptText(composedPrompt);
+          let anchorSeq = afterPage.epoch === beforeEpoch ? beforeSeq : 0;
+          for (let i = rows.length - 1; i >= 0; i--) {
+            const row = rows[i];
+            if (
+              row.item.type === "user_message" &&
+              typeof row.item.text === "string" &&
+              normalizePromptText(row.item.text) === normComposed
+            ) {
+              anchorSeq = Math.max(anchorSeq, row.seq);
+              break;
+            }
+          }
+          reply = extractLatestAssistantReply(rows, anchorSeq, afterPage.retirements);
+        }
+
         session.workState = "idle";
         const finalText = reply || "The coding agent finished without a text response.";
         session.transport?.sendDelegationContext(delegation.delegationId, "speakable", finalText);
@@ -859,7 +1152,7 @@ export class VoiceSessionManager {
           detail: "Delegated task completed.",
         });
       } catch (err) {
-        if (session.status !== "live" || session.abort.signal.aborted) return;
+        if (!isStillValid()) return;
         const msg = sanitizeErrorText(err);
         session.workState = "failed";
         session.transport?.sendDelegationContext(
@@ -894,6 +1187,7 @@ export class VoiceSessionManager {
   private async syncUnsyncedVoiceContext(
     session: ActiveSession,
     unsyncedTurns: readonly VoiceTranscriptEntry[],
+    maxUnsyncedSeq: number,
   ): Promise<boolean> {
     const syncPayload = buildVoiceContextSyncPrompt(
       session.id,
@@ -902,13 +1196,13 @@ export class VoiceSessionManager {
     );
     if (!syncPayload) return false;
     const handle = session.paseo.agents.ref(session.agentId);
-    const syncMessageId = `voice-context-sync:${session.id}:${session.transcript.length}`;
+    const syncMessageId = `voice-context-sync:${session.id}:${maxUnsyncedSeq}`;
     try {
       await handle.send(syncPayload.prompt, {
         activeTurnBehavior: "queue",
         messageId: syncMessageId,
       });
-      session.lastSyncedTranscriptCount = session.transcript.length;
+      session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, maxUnsyncedSeq);
       await handle.timeline
         .append({
           type: "plugin",
@@ -922,7 +1216,9 @@ export class VoiceSessionManager {
             syncedAt: new Date().toISOString(),
           },
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn(`[gpt-voice] failed to append context sync card: ${sanitizeErrorText(err)}`);
+        });
       await handle
         .setMetadata({
           "gptVoice.lastSync": {
@@ -931,9 +1227,12 @@ export class VoiceSessionManager {
             syncedAt: new Date().toISOString(),
           },
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn(`[gpt-voice] failed to persist lastSync metadata: ${sanitizeErrorText(err)}`);
+        });
       return true;
-    } catch {
+    } catch (err) {
+      console.warn(`[gpt-voice] context sync failed: ${sanitizeErrorText(err)}`);
       return false;
     }
   }
@@ -952,16 +1251,14 @@ export class VoiceSessionManager {
 
   private async handleTransportClosed(session: ActiveSession, reason: string): Promise<void> {
     if (session.status === "closed" || session.status === "closing") return;
-    this.detachWatchers(session);
-    const settings = await this.safeReadSettings();
-    const unsynced = session.transcript.slice(session.lastSyncedTranscriptCount);
-    if (settings.syncContextOnHangup && unsynced.length > 0) {
-      await this.syncUnsyncedVoiceContext(session, unsynced);
-    }
-    this.finalizeSession(session, "closed", reason);
+    await this.beginSessionClose(session, {
+      reason,
+      cancelRunningWork: false,
+    });
   }
 
   private cleanupSession(session: ActiveSession, status: "closed" | "error", reason: string): void {
+    session.delegationGeneration++;
     this.detachWatchers(session);
     session.transport?.close();
     session.abort.abort();
@@ -969,6 +1266,7 @@ export class VoiceSessionManager {
   }
 
   private finalizeSession(session: ActiveSession, status: "closed" | "error", reason: string): void {
+    if (session.status === "closed" && !this.sessions.has(session.id)) return;
     session.status = status;
     if (status === "error") session.lastError = reason;
     if (this.agentToSession.get(session.agentId) === session.id) {

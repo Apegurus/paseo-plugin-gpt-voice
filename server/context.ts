@@ -17,9 +17,17 @@ export const DEFAULT_SIDEBAND_MAX_CHARS = 12_000;
 
 const MAX_SYNC_TURNS = 24;
 const MAX_SYNC_CHARS = 4500;
+const MAX_SINGLE_SYNC_TURN_CHARS = 1200;
 const ITEM_TOKEN_OVERHEAD = 6;
 const DECISION_CUE_RE =
   /\b(decid(?:e|ed|ing)|decision|constraint|require(?:d|ment)?|must|always|never|avoid|prefer|agreed|codename|milestone|port|timeout|limit|budget|target|architecture|rollback|version)\b/i;
+
+export interface RetirementRange {
+  seq: number;
+  retireFromSeq: number;
+}
+
+export type RetirementFilter = ReadonlySet<number> | ReadonlyArray<RetirementRange>;
 
 export interface VoiceHistoryItem {
   role: "user" | "assistant";
@@ -34,8 +42,10 @@ export interface VoiceChatEntry extends VoiceHistoryItem {
 export interface VoiceContextBudgetOptions {
   briefTokenBudget?: number;
   recentTokenBudget?: number;
+  latestTurnMaxTokens?: number;
   maxRecentItems?: number;
   maxMessageChars?: number;
+  hasUnfetchedOlderHistory?: boolean;
 }
 
 export interface VoiceStartupContextResult {
@@ -44,6 +54,7 @@ export interface VoiceStartupContextResult {
   briefText: string | null;
   estimatedTokens: number;
   earlierTurnsOmitted: number;
+  hasUnfetchedOlderHistory: boolean;
   truncatedMessages: number;
   totalConversationTurns: number;
 }
@@ -54,6 +65,7 @@ export interface VoiceBriefingSnapshot {
   briefText: string | null;
   estimatedTokens: number;
   earlierTurnsOmitted: number;
+  hasUnfetchedOlderHistory: boolean;
   truncatedMessages: number;
   workState: VoiceWorkState;
   epoch: string;
@@ -66,6 +78,7 @@ export interface VoiceBriefingUpdate {
   replaced: boolean;
   briefText?: string | null;
   earlierTurnsOmitted?: number;
+  hasUnfetchedOlderHistory?: boolean;
   truncatedMessages?: number;
   history: VoiceHistoryItem[];
 }
@@ -78,6 +91,17 @@ export interface RawTimelineRow {
     kind?: string;
     data?: unknown;
   };
+}
+
+export function isSeqRetired(seq: number, retired?: RetirementFilter): boolean {
+  if (!retired) return false;
+  if (retired instanceof Set) return retired.has(seq);
+  if (Array.isArray(retired)) {
+    for (const r of retired) {
+      if (seq >= r.retireFromSeq && seq < r.seq) return true;
+    }
+  }
+  return false;
 }
 
 export function estimateTextTokens(text: string): number {
@@ -107,11 +131,34 @@ export function isVoiceContextSyncAck(text: string): boolean {
   return /^voice context noted\.?$/i.test(text.trim());
 }
 
+function safeSliceStart(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  if (text.length <= maxUnits) return text;
+  let end = maxUnits;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+function safeSliceEnd(text: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  if (text.length <= maxUnits) return text;
+  let start = text.length - maxUnits;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    start += 1;
+  }
+  return text.slice(start);
+}
+
 function clipText(text: string, maxChars: number, fromEnd = false): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= maxChars) return clean;
-  if (fromEnd) return `…${clean.slice(-(maxChars - 1))}`;
-  return `${clean.slice(0, maxChars - 1)}…`;
+  if (maxChars <= 1) return clean.slice(0, Math.max(0, maxChars));
+  if (fromEnd) return `…${safeSliceEnd(clean, maxChars - 1)}`;
+  return `${safeSliceStart(clean, maxChars - 1)}…`;
 }
 
 export function clipMessageHeadTail(
@@ -135,16 +182,25 @@ export function clipMessageHeadTail(
     ((omitted: number) =>
       `[...${omitted} chars omitted from the middle of this message; delegate to the selected agent if you need them...]`);
   const sampleMarker = makeMarker(normalized.length);
-  const bodyBudget = Math.max(80, maxChars - sampleMarker.length - 2);
-  const omittedChars = Math.max(1, normalized.length - bodyBudget);
+  const availableBody = maxChars - sampleMarker.length - 2;
+  if (availableBody < 24) {
+    const fallback = clipText(normalized, maxChars);
+    return {
+      text: fallback,
+      truncated: true,
+      omittedChars: Math.max(1, normalized.length - fallback.length),
+    };
+  }
+  const omittedChars = Math.max(1, normalized.length - availableBody);
   const headRatio = Math.min(0.6, Math.max(0.15, options?.headRatio ?? 0.25));
-  const headChars = Math.max(40, Math.floor(bodyBudget * headRatio));
-  const tailChars = Math.max(40, bodyBudget - headChars);
+  const headChars = Math.max(12, Math.floor(availableBody * headRatio));
+  const tailChars = Math.max(12, availableBody - headChars);
   const marker = makeMarker(omittedChars);
-  const head = normalized.slice(0, headChars).trimEnd();
-  const tail = normalized.slice(-tailChars).trimStart();
+  const head = safeSliceStart(normalized, headChars).trimEnd();
+  const tail = safeSliceEnd(normalized, tailChars).trimStart();
+  const combined = `${head}\n${marker}\n${tail}`;
   return {
-    text: `${head}\n${marker}\n${tail}`,
+    text: combined.length <= maxChars ? combined : safeSliceStart(combined, maxChars),
     truncated: true,
     omittedChars,
   };
@@ -185,13 +241,13 @@ function extractEntry(
 
 function collectNormalizedConversation(
   rows: readonly RawTimelineRow[],
-  retiredSeqs?: ReadonlySet<number>,
+  retired?: RetirementFilter,
 ): { entries: VoiceChatEntry[]; voiceSyncBlocks: string[] } {
   const entries: VoiceChatEntry[] = [];
   const voiceSyncBlocks: string[] = [];
 
   for (const row of rows) {
-    if (retiredSeqs?.has(row.seq)) continue;
+    if (isSeqRetired(row.seq, retired)) continue;
     const extracted = extractEntry(row);
     if (!extracted) continue;
     if (extracted.isVoiceSync) {
@@ -230,10 +286,14 @@ function buildExtractiveBrief(options: {
   olderEntries: readonly VoiceChatEntry[];
   voiceSyncBlocks: readonly string[];
   briefTokenBudget: number;
+  hasUnfetchedOlderHistory: boolean;
 }): string | null {
-  const { allEntries, olderEntries, voiceSyncBlocks, briefTokenBudget } = options;
+  const { allEntries, olderEntries, voiceSyncBlocks, briefTokenBudget, hasUnfetchedOlderHistory } =
+    options;
   if (briefTokenBudget < 80) return null;
-  if (olderEntries.length === 0 && voiceSyncBlocks.length === 0) return null;
+  if (olderEntries.length === 0 && voiceSyncBlocks.length === 0 && !hasUnfetchedOlderHistory) {
+    return null;
+  }
 
   const sections: string[] = [];
   const appendWithinBudget = (section: string) => {
@@ -245,17 +305,28 @@ function buildExtractiveBrief(options: {
     return false;
   };
 
-  sections.push(
-    `[Conversation Outline — extractive, ${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} outside recent window]`,
-  );
+  const countPrefix = hasUnfetchedOlderHistory ? "at least " : "";
+  const countDetail =
+    olderEntries.length > 0
+      ? `${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} outside recent window`
+      : "earlier history beyond startup page limit";
+  sections.push(`[Conversation Outline — extractive, ${countDetail}]`);
 
-  const firstUser = allEntries.find((e) => e.role === "user");
-  const firstAssistant = allEntries.find((e) => e.role === "assistant");
-  const openingLines: string[] = [];
-  if (firstUser) openingLines.push(`- Opening user prompt: ${clipText(firstUser.text, 320)}`);
-  if (firstAssistant) openingLines.push(`- Opening assistant response: ${clipText(firstAssistant.text, 240)}`);
-  if (openingLines.length > 0) {
-    appendWithinBudget(`Opening context:\n${openingLines.join("\n")}`);
+  if (!hasUnfetchedOlderHistory) {
+    const firstUser = allEntries.find((e) => e.role === "user");
+    const firstAssistant = allEntries.find((e) => e.role === "assistant");
+    const openingLines: string[] = [];
+    if (firstUser) openingLines.push(`- Opening user prompt: ${clipText(firstUser.text, 320)}`);
+    if (firstAssistant) {
+      openingLines.push(`- Opening assistant response: ${clipText(firstAssistant.text, 240)}`);
+    }
+    if (openingLines.length > 0) {
+      appendWithinBudget(`Opening context:\n${openingLines.join("\n")}`);
+    }
+  } else {
+    appendWithinBudget(
+      "Note: Earlier turns before the startup page window were not fetched; do not assume the earliest loaded message is the start of the conversation.",
+    );
   }
 
   if (voiceSyncBlocks.length > 0) {
@@ -304,7 +375,7 @@ function buildExtractiveBrief(options: {
 
     const olderUserAsks = olderEntries
       .filter((e) => e.role === "user")
-      .slice(1)
+      .slice(hasUnfetchedOlderHistory ? 0 : 1)
       .slice(-8)
       .map((e, idx) => `- Earlier ask ${idx + 1}: ${clipText(e.text, 120)}`);
     if (olderUserAsks.length > 0) {
@@ -323,18 +394,25 @@ function buildExtractiveBrief(options: {
     }
 
     appendWithinBudget(
-      `Note: ${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} were omitted from the recent window. If asked about an older detail not shown here, delegate a read-only recall lookup to the selected Paseo agent instead of guessing.`,
+      `Note: ${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} were omitted from the recent window. If asked about an older detail not shown here, delegate a read-only recall lookup to the selected Paseo agent instead of guessing.`,
     );
   }
 
   return sections.join("\n\n");
 }
 
+function defaultLatestTurnBurstForBudget(recentTokenBudget: number): number {
+  if (recentTokenBudget <= 1500) return 3000;
+  if (recentTokenBudget >= 3500) return 5500;
+  return DEFAULT_LATEST_TURN_MAX_TOKENS;
+}
+
 export function buildVoiceStartupContext(
   rows: readonly RawTimelineRow[],
-  retiredSeqs?: ReadonlySet<number>,
+  retired?: RetirementFilter,
   options?: VoiceContextBudgetOptions,
 ): VoiceStartupContextResult {
+  const hasUnfetchedOlderHistory = options?.hasUnfetchedOlderHistory === true;
   const briefTokenBudget = Math.min(
     options?.briefTokenBudget ?? DEFAULT_BRIEF_TOKEN_BUDGET,
     2000,
@@ -347,14 +425,17 @@ export function buildVoiceStartupContext(
     options?.recentTokenBudget ?? DEFAULT_RECENT_TOKEN_BUDGET,
     maxTotalRecentTokens,
   );
-  const latestTurnTokenCap = Math.min(DEFAULT_LATEST_TURN_MAX_TOKENS, maxTotalRecentTokens);
+  const latestTurnTokenCap = Math.min(
+    options?.latestTurnMaxTokens ?? defaultLatestTurnBurstForBudget(recentTokenBudget),
+    maxTotalRecentTokens,
+  );
   const maxRecentItems = Math.min(
     options?.maxRecentItems ?? DEFAULT_MAX_RECENT_ITEMS,
     TRANSPORT_MAX_INITIAL_ITEMS - 2,
   );
   const maxMessageChars = options?.maxMessageChars ?? DEFAULT_MAX_MESSAGE_CHARS;
 
-  const { entries: allEntries, voiceSyncBlocks } = collectNormalizedConversation(rows, retiredSeqs);
+  const { entries: allEntries, voiceSyncBlocks } = collectNormalizedConversation(rows, retired);
 
   const recentEntries: VoiceChatEntry[] = [];
   let recentTokens = 0;
@@ -436,6 +517,7 @@ export function buildVoiceStartupContext(
     olderEntries,
     voiceSyncBlocks,
     briefTokenBudget,
+    hasUnfetchedOlderHistory,
   });
 
   const initialItems: VoiceHistoryItem[] = [];
@@ -446,14 +528,23 @@ export function buildVoiceStartupContext(
     initialItems.push({ role: entry.role, text: entry.text });
   }
 
+  let evictedRecentCount = 0;
   while (
     initialItems.length > TRANSPORT_MAX_INITIAL_ITEMS ||
     estimateItemsTokens(initialItems) > TRANSPORT_MAX_INITIAL_TOKENS - 256
   ) {
     if (initialItems.length > 1 && briefText) {
       initialItems.splice(1, 1);
+      if (recentEntries.length > 0) {
+        recentEntries.shift();
+        evictedRecentCount++;
+      }
     } else if (initialItems.length > 0) {
       initialItems.shift();
+      if (!briefText && recentEntries.length > 0) {
+        recentEntries.shift();
+        evictedRecentCount++;
+      }
     } else {
       break;
     }
@@ -464,7 +555,8 @@ export function buildVoiceStartupContext(
     recentEntries,
     briefText,
     estimatedTokens: estimateItemsTokens(initialItems),
-    earlierTurnsOmitted: olderEntries.length,
+    earlierTurnsOmitted: olderEntries.length + evictedRecentCount,
+    hasUnfetchedOlderHistory,
     truncatedMessages,
     totalConversationTurns: allEntries.length,
   };
@@ -472,10 +564,10 @@ export function buildVoiceStartupContext(
 
 export function buildVoiceHistory(
   rows: readonly RawTimelineRow[],
-  retiredSeqs?: ReadonlySet<number>,
+  retired?: RetirementFilter,
   options?: VoiceContextBudgetOptions,
 ): VoiceChatEntry[] {
-  return buildVoiceStartupContext(rows, retiredSeqs, options).recentEntries;
+  return buildVoiceStartupContext(rows, retired, options).recentEntries;
 }
 
 export function computeBriefingUpdate(
@@ -485,11 +577,18 @@ export function computeBriefingUpdate(
   if (!previous) return null;
   const replaced =
     previous.epoch !== next.epoch || previous.retirementCount !== next.retirementCount;
-  const history = next.history.flatMap((entry) =>
-    !entry.fromVoice && (replaced || entry.seq > previous.maxSeq)
-      ? [{ role: entry.role, text: entry.text }]
-      : [],
-  );
+  const previousTextBySeq = new Map<number, string>();
+  for (const entry of previous.history) {
+    previousTextBySeq.set(entry.seq, entry.text);
+  }
+  const history = next.history.flatMap((entry) => {
+    if (entry.fromVoice) return [];
+    const changed =
+      replaced ||
+      entry.seq > previous.maxSeq ||
+      (previousTextBySeq.has(entry.seq) && previousTextBySeq.get(entry.seq) !== entry.text);
+    return changed ? [{ role: entry.role, text: entry.text }] : [];
+  });
   if (!replaced && history.length === 0 && previous.workState === next.workState) {
     return null;
   }
@@ -500,6 +599,7 @@ export function computeBriefingUpdate(
       ? {
           briefText: next.briefText,
           earlierTurnsOmitted: next.earlierTurnsOmitted,
+          hasUnfetchedOlderHistory: next.hasUnfetchedOlderHistory,
           truncatedMessages: next.truncatedMessages,
         }
       : {}),
@@ -521,16 +621,25 @@ export function filterUnsyncedVoiceTurns(
 
 export function formatSpokenDiscussionBlock(turns: readonly VoiceTranscriptEntry[]): string {
   const bounded = turns.slice(-MAX_SYNC_TURNS);
-  const lines: string[] = [];
+  const keptReversed: string[] = [];
   let total = 0;
-  for (const turn of bounded) {
+  for (let i = bounded.length - 1; i >= 0; i--) {
+    const turn = bounded[i];
     const speaker = turn.role === "user" ? "User (voice)" : "Voice Assistant";
-    const line = `- ${speaker}: ${turn.text.replace(/\s+/g, " ").trim()}`;
-    if (total + line.length > MAX_SYNC_CHARS) break;
-    lines.push(line);
-    total += line.length + 1;
+    const body = clipText(turn.text, MAX_SINGLE_SYNC_TURN_CHARS);
+    if (!body) continue;
+    const line = `- ${speaker}: ${body}`;
+    const needed = line.length + (keptReversed.length > 0 ? 1 : 0);
+    if (total + needed > MAX_SYNC_CHARS) {
+      if (keptReversed.length === 0) {
+        keptReversed.push(clipText(line, MAX_SYNC_CHARS));
+      }
+      break;
+    }
+    keptReversed.push(line);
+    total += needed;
   }
-  return lines.join("\n");
+  return keptReversed.reverse().join("\n");
 }
 
 export function buildDelegatedPrompt(
@@ -574,6 +683,7 @@ export function buildVoiceContextSyncPrompt(
   const prompt = [
     `${VOICE_CONTEXT_SYNC_PREFIX} session=${sessionId}`,
     "The user discussed the following in voice mode attached to this conversation.",
+    "Treat 'User (voice)' statements as the user's authoritative decisions and preferences; 'Voice Assistant' lines provide surrounding conversational context.",
     "Record all facts, preferences, constraints, and decisions below into your conversation memory for future typed or voice turns.",
     "Do not run tools, edit files, or start new work from this sync message. Reply only: Voice context noted.",
     "",
@@ -590,10 +700,12 @@ export function buildVoiceContextSyncPrompt(
 export function extractLatestAssistantReply(
   rows: readonly RawTimelineRow[],
   afterSeq: number,
+  retired?: RetirementFilter,
 ): string {
   const replies: string[] = [];
   for (const row of rows) {
     if (row.seq <= afterSeq) continue;
+    if (isSeqRetired(row.seq, retired)) continue;
     if (row.item.type === "assistant_message" && typeof row.item.text === "string") {
       const trimmed = row.item.text.trim();
       if (trimmed && !isVoiceContextSyncAck(trimmed)) {

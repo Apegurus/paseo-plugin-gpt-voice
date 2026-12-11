@@ -4,8 +4,25 @@ export interface PlaybackGate {
   receiveEvent(event: Record<string, unknown>): void;
 }
 
+function readResponseId(event: Record<string, unknown>): string | null {
+  if (typeof event.response_id === "string" && event.response_id.length > 0) {
+    return event.response_id;
+  }
+  const response = event.response as { id?: unknown } | undefined;
+  if (typeof response?.id === "string" && response.id.length > 0) {
+    return response.id;
+  }
+  if (typeof event.item_id === "string" && event.item_id.length > 0) {
+    return event.item_id;
+  }
+  return null;
+}
+
 export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => void): PlaybackGate {
   let mutedByInterruption = false;
+  let suppressUntilBoundary = false;
+  let suppressedResponseId: string | null = null;
+  let lastOutputResponseId: string | null = null;
 
   const setEnabled = (enabled: boolean) => {
     const nextMuted = !enabled;
@@ -14,29 +31,82 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
     onOutputEnabledChange(enabled);
   };
 
+  const clearSuppression = () => {
+    suppressUntilBoundary = false;
+    suppressedResponseId = null;
+  };
+
   return {
     isOutputEnabled() {
       return !mutedByInterruption;
     },
     interrupt() {
+      suppressUntilBoundary = true;
+      suppressedResponseId = lastOutputResponseId;
       setEnabled(false);
     },
     receiveEvent(event) {
       const type = typeof event.type === "string" ? event.type : "";
+      const eventResponseId = readResponseId(event);
+
       if (
         type === "input_audio_buffer.speech_started" ||
         type === "speech_started" ||
         type === "input_transcript.added"
       ) {
+        suppressUntilBoundary = true;
+        suppressedResponseId = lastOutputResponseId;
         setEnabled(false);
         return;
       }
+
+      if (
+        type === "turn.done" ||
+        type === "response.done" ||
+        type === "response.cancelled" ||
+        type === "response.canceled" ||
+        type === "output_audio_buffer.stopped" ||
+        type === "input_audio_buffer.speech_stopped" ||
+        type === "speech_stopped"
+      ) {
+        clearSuppression();
+        return;
+      }
+
+      if (type === "response.created" || type === "session.started") {
+        if (
+          !suppressedResponseId ||
+          !eventResponseId ||
+          eventResponseId !== suppressedResponseId
+        ) {
+          clearSuppression();
+        }
+        if (type === "session.started") {
+          setEnabled(true);
+        }
+        return;
+      }
+
       if (
         type === "output_audio.delta" ||
         type === "output_transcript.added" ||
-        type === "response.audio.delta" ||
-        type === "session.started"
+        type === "response.audio.delta"
       ) {
+        if (suppressUntilBoundary) {
+          if (
+            eventResponseId !== null &&
+            suppressedResponseId !== null &&
+            eventResponseId !== suppressedResponseId
+          ) {
+            clearSuppression();
+          } else {
+            // Ignore trailing chunks from the interrupted reply until a turn/response boundary.
+            return;
+          }
+        }
+        if (eventResponseId !== null) {
+          lastOutputResponseId = eventResponseId;
+        }
         setEnabled(true);
       }
     },

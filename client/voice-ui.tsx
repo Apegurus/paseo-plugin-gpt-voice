@@ -126,6 +126,19 @@ export function VoicePopover({
   const isConnectingHere = state.connectingAgentId === agentId;
   const isWorking = active?.workState === "working" || active?.workState === "awaiting_permission";
   const isDesktopWeb = Platform.OS === "web" && !layout.compact;
+  const hasLocalAudio = Boolean(active && state.localSessionId === active.sessionId);
+
+  const handleCancelWork = (sessionId: string) => {
+    void cancelWorkRpc({ sessionId })
+      .then((res) => {
+        if (!res.canceled) {
+          voiceClientStore.setRemoteError(res.message);
+        }
+      })
+      .catch((err) => {
+        voiceClientStore.setRemoteError(err instanceof Error ? err.message : String(err));
+      });
+  };
 
   return (
     <View style={{ flex: 1, minHeight: 0, padding: 14, backgroundColor: theme.colors.surface0 }}>
@@ -240,12 +253,14 @@ export function VoicePopover({
             )}
             <ActionButton
               label={state.muted ? "Unmute" : "Mute"}
+              disabled={!hasLocalAudio}
               backgroundColor={theme.colors.surface2}
               textColor={theme.colors.foreground}
               onPress={() => voiceClientStore.toggleMute()}
             />
             <ActionButton
               label="Interrupt speech"
+              disabled={!hasLocalAudio}
               backgroundColor={theme.colors.surface2}
               textColor={theme.colors.foreground}
               onPress={() => voiceClientStore.interruptSpeech()}
@@ -255,9 +270,7 @@ export function VoicePopover({
                 label="Cancel task"
                 backgroundColor={theme.colors.surface2}
                 textColor={theme.colors.statusDanger}
-                onPress={() => {
-                  void cancelWorkRpc({ sessionId: active.sessionId });
-                }}
+                onPress={() => handleCancelWork(active.sessionId)}
               />
             ) : null}
             <ActionButton
@@ -405,12 +418,14 @@ export function VoiceSidebarPanel({
             )}
             <ActionButton
               label={state.muted ? "Unmute" : "Mute"}
+              disabled={!active || state.localSessionId !== active.sessionId}
               backgroundColor={theme.colors.surface2}
               textColor={theme.colors.foreground}
               onPress={() => voiceClientStore.toggleMute()}
             />
             <ActionButton
               label="Interrupt speech"
+              disabled={!active || state.localSessionId !== active.sessionId}
               backgroundColor={theme.colors.surface2}
               textColor={theme.colors.foreground}
               onPress={() => voiceClientStore.interruptSpeech()}
@@ -421,7 +436,17 @@ export function VoiceSidebarPanel({
                 backgroundColor={theme.colors.surface2}
                 textColor={theme.colors.statusDanger}
                 onPress={() => {
-                  void cancelWorkRpc({ sessionId: active.sessionId });
+                  void cancelWorkRpc({ sessionId: active.sessionId })
+                    .then((res) => {
+                      if (!res.canceled) {
+                        voiceClientStore.setRemoteError(res.message);
+                      }
+                    })
+                    .catch((err) => {
+                      voiceClientStore.setRemoteError(
+                        err instanceof Error ? err.message : String(err),
+                      );
+                    });
                 }}
               />
             )}
@@ -486,6 +511,7 @@ function VoiceFooterPopover({ theme, close }: PluginPopoverProps) {
         )}
         <ActionButton
           label={state.muted ? "Unmute" : "Mute"}
+          disabled={state.localSessionId !== active.sessionId}
           backgroundColor={theme.colors.surface2}
           textColor={theme.colors.foreground}
           onPress={() => voiceClientStore.toggleMute()}
@@ -496,7 +522,17 @@ function VoiceFooterPopover({ theme, close }: PluginPopoverProps) {
             backgroundColor={theme.colors.surface2}
             textColor={theme.colors.statusDanger}
             onPress={() => {
-              void cancelWorkRpc({ sessionId: active.sessionId });
+              void cancelWorkRpc({ sessionId: active.sessionId })
+                .then((res) => {
+                  if (!res.canceled) {
+                    voiceClientStore.setRemoteError(res.message);
+                  }
+                })
+                .catch((err) => {
+                  voiceClientStore.setRemoteError(
+                    err instanceof Error ? err.message : String(err),
+                  );
+                });
             }}
           />
         )}
