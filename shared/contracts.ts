@@ -1,0 +1,179 @@
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const VOICE_CONTEXT_SYNC_PREFIX = "[Voice Context Sync]";
+export const VOICE_TRANSCRIPT_KIND = "voice-transcript";
+export const VOICE_CONTEXT_SYNC_KIND = "voice-context-sync";
+
+export const voiceWorkStateSchema = z.enum([
+  "idle",
+  "working",
+  "awaiting_permission",
+  "failed",
+]);
+export type VoiceWorkState = z.infer<typeof voiceWorkStateSchema>;
+
+export const voiceSessionStatusSchema = z.enum([
+  "connecting",
+  "live",
+  "closing",
+  "closed",
+  "error",
+]);
+export type VoiceSessionStatus = z.infer<typeof voiceSessionStatusSchema>;
+
+export const voiceTranscriptEntrySchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  observedAt: z.string(),
+  delegated: z.boolean().optional(),
+});
+export type VoiceTranscriptEntry = z.infer<typeof voiceTranscriptEntrySchema>;
+
+export const voiceContextSyncDataSchema = z.object({
+  sessionId: z.string(),
+  syncedTurns: z.number().int().nonnegative(),
+  summaryPreview: z.string(),
+  syncedAt: z.string(),
+});
+export type VoiceContextSyncData = z.infer<typeof voiceContextSyncDataSchema>;
+
+export const voiceSessionSnapshotSchema = z.object({
+  sessionId: z.string(),
+  agentId: z.string(),
+  agentTitle: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  provider: z.string(),
+  model: z.string().nullable(),
+  modeLabel: z.string().nullable(),
+  providerSessionId: z.string().nullable(),
+  callId: z.string().nullable(),
+  status: voiceSessionStatusSchema,
+  workState: voiceWorkStateSchema,
+  pendingPermissionCount: z.number().int().nonnegative(),
+  activeDelegations: z.number().int().nonnegative(),
+  liveCaptionRole: z.enum(["user", "assistant"]).nullable(),
+  liveCaptionText: z.string(),
+  lastError: z.string().nullable(),
+  recentTranscript: z.array(voiceTranscriptEntrySchema),
+});
+export type VoiceSessionSnapshot = z.infer<typeof voiceSessionSnapshotSchema>;
+
+export const voiceStartRpc = defineRpc({
+  name: "voice.start",
+  input: z.object({
+    agentId: z.string().min(1),
+    offerSdp: z.string().min(1),
+    voice: z.string().min(1).optional(),
+  }),
+  output: z.object({
+    sessionId: z.string(),
+    agentId: z.string(),
+    workspaceId: z.string().nullable(),
+    provider: z.string(),
+    model: z.string().nullable(),
+    providerSessionId: z.string().nullable(),
+    callId: z.string(),
+    answerSdp: z.string(),
+    seededItems: z.number().int().nonnegative(),
+    estimatedSeedTokens: z.number().int().nonnegative(),
+    earlierTurnsOmitted: z.number().int().nonnegative(),
+  }),
+});
+
+export const voiceStopRpc = defineRpc({
+  name: "voice.stop",
+  input: z.object({
+    sessionId: z.string().min(1),
+    syncContext: z.boolean().optional(),
+    cancelRunningWork: z.boolean().optional(),
+  }),
+  output: z.object({
+    stopped: z.boolean(),
+    contextSynced: z.boolean(),
+    unsyncedTurns: z.number().int().nonnegative(),
+    runningWorkLeftActive: z.boolean(),
+  }),
+});
+
+export const voiceCancelWorkRpc = defineRpc({
+  name: "voice.cancel-work",
+  input: z.object({
+    sessionId: z.string().min(1),
+  }),
+  output: z.object({
+    canceled: z.boolean(),
+    message: z.string(),
+  }),
+});
+
+export const voiceStatusRpc = defineRpc({
+  name: "voice.status",
+  input: z.object({
+    agentId: z.string().min(1).optional(),
+  }),
+  output: z.object({
+    activeSession: voiceSessionSnapshotSchema.nullable(),
+    agentSession: voiceSessionSnapshotSchema.nullable(),
+  }),
+});
+
+export const voiceListVoicesRpc = defineRpc({
+  name: "voice.list-voices",
+  input: z.object({}),
+  output: z.object({
+    accountSelected: z.string().nullable(),
+    voices: z.array(z.object({ value: z.string(), label: z.string() })),
+  }),
+});
+
+export const voiceEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("snapshot"),
+    activeSession: voiceSessionSnapshotSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal("transcript_delta"),
+    sessionId: z.string(),
+    agentId: z.string(),
+    role: z.enum(["user", "assistant"]),
+    delta: z.string(),
+    fullText: z.string(),
+  }),
+  z.object({
+    type: z.literal("transcript_done"),
+    sessionId: z.string(),
+    agentId: z.string(),
+    entry: voiceTranscriptEntrySchema,
+  }),
+  z.object({
+    type: z.literal("work_lifecycle"),
+    sessionId: z.string(),
+    agentId: z.string(),
+    workState: voiceWorkStateSchema,
+    detail: z.string(),
+  }),
+  z.object({
+    type: z.literal("error"),
+    sessionId: z.string(),
+    agentId: z.string(),
+    message: z.string(),
+  }),
+  z.object({
+    type: z.literal("closed"),
+    sessionId: z.string(),
+    agentId: z.string(),
+    reason: z.string(),
+  }),
+]);
+export type VoiceEvent = z.infer<typeof voiceEventSchema>;
+
+export const voiceEventsSubscription = defineSubscription({
+  name: "voice.events",
+  input: z.object({
+    agentId: z.string().min(1).optional(),
+  }),
+  event: voiceEventSchema,
+});

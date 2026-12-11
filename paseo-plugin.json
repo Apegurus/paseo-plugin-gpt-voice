@@ -1,0 +1,11 @@
+{
+  "id": "gpt-voice",
+  "name": "GPT Voice",
+  "description": "Continuous, interruptible GPT-Live voice mode bound directly to the selected Paseo conversation using your ChatGPT Pro Codex sign-in.",
+  "icon": "assets/icon.png",
+  "media": [],
+  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
+  "requirements": {
+    "paseo": ">=0.20.3"
+  }
+}

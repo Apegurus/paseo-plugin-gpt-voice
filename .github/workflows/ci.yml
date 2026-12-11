@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Audit runtime boundary, DOM isolation, and overview policy
+        run: |
+          forbid_match() {
+            local pattern="$1"
+            shift
+            local rc=0
+            grep -rnE "$pattern" "$@" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              echo "Forbidden pattern matched: $pattern" >&2
+              exit 1
+            elif [ "$rc" -ne 1 ]; then
+              echo "grep error ($rc) checking: $pattern" >&2
+              exit "$rc"
+            fi
+          }
+          forbid_match "from ['\"](\.\./server|node:|@getpaseo/protocol|@getpaseo/plugin/client/host)" client index.client.tsx
+          forbid_match "from ['\"](\.\./client|react|react-native|@getpaseo/plugin/client)" server index.server.ts
+          forbid_match "document\.|window\.|localStorage|navigator\.|className=|onClick=|<(div|span|p|a|button|input|textarea|select|form|table|tr|td|th|thead|tbody|ul|ol|li|h[1-6]|section|article|header|footer|nav|main|img|svg|iframe|pre|code|label|br|hr)([[:space:]/>])" client/playback-gate.ts client/settings-screen.tsx client/voice-store.ts client/voice-ui.tsx index.client.tsx
+          forbid_match "paseo plugin add|npm install|\bnpm i\b" OVERVIEW.md
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Check publishable files
+        run: npm pack --dry-run --ignore-scripts
