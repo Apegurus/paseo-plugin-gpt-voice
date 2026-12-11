@@ -1,6 +1,11 @@
 import WebSocket from "ws";
 import { sanitizeErrorText, type AuthProvider } from "./auth";
-import type { VoiceBriefingUpdate, VoiceHistoryItem } from "./context";
+import {
+  DEFAULT_SIDEBAND_MAX_CHARS,
+  clipMessageHeadTail,
+  type VoiceBriefingUpdate,
+  type VoiceHistoryItem,
+} from "./context";
 
 const CALL_ENDPOINT =
   "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas";
@@ -53,6 +58,19 @@ export interface VoiceAgentCapabilityContext {
   commands: readonly string[];
   earlierTurnsOmitted: number;
   truncatedMessages?: number;
+}
+
+export function boundSidebandContextText(
+  text: string,
+  maxChars = DEFAULT_SIDEBAND_MAX_CHARS,
+): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return clipMessageHeadTail(trimmed, maxChars, {
+    headRatio: 0.25,
+    markerFactory: (omitted) =>
+      `[...${omitted} chars omitted from the middle of this coding agent update; ask the coding agent for details if needed...]`,
+  }).text;
 }
 
 export function chunkUtf8(text: string, maxBytes = MAX_APPEND_BYTES): string[] {
@@ -331,7 +349,7 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
           }
         },
         sendDelegationContext(delegationId, channel, text) {
-          const bounded = text.trim().slice(0, 12_000);
+          const bounded = boundSidebandContextText(text);
           if (!bounded) return;
           for (const chunk of chunkUtf8(bounded)) {
             sendRaw({
@@ -343,7 +361,7 @@ export function createDirectGptLiveTransport(authProvider: AuthProvider): VoiceT
           }
         },
         sendSessionContext(channel, text) {
-          const bounded = text.trim().slice(0, 12_000);
+          const bounded = boundSidebandContextText(text);
           if (!bounded) return;
           for (const chunk of chunkUtf8(bounded)) {
             sendRaw({

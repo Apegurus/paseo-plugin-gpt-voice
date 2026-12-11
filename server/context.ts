@@ -10,8 +10,10 @@ export const TRANSPORT_MAX_INITIAL_ITEMS = 128;
 
 export const DEFAULT_BRIEF_TOKEN_BUDGET = 1000;
 export const DEFAULT_RECENT_TOKEN_BUDGET = 2500;
+export const DEFAULT_LATEST_TURN_MAX_TOKENS = 5000;
 export const DEFAULT_MAX_RECENT_ITEMS = 32;
 export const DEFAULT_MAX_MESSAGE_CHARS = 1600;
+export const DEFAULT_SIDEBAND_MAX_CHARS = 12_000;
 
 const MAX_SYNC_TURNS = 24;
 const MAX_SYNC_CHARS = 4500;
@@ -112,29 +114,40 @@ function clipText(text: string, maxChars: number, fromEnd = false): string {
   return `${clean.slice(0, maxChars - 1)}…`;
 }
 
-function clipMessage(
+export function clipMessageHeadTail(
   text: string,
   maxChars: number,
-  fromEnd = false,
-): { text: string; truncated: boolean } {
+  options?: {
+    headRatio?: number;
+    markerFactory?: (omittedChars: number) => string;
+  },
+): { text: string; truncated: boolean; omittedChars: number } {
   const normalized = text
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   if (normalized.length <= maxChars) {
-    return { text: normalized, truncated: false };
+    return { text: normalized, truncated: false, omittedChars: 0 };
   }
-  const markerSample =
-    "[...99999 chars omitted from earlier in this message; delegate to the selected agent if you need them...]\n";
-  const bodyBudget = Math.max(80, maxChars - markerSample.length);
-  const omitted = Math.max(1, normalized.length - bodyBudget);
-  const side = fromEnd ? "earlier" : "later";
-  const marker = `[...${omitted} chars omitted from ${side} in this message; delegate to the selected agent if you need them...]`;
-  if (fromEnd) {
-    return { text: `${marker}\n${normalized.slice(-bodyBudget)}`, truncated: true };
-  }
-  return { text: `${normalized.slice(0, bodyBudget)}\n${marker}`, truncated: true };
+  const makeMarker =
+    options?.markerFactory ??
+    ((omitted: number) =>
+      `[...${omitted} chars omitted from the middle of this message; delegate to the selected agent if you need them...]`);
+  const sampleMarker = makeMarker(normalized.length);
+  const bodyBudget = Math.max(80, maxChars - sampleMarker.length - 2);
+  const omittedChars = Math.max(1, normalized.length - bodyBudget);
+  const headRatio = Math.min(0.6, Math.max(0.15, options?.headRatio ?? 0.25));
+  const headChars = Math.max(40, Math.floor(bodyBudget * headRatio));
+  const tailChars = Math.max(40, bodyBudget - headChars);
+  const marker = makeMarker(omittedChars);
+  const head = normalized.slice(0, headChars).trimEnd();
+  const tail = normalized.slice(-tailChars).trimStart();
+  return {
+    text: `${head}\n${marker}\n${tail}`,
+    truncated: true,
+    omittedChars,
+  };
 }
 
 function extractEntry(
@@ -326,10 +339,15 @@ export function buildVoiceStartupContext(
     options?.briefTokenBudget ?? DEFAULT_BRIEF_TOKEN_BUDGET,
     2000,
   );
-  const recentTokenBudget = Math.min(
-    options?.recentTokenBudget ?? DEFAULT_RECENT_TOKEN_BUDGET,
+  const maxTotalRecentTokens = Math.max(
+    512,
     TRANSPORT_MAX_INITIAL_TOKENS - briefTokenBudget - 512,
   );
+  const recentTokenBudget = Math.min(
+    options?.recentTokenBudget ?? DEFAULT_RECENT_TOKEN_BUDGET,
+    maxTotalRecentTokens,
+  );
+  const latestTurnTokenCap = Math.min(DEFAULT_LATEST_TURN_MAX_TOKENS, maxTotalRecentTokens);
   const maxRecentItems = Math.min(
     options?.maxRecentItems ?? DEFAULT_MAX_RECENT_ITEMS,
     TRANSPORT_MAX_INITIAL_ITEMS - 2,
@@ -340,44 +358,70 @@ export function buildVoiceStartupContext(
 
   const recentEntries: VoiceChatEntry[] = [];
   let recentTokens = 0;
+  let effectiveRecentBudget = recentTokenBudget;
   let firstRecentIndex = allEntries.length;
   let truncatedMessages = 0;
-  let seenAssistant = false;
+  let usedLatestBurst = false;
+
+  const fitWithinTokens = (
+    text: string,
+    maxTokens: number,
+    maxCharsCeiling: number,
+  ): { text: string; truncated: boolean; tokens: number } => {
+    let charBudget = Math.max(
+      180,
+      Math.min(maxCharsCeiling, Math.floor((maxTokens - ITEM_TOKEN_OVERHEAD) * 3.3)),
+    );
+    let clipped = clipMessageHeadTail(text, charBudget);
+    let tokens = estimateItemTokens({ role: "assistant", text: clipped.text });
+    while (tokens > maxTokens && charBudget > 180) {
+      charBudget = Math.max(180, Math.floor(charBudget * 0.85));
+      clipped = clipMessageHeadTail(text, charBudget);
+      tokens = estimateItemTokens({ role: "assistant", text: clipped.text });
+    }
+    return { text: clipped.text, truncated: clipped.truncated, tokens };
+  };
 
   for (let i = allEntries.length - 1; i >= 0 && recentEntries.length < maxRecentItems; i--) {
     const entry = allEntries[i];
-    const isMostRecentAssistant = entry.role === "assistant" && !seenAssistant;
-    if (entry.role === "assistant") seenAssistant = true;
+    const isNewestTurn = i === allEntries.length - 1;
+    const isImmediatePriorAssistant =
+      !usedLatestBurst &&
+      i === allEntries.length - 2 &&
+      entry.role === "assistant" &&
+      recentTokens <= 500;
+    const eligibleForBurst = isNewestTurn || isImmediatePriorAssistant;
 
-    const remainingTokens = recentTokenBudget - recentTokens - ITEM_TOKEN_OVERHEAD;
-    const perMessageMaxChars = isMostRecentAssistant
-      ? Math.max(
-          maxMessageChars,
-          Math.floor(Math.max(0, remainingTokens) * 0.75 * 3.3),
-        )
-      : maxMessageChars;
-
-    let clipped = clipMessage(entry.text, perMessageMaxChars, entry.role === "assistant");
-    let itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
-
-    if (recentEntries.length > 0 && recentTokens + itemTokens > recentTokenBudget) {
-      if (isMostRecentAssistant && remainingTokens >= 180) {
-        const fittedChars = Math.max(180, Math.floor(remainingTokens * 3.2));
-        clipped = clipMessage(entry.text, fittedChars, true);
-        itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
+    if (eligibleForBurst) {
+      const burstTokenCap = Math.max(256, latestTurnTokenCap - recentTokens);
+      const burstCharsCeiling = Math.max(
+        maxMessageChars,
+        Math.floor((burstTokenCap - ITEM_TOKEN_OVERHEAD) * 3.5),
+      );
+      const fitted = fitWithinTokens(entry.text, burstTokenCap, burstCharsCeiling);
+      if (fitted.tokens > recentTokenBudget * 0.5 || entry.role === "assistant") {
+        usedLatestBurst = true;
       }
-      if (recentTokens + itemTokens > recentTokenBudget) {
-        break;
-      }
-    }
-    if (recentEntries.length === 0 && itemTokens > recentTokenBudget) {
-      const targetChars = Math.max(180, Math.floor((recentTokenBudget - ITEM_TOKEN_OVERHEAD) * 3));
-      clipped = clipMessage(entry.text, targetChars, entry.role === "assistant");
-      itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
-      if (clipped.truncated) truncatedMessages++;
-      recentEntries.unshift({ ...entry, text: clipped.text });
-      recentTokens += itemTokens;
+      if (fitted.truncated) truncatedMessages++;
+      recentEntries.unshift({ ...entry, text: fitted.text });
+      recentTokens += fitted.tokens;
       firstRecentIndex = i;
+      if (recentTokens > recentTokenBudget) {
+        effectiveRecentBudget = Math.min(
+          maxTotalRecentTokens,
+          Math.max(
+            effectiveRecentBudget,
+            recentTokens + Math.min(1200, Math.floor(recentTokenBudget * 0.5)),
+          ),
+        );
+      }
+      continue;
+    }
+
+    const clipped = clipMessageHeadTail(entry.text, maxMessageChars);
+    const itemTokens = estimateItemTokens({ role: entry.role, text: clipped.text });
+
+    if (recentEntries.length > 0 && recentTokens + itemTokens > effectiveRecentBudget) {
       break;
     }
     if (clipped.truncated) truncatedMessages++;

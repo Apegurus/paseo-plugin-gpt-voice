@@ -11,16 +11,20 @@ const { createCodexAuthProvider, resolveCliBinary, sanitizeErrorText } = await i
   "../server/auth.ts"
 );
 const {
+  DEFAULT_SIDEBAND_MAX_CHARS,
   TRANSPORT_MAX_INITIAL_ITEMS,
   TRANSPORT_MAX_INITIAL_TOKENS,
   buildDelegatedPrompt,
   buildVoiceContextSyncPrompt,
   buildVoiceHistory,
   buildVoiceStartupContext,
+  clipMessageHeadTail,
   computeBriefingUpdate,
   normalizePromptText,
 } = await import("../server/context.ts");
-const { buildVoiceInstructions, chunkUtf8 } = await import("../server/gpt-live.ts");
+const { boundSidebandContextText, buildVoiceInstructions, chunkUtf8 } = await import(
+  "../server/gpt-live.ts"
+);
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { createPlaybackGate } = await import("../client/playback-gate.ts");
 
@@ -379,33 +383,45 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(instructions, /NEVER DELEGATE/);
   });
 
-  it("allocates dynamic budget to long latest assistant reports and reports truncation truthfully", () => {
-    const longPreface = "Detailed environment audit paragraph with findings and metrics.\n".repeat(160);
+  it("fits 15k latest reports verbatim via latest-turn burst and uses head+tail truncation when over cap", () => {
+    const openingSummary = "EXECUTIVE SUMMARY: Top finding is workspace sprawl across 12 duplicates.\n";
+    const middle15k = "Detailed environment audit paragraph with findings and metrics.\n".repeat(200);
     const questionsSection = [
       "## Alignment Interview Questions",
       "1. Schedule targets: patch broken targets today (A) or defer (B)?",
       "2. OrangutAI disabled tools: enable read_agent_conversation + Playbooks (A) or wait (B)?",
-      "3. Profile routing notes: add notes to all profiles (A) or main four only (B)?",
-      "4. Duplicate docs: consolidate into one guide (A) or keep separate (B)?",
-      "5. Handoff contracts: file-backed handoffs (A) or raw session dumps (B)?",
-      "6. Playbooks timing: activate after Release 6 (A) or test today (B)?",
       "7. Hygiene sweep: dry-run cleanup list today (A) or defer (B)?",
     ].join("\n\n");
 
-    const rows = [
+    // Case 1: ~14k-char latest assistant report followed by a short user nudge fits 100% verbatim
+    const rows15k = [
       { seq: 1, item: { type: "user_message", text: "Review everything and prepare a 7-question alignment interview." } },
-      { seq: 2, item: { type: "assistant_message", text: `${longPreface}\n${questionsSection}` } },
+      { seq: 2, item: { type: "assistant_message", text: `${openingSummary}${middle15k}\n${questionsSection}` } },
+      { seq: 3, item: { type: "user_message", text: "Ready for voice." } },
     ];
+    const startup15k = buildVoiceStartupContext(rows15k, undefined, { recentTokenBudget: 2500 });
+    assert.equal(startup15k.earlierTurnsOmitted, 0);
+    assert.equal(startup15k.truncatedMessages, 0);
+    assert.ok(startup15k.estimatedTokens <= TRANSPORT_MAX_INITIAL_TOKENS - 256);
+    const assistant15k = startup15k.recentEntries.find((e) => e.role === "assistant")?.text ?? "";
+    assert.match(assistant15k, /EXECUTIVE SUMMARY: Top finding/);
+    assert.match(assistant15k, /2\. OrangutAI disabled tools/);
+    assert.match(assistant15k, /7\. Hygiene sweep/);
 
-    const startup = buildVoiceStartupContext(rows, undefined, { recentTokenBudget: 2500 });
-    assert.equal(startup.earlierTurnsOmitted, 0);
-    assert.equal(startup.truncatedMessages, 1);
-    assert.ok(startup.estimatedTokens <= 2500 + 20);
-    const latestAssistant = startup.recentEntries.at(-1)?.text ?? "";
-    assert.match(latestAssistant, /chars omitted from earlier in this message/);
-    assert.match(latestAssistant, /1\. Schedule targets/);
-    assert.match(latestAssistant, /2\. OrangutAI disabled tools/);
-    assert.match(latestAssistant, /7\. Hygiene sweep/);
+    // Case 2: 24k-char latest report exceeds the 5,000-token burst cap -> Head + Tail + truthful truncation
+    const hugeMiddle = "Extended log trace and repository diff evidence line.\n".repeat(420);
+    const rows24k = [
+      { seq: 1, item: { type: "user_message", text: "Produce the full audit report." } },
+      { seq: 2, item: { type: "assistant_message", text: `${openingSummary}${hugeMiddle}\n${questionsSection}` } },
+    ];
+    const startup24k = buildVoiceStartupContext(rows24k, undefined, { recentTokenBudget: 2500 });
+    assert.equal(startup24k.truncatedMessages, 1);
+    assert.ok(startup24k.estimatedTokens <= TRANSPORT_MAX_INITIAL_TOKENS - 256);
+    const assistant24k = startup24k.recentEntries.at(-1)?.text ?? "";
+    assert.match(assistant24k, /EXECUTIVE SUMMARY: Top finding/);
+    assert.match(assistant24k, /chars omitted from the middle of this message/);
+    assert.match(assistant24k, /2\. OrangutAI disabled tools/);
+    assert.match(assistant24k, /7\. Hygiene sweep/);
 
     const instructions = buildVoiceInstructions({
       agentTitle: "Alignment Interview",
@@ -417,12 +433,45 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       supportsToolInvocations: true,
       supportsMcpServers: true,
       commands: [],
-      earlierTurnsOmitted: startup.earlierTurnsOmitted,
-      truncatedMessages: startup.truncatedMessages,
+      earlierTurnsOmitted: startup24k.earlierTurnsOmitted,
+      truncatedMessages: startup24k.truncatedMessages,
     });
     assert.match(instructions, /1 long message was truncated in initial_items/);
     assert.ok(!instructions.includes("fits in initial_items without truncation"));
     assert.match(instructions, /NEVER invent, guess, or reconstruct omitted text/);
+
+    // Case 3: Long latest user message (6k pasted spec) also fits verbatim via latest-turn burst
+    const longUserSpec = `SPEC HEADER: billing-v2\n${"Constraint detail line for worker retries.\n".repeat(140)}SPEC FOOTER: sign-off required.`;
+    const startupLongUser = buildVoiceStartupContext(
+      [{ seq: 1, item: { type: "user_message", text: longUserSpec } }],
+      undefined,
+      { recentTokenBudget: 2500 },
+    );
+    assert.equal(startupLongUser.truncatedMessages, 0);
+    assert.match(startupLongUser.recentEntries[0]?.text ?? "", /SPEC HEADER: billing-v2/);
+    assert.match(startupLongUser.recentEntries[0]?.text ?? "", /SPEC FOOTER: sign-off required\./);
+  });
+
+  it("never silently truncates sideband context replies and preserves head + tail with an omission notice", () => {
+    const shortReply = "All 12 tests passed.";
+    assert.equal(boundSidebandContextText(shortReply), shortReply);
+
+    const head = "TOP SUMMARY: Migration dry-run succeeded across 4 shards.\n";
+    const middle = "Per-table verification row output with checksums.\n".repeat(320);
+    const tail = "\nFINAL QUESTION: Approve running the production migration window now?";
+    const longReply = `${head}${middle}${tail}`;
+    assert.ok(longReply.length > DEFAULT_SIDEBAND_MAX_CHARS);
+
+    const bounded = boundSidebandContextText(longReply);
+    assert.ok(bounded.length <= DEFAULT_SIDEBAND_MAX_CHARS);
+    assert.match(bounded, /TOP SUMMARY: Migration dry-run succeeded/);
+    assert.match(bounded, /chars omitted from the middle of this coding agent update/);
+    assert.match(bounded, /FINAL QUESTION: Approve running the production migration window now\?/);
+
+    const directClip = clipMessageHeadTail(longReply, 1000);
+    assert.equal(directClip.truncated, true);
+    assert.ok(directClip.omittedChars > 0);
+    assert.ok(directClip.text.length <= 1000);
   });
 
   it("chunks UTF-8 delegation payloads safely under 480 bytes", () => {
