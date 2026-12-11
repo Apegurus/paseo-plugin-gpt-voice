@@ -1,8 +1,8 @@
-GPT Voice adds continuous, interruptible voice mode directly to the selected Paseo conversation without creating a replacement coding agent.
+GPT Voice adds continuous, interruptible voice mode directly to the selected Paseo conversation without creating a replacement agent.
 
 ## How it works
 
-When you start voice from a conversation, the Paseo desktop or web client opens a WebRTC audio connection to OpenAI's GPT-Live V3 service (`gpt-live-1.1-codex`) negotiated by the daemon host using your existing ChatGPT Pro Codex sign-in. Ordinary discussion and brainstorming stay inside the voice session without triggering coding-agent turns.
+When you start voice from a conversation, the Paseo desktop or web client opens a WebRTC audio connection to OpenAI's GPT-Live V3 service (`gpt-live-1.1-codex`) negotiated by the daemon host using your existing ChatGPT Pro Codex sign-in. Ordinary discussion and brainstorming stay inside the voice session without triggering turns on the bound agent.
 
 When you ask for workspace work—or ask about older conversation details omitted from the startup window—GPT-Live delegates over the daemon's sideband WebSocket directly to the selected existing Paseo agent, preserving its agent ID, provider, model, permissions, and session. Completed voice turns are appended to the Paseo timeline, and unsynced voice-only decisions are queued back into the selected agent when the call ends so later typed turns can use them.
 
@@ -23,7 +23,7 @@ Configure preferences under **Settings → Plugins → GPT Voice**:
 - **Voice:** Use your ChatGPT account default voice or select a specific GPT-Live V3 voice.
 - **Auto-open and follow in right Explorer sidebar:** Open the Voice panel in the Explorer sidebar automatically on desktop when starting a call and follow across workspaces.
 - **Sync voice-only decisions on hang-up:** Queue a concise `[Voice Context Sync]` message into the selected agent when ending a call with unsynced spoken turns.
-- **When coding agent is busy:** Choose whether follow-up voice delegations queue behind an active turn (`queue`, default) or steer the active turn immediately (`steer`; providers without steering fall back to queueing).
+- **When the agent is busy:** Choose whether follow-up voice delegations queue behind an active turn (`queue`, default) or send immediately with steering (`steer`; providers without native steering may interrupt or queue depending on the provider).
 - **Startup recent-history budget:** Choose the token budget (`1,500`, `2,500`, or `3,500` estimated tokens) for recent conversation turns seeded alongside the extractive outline.
 - **Voice behavior prompt (optional):** Customize the voice assistant's conversational tone, pacing, or delegation guidance while runtime agent binding, truncation safety, and silent background-briefing rules remain enforced automatically.
 

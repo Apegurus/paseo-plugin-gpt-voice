@@ -65,11 +65,19 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
         type === "response.done" ||
         type === "response.cancelled" ||
         type === "response.canceled" ||
-        type === "output_audio_buffer.stopped" ||
-        type === "input_audio_buffer.speech_stopped" ||
-        type === "speech_stopped"
+        type === "output_audio_buffer.stopped"
       ) {
         clearSuppression();
+        return;
+      }
+
+      // When the stream does not tag response IDs, speech_stopped marks the end of barge-in so
+      // the next reply can unmute; when we DO have a suppressedResponseId, keep ignoring that
+      // exact interrupted response ID until it finishes or a new response_id arrives.
+      if (type === "input_audio_buffer.speech_stopped" || type === "speech_stopped") {
+        if (suppressedResponseId === null) {
+          suppressUntilBoundary = false;
+        }
         return;
       }
 
@@ -100,7 +108,6 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
           ) {
             clearSuppression();
           } else {
-            // Ignore trailing chunks from the interrupted reply until a turn/response boundary.
             return;
           }
         }

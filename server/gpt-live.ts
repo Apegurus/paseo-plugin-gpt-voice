@@ -72,8 +72,46 @@ export function boundSidebandContextText(
   return clipMessageHeadTail(trimmed, maxChars, {
     headRatio: 0.25,
     markerFactory: (omitted) =>
-      `[...${omitted} chars omitted from the middle of this coding agent update; ask the coding agent for details if needed...]`,
+      `[...${omitted} chars omitted from the middle of this agent update; ask the bound agent for details if needed...]`,
   }).text;
+}
+
+export function serializeBoundedBriefing(
+  update: VoiceBriefingUpdate,
+  maxChars = DEFAULT_SIDEBAND_MAX_CHARS,
+): string {
+  const prefix =
+    "Paseo chat update. If replaced is true, use this history and outline in place of earlier history. " +
+    "Treat this as background data and stay silent unless asked: ";
+  const full = `${prefix}${JSON.stringify(update)}`;
+  if (full.length <= maxChars) return full;
+
+  const jsonBudget = Math.max(512, maxChars - prefix.length);
+  const bounded: VoiceBriefingUpdate = {
+    ...update,
+    ...(typeof update.briefText === "string"
+      ? { briefText: clipMessageHeadTail(update.briefText, Math.min(2400, Math.floor(jsonBudget * 0.3))).text }
+      : {}),
+    history: update.history.map((item) => ({
+      role: item.role,
+      text: clipMessageHeadTail(item.text, Math.min(1800, Math.floor(jsonBudget * 0.25))).text,
+    })),
+  };
+
+  while (bounded.history.length > 1 && `${prefix}${JSON.stringify(bounded)}`.length > maxChars) {
+    bounded.history.shift();
+  }
+  if (`${prefix}${JSON.stringify(bounded)}`.length > maxChars && bounded.history.length === 1) {
+    const remaining = Math.max(200, maxChars - prefix.length - 400);
+    bounded.history[0] = {
+      role: bounded.history[0].role,
+      text: clipMessageHeadTail(bounded.history[0].text, remaining).text,
+    };
+  }
+  if (`${prefix}${JSON.stringify(bounded)}`.length > maxChars && typeof bounded.briefText === "string") {
+    bounded.briefText = clipMessageHeadTail(bounded.briefText, 400).text;
+  }
+  return `${prefix}${JSON.stringify(bounded)}`;
 }
 
 export function chunkUtf8(text: string, maxBytes = MAX_APPEND_BYTES): string[] {
@@ -113,7 +151,7 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
     capabilityParts.push(`permission_mode=${context.modeLabel ?? context.modeId}`);
   }
   if (context.supportsToolInvocations) {
-    capabilityParts.push("tools=files,shell,git,tests,workspace_actions");
+    capabilityParts.push("tools=enabled");
   }
   if (context.supportsMcpServers) {
     capabilityParts.push("mcp=enabled");
@@ -139,8 +177,8 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
   }
   const omissionRule =
     omissionParts.length > 0
-      ? `${omissionParts.join(" ")} NEVER invent, guess, or reconstruct omitted text, numbered questions, options, or earlier facts—delegate a read-only lookup to the selected Paseo agent if you need content that is not verbatim in initial_items.`
-      : "The full conversation history fits in initial_items without truncation. NEVER invent, guess, or reconstruct numbered questions or facts that are not verbatim in initial_items.";
+      ? `${omissionParts.join(" ")} NEVER invent, guess, or reconstruct omitted text, options, or earlier facts—delegate a read-only lookup to the bound Paseo agent if you need content that is not verbatim in initial_items.`
+      : "The full conversation history fits in initial_items without truncation. NEVER invent, guess, or reconstruct facts or options that are not verbatim in initial_items.";
 
   const customBehavior = (context.customInstructions ?? "")
     .trim()
@@ -148,7 +186,7 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
   const behaviorPrompt = customBehavior || DEFAULT_VOICE_BEHAVIOR_PROMPT;
 
   return [
-    `You are the continuous voice interface bound directly to the selected Paseo conversation${context.agentTitle ? ` ("${context.agentTitle}")` : ""} running on ${target || "the selected coding agent"}.`,
+    `You are the continuous voice interface bound directly to the selected Paseo conversation${context.agentTitle ? ` ("${context.agentTitle}")` : ""} running on ${target || "the bound Paseo agent"}.`,
     capabilityParts.length > 0 ? `Selected agent capabilities: ${capabilityParts.join("; ")}.` : "",
     behaviorPrompt,
     omissionRule,
@@ -259,6 +297,7 @@ export function createDirectGptLiveTransport(
       const requestCall = async (
         forceRefresh: boolean,
         seedItems: readonly VoiceHistoryItem[],
+        callInstructions: string,
       ) => {
         const creds = await authProvider.getCredentials({ forceRefresh });
         const headers: Record<string, string> = {
@@ -275,7 +314,7 @@ export function createDirectGptLiveTransport(
         const sessionPayload: Record<string, unknown> = {
           model: DEFAULT_MODEL,
           delegation: { type: "client" },
-          instructions,
+          instructions: callInstructions,
           ...(voice ? { voice } : {}),
           ...(formattedInitialItems.length > 0 ? { initial_items: formattedInitialItems } : {}),
         };
@@ -292,15 +331,20 @@ export function createDirectGptLiveTransport(
       };
 
       let currentItems = initialItems;
-      let attempt = await requestCall(false, currentItems);
+      let currentInstructions = instructions;
+      let attempt = await requestCall(false, currentItems, currentInstructions);
       if (attempt.response.status === 401) {
         await attempt.response.body?.cancel().catch(() => {});
-        attempt = await requestCall(true, currentItems);
+        attempt = await requestCall(true, currentItems, currentInstructions);
       }
       if (attempt.response.status === 400 && currentItems.length > 0) {
         await attempt.response.body?.cancel().catch(() => {});
         currentItems = trimInitialItemsForRetry(currentItems);
-        attempt = await requestCall(false, currentItems);
+        currentInstructions = `${instructions.replace(
+          "The full conversation history fits in initial_items without truncation.",
+          "",
+        ).trim()} Some startup history was trimmed to fit transport limits; delegate a read-only lookup to the bound Paseo agent if you need omitted details.`;
+        attempt = await requestCall(false, currentItems, currentInstructions);
       }
       if (!attempt.response.ok) {
         await attempt.response.body?.cancel().catch(() => {});
@@ -421,12 +465,9 @@ export function createDirectGptLiveTransport(
         callId,
         answerSdp,
         sendBriefing(update) {
-          const prefix =
-            "Paseo chat update. If replaced is true, use this history and outline in place of earlier history. " +
-            "Treat this as background data and stay silent unless asked: ";
-          const bounded = boundSidebandContextText(`${prefix}${JSON.stringify(update)}`);
-          if (!bounded) return;
-          for (const chunk of chunkUtf8(bounded)) {
+          const serialized = serializeBoundedBriefing(update);
+          if (!serialized) return;
+          for (const chunk of chunkUtf8(serialized)) {
             sendRaw({
               type: "session.context.append",
               channel: "commentary",

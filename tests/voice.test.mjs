@@ -39,6 +39,7 @@ const {
   buildVoiceInstructions,
   chunkUtf8,
   createDirectGptLiveTransport,
+  serializeBoundedBriefing,
 } = await import("../server/gpt-live.ts");
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { createPlaybackGate } = await import("../client/playback-gate.ts");
@@ -88,7 +89,9 @@ function createFakePaseo(options = {}) {
                   supportsToolInvocations: true,
                   supportsMcpServers: true,
                 },
-                pendingPermissions: [],
+                pendingPermissions: options.getPendingPermissions
+                  ? options.getPendingPermissions()
+                  : [],
                 runtimeInfo: {
                   provider: options.provider ?? "codex",
                   model: options.model ?? "gpt-5.4",
@@ -542,15 +545,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       truncatedMessages: 2,
     });
     assert.match(defaultInstructions, /permission_mode=Default Permissions/);
-    assert.match(defaultInstructions, /tools=files,shell,git,tests,workspace_actions/);
+    assert.match(defaultInstructions, /tools=enabled/);
     assert.match(defaultInstructions, /mcp=enabled/);
     assert.match(defaultInstructions, /loaded_commands=verify,plan/);
     assert.match(defaultInstructions, /At least 14 earlier conversation turns were omitted/);
     assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
-    assert.match(defaultInstructions, /IN-CONTEXT LISTS & DECISION ITEMS/);
-    assert.match(defaultInstructions, /NEVER DELEGATE/);
-    assert.match(defaultInstructions, /conversational nudges/);
-    assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.includes("state the context, the actual question, and the options"));
+    assert.match(defaultInstructions, /bound Paseo agent/);
+    assert.ok(!defaultInstructions.includes("coding agent"));
+    assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.includes("bound Paseo agent"));
 
     const customInstructions = buildVoiceInstructions({
       agentTitle: "Custom Chat",
@@ -614,8 +616,24 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const bounded = boundSidebandContextText(longReply);
     assert.ok(bounded.length <= DEFAULT_SIDEBAND_MAX_CHARS);
     assert.match(bounded, /TOP SUMMARY: Migration dry-run succeeded/);
-    assert.match(bounded, /chars omitted from the middle of this coding agent update/);
+    assert.match(bounded, /chars omitted from the middle of this agent update/);
     assert.match(bounded, /FINAL QUESTION: Approve running the production migration window now\?/);
+
+    // serializeBoundedBriefing always emits valid JSON under DEFAULT_SIDEBAND_MAX_CHARS.
+    const serialized = serializeBoundedBriefing({
+      workState: "idle",
+      replaced: true,
+      briefText: "Outline ".repeat(600),
+      history: Array.from({ length: 20 }, (_, i) => ({
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `Entry ${i}: ${"content ".repeat(200)}`,
+      })),
+    });
+    assert.ok(serialized.length <= DEFAULT_SIDEBAND_MAX_CHARS);
+    const jsonPart = serialized.slice(serialized.indexOf("{"));
+    const parsedBriefing = JSON.parse(jsonPart);
+    assert.equal(parsedBriefing.replaced, true);
+    assert.ok(parsedBriefing.history.length >= 1);
   });
 
   it("preserves the NEWEST spoken decisions in chronological order when formatSpokenDiscussionBlock exceeds MAX_SYNC_CHARS", () => {
@@ -705,6 +723,10 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
           }
           const parsed = JSON.parse(String(init.body));
           assert.equal(parsed.session.initial_items.length, 1);
+          assert.match(parsed.session.instructions, /trimmed to fit transport limits/);
+          assert.ok(
+            !parsed.session.instructions.includes("fits in initial_items without truncation"),
+          );
           return {
             ok: true,
             status: 201,
@@ -721,7 +743,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const abort = new AbortController();
     const session = await transport.open({
       offerSdp: "v=0\r\noffer",
-      instructions: "test",
+      instructions: "The full conversation history fits in initial_items without truncation.",
       initialItems: [
         { role: "user", text: "item 1" },
         { role: "assistant", text: "item 2" },
@@ -905,9 +927,11 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
   });
 
   it("waits for permission approval and timeout continuations, cancels cleanly without bogus completion, and blocks post-hangup runs", async () => {
-    // 1. Permission -> waitForFinish -> speaks final answer (and doesn't double-announce permission).
+    // 1. Permission -> reactive wait (zero busy-loop!) -> waitForFinish after approval -> speaks final answer.
+    let pendingPerms = [{ id: "req_1" }];
     const permPaseo = createFakePaseo({
       agentId: "agent_perm",
+      getPendingPermissions: () => pendingPerms,
       async runHandler() {
         return { status: "permission" };
       },
@@ -923,6 +947,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     });
     await permManager.onAgentPermissionRequested("agent_perm", "req_1", "shell");
     permTransport.getCallbacks().onDelegation({ delegationId: "del_perm", prompt: "Deploy build" });
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Must NOT busy-poll waitForFinish while permission is still pending!
+    assert.equal(permPaseo.waitCalls.length, 0);
+
+    // Resolve permission -> wakes waiter immediately and finishes in exactly 1 waitForFinish call.
+    pendingPerms = [];
+    await permManager.onAgentPermissionResolved("agent_perm", "req_1", "allow");
     await new Promise((r) => setTimeout(r, 30));
 
     const permNotices = permTransport.delegationContexts.filter(
@@ -969,7 +1001,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     );
     await timeoutManager.stop({ sessionId: timeoutStarted.sessionId });
 
-    // 3. cancelWork suppresses completion speech for interrupted run and clears queued delegation.
+    // 3. cancelWork suppresses completion speech EVEN when handle.run resolves BEFORE canceler returns,
+    // and clears queued delegations.
     let releaseRun;
     const runGate = new Promise((r) => {
       releaseRun = r;
@@ -985,6 +1018,9 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const cancelManager = new VoiceSessionManager(cancelTransport.adapter, {
       canceler: {
         async cancel() {
+          // Simulate real Paseo ordering: interrupted turn finishes BEFORE `paseo stop` exits.
+          releaseRun();
+          await new Promise((r) => setTimeout(r, 25));
           return { canceled: true, message: "Stopped." };
         },
       },
@@ -997,7 +1033,6 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c2", prompt: "Task 2" });
     await new Promise((r) => setTimeout(r, 20));
     await cancelManager.cancelWork(cancelStarted.sessionId);
-    releaseRun();
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(cancelPaseo.runCalls.length, 1); // Task 2 never launched
     assert.ok(
@@ -1006,6 +1041,32 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       ),
     );
     await cancelManager.stop({ sessionId: cancelStarted.sessionId });
+
+    // 3b. Hanging up while a delegation is in flight does NOT re-send already-embedded turns in sync.
+    let releaseInFlight;
+    const inFlightGate = new Promise((r) => {
+      releaseInFlight = r;
+    });
+    const midHangupPaseo = createFakePaseo({
+      agentId: "agent_mid_hangup",
+      async runHandler() {
+        await inFlightGate;
+        return { status: "idle", lastMessage: "Done later." };
+      },
+    });
+    const midHangupTransport = createFakeTransport();
+    const midHangupManager = new VoiceSessionManager(midHangupTransport.adapter);
+    const midStarted = await midHangupManager.start(midHangupPaseo.api, {
+      agentId: "agent_mid_hangup",
+      offerSdp: "v=0\r\noffer",
+    });
+    await midHangupTransport.getCallbacks().onTranscriptDone("user", "Use port 9090.");
+    midHangupTransport.getCallbacks().onDelegation({ delegationId: "del_mid", prompt: "Update server port" });
+    await new Promise((r) => setTimeout(r, 20));
+    const midStopped = await midHangupManager.stop({ sessionId: midStarted.sessionId });
+    assert.equal(midStopped.contextSynced, false);
+    assert.equal(midHangupPaseo.sentMessages.length, 0);
+    releaseInFlight();
 
     // 4. Hang-up during preflight refetch prevents post-hang-up handle.run() submission.
     let refetchCount = 0;
@@ -1092,9 +1153,10 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     gate.receiveEvent({ type: "output_audio.delta", response_id: "r1" });
     assert.equal(gate.isOutputEnabled(), true);
 
-    // User clicks Interrupt speech -> trailing r1 chunks must NOT unmute!
+    // User clicks Interrupt speech -> trailing r1 chunks must NOT unmute, even across speech_stopped!
     gate.interrupt();
     assert.equal(gate.isOutputEnabled(), false);
+    gate.receiveEvent({ type: "input_audio_buffer.speech_stopped" });
     gate.receiveEvent({ type: "output_audio.delta", response_id: "r1" });
     gate.receiveEvent({ type: "output_transcript.added", response_id: "r1" });
     assert.equal(gate.isOutputEnabled(), false);

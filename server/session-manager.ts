@@ -67,8 +67,11 @@ interface ActiveSession {
   workState: VoiceWorkState;
   pendingPermissions: Set<string>;
   announcedPermissions: Set<string>;
+  permissionWaiters: Set<() => void>;
   activeDelegations: number;
+  activeDelegationSubmitted: boolean;
   delegationGeneration: number;
+  cancelInFlight: Promise<void> | null;
   liveCaptionRole: "user" | "assistant" | null;
   liveCaptionText: string;
   lastError: string | null;
@@ -175,6 +178,9 @@ export class VoiceSessionManager {
     const existingForAgent = this.agentToSession.get(input.agentId);
     if (existingForAgent) {
       const existing = this.sessions.get(existingForAgent);
+      if (existing && existing.status === "closing") {
+        throw new Error("The previous voice call is still finishing cleanup. Please try again in a moment.");
+      }
       if (existing && (existing.status === "connecting" || existing.status === "live")) {
         throw new Error("A voice session is already active for this conversation.");
       }
@@ -242,8 +248,11 @@ export class VoiceSessionManager {
         workState: initialBriefing.workState,
         pendingPermissions: new Set(agent.pendingPermissions.map((p) => p.id)),
         announcedPermissions: new Set(),
+        permissionWaiters: new Set(),
         activeDelegations: 0,
+        activeDelegationSubmitted: false,
         delegationGeneration: 0,
+        cancelInFlight: null,
         liveCaptionRole: null,
         liveCaptionText: "",
         lastError: null,
@@ -372,31 +381,48 @@ export class VoiceSessionManager {
     if (!session || session.status !== "live") {
       return { canceled: false, message: "Voice session is not active." };
     }
-    const result = await this.canceler.cancel(session.agentId);
-    if (result.canceled) {
-      session.delegationGeneration++;
-      const canceledDelegationId = session.activeDelegationId;
-      session.activeDelegationId = null;
-      session.pendingPermissions.clear();
-      session.announcedPermissions.clear();
-      if (canceledDelegationId) {
-        session.transport?.sendDelegationContext(
-          canceledDelegationId,
-          "commentary",
-          "The user canceled the running task on the coding agent.",
-        );
+
+    let releaseCancel!: () => void;
+    const cancelGate = new Promise<void>((resolve) => {
+      releaseCancel = resolve;
+    });
+    const prevCancel = session.cancelInFlight;
+    session.cancelInFlight = prevCancel ? prevCancel.then(() => cancelGate) : cancelGate;
+
+    try {
+      const result = await this.canceler.cancel(session.agentId);
+      if (result.canceled) {
+        session.delegationGeneration++;
+        const canceledDelegationId = session.activeDelegationId;
+        session.activeDelegationId = null;
+        session.activeDelegationSubmitted = false;
+        session.pendingPermissions.clear();
+        session.announcedPermissions.clear();
+        this.notifyPermissionWaiters(session);
+        if (canceledDelegationId) {
+          session.transport?.sendDelegationContext(
+            canceledDelegationId,
+            "commentary",
+            "The user canceled the running task on the bound agent.",
+          );
+        }
+        session.workState = "idle";
+        this.broadcast({
+          type: "work_lifecycle",
+          sessionId: session.id,
+          agentId: session.agentId,
+          workState: "idle",
+          detail: result.message,
+        });
+        this.broadcastSnapshot();
       }
-      session.workState = "idle";
-      this.broadcast({
-        type: "work_lifecycle",
-        sessionId: session.id,
-        agentId: session.agentId,
-        workState: "idle",
-        detail: result.message,
-      });
-      this.broadcastSnapshot();
+      return result;
+    } finally {
+      releaseCancel();
+      if (session.cancelInFlight === cancelGate) {
+        session.cancelInFlight = null;
+      }
     }
-    return result;
   }
 
   async onAgentPermissionRequested(agentId: string, requestId: string, toolName: string): Promise<void> {
@@ -404,7 +430,7 @@ export class VoiceSessionManager {
     if (!session) return;
     session.pendingPermissions.add(requestId);
     session.workState = "awaiting_permission";
-    const notice = `The coding agent needs your permission approval in Paseo for ${toolName || "an action"}. Use Paseo's approval card to allow or deny it.`;
+    const notice = `The bound agent needs your permission approval in Paseo for ${toolName || "an action"}. Use Paseo's approval card to allow or deny it.`;
     if (!session.announcedPermissions.has(requestId)) {
       session.announcedPermissions.add(requestId);
       if (session.activeDelegationId) {
@@ -428,6 +454,9 @@ export class VoiceSessionManager {
     if (!session) return;
     session.pendingPermissions.delete(requestId);
     session.announcedPermissions.delete(requestId);
+    if (session.pendingPermissions.size === 0) {
+      this.notifyPermissionWaiters(session);
+    }
     if (session.pendingPermissions.size === 0 && session.activeDelegations > 0) {
       session.workState = "working";
     } else if (session.pendingPermissions.size === 0) {
@@ -466,6 +495,7 @@ export class VoiceSessionManager {
     for (const session of this.sessions.values()) {
       session.status = "closed";
       session.delegationGeneration++;
+      this.notifyPermissionWaiters(session);
       this.detachWatchers(session);
       session.transport?.close();
       session.abort.abort();
@@ -473,6 +503,66 @@ export class VoiceSessionManager {
     this.sessions.clear();
     this.agentToSession.clear();
     this.subscribers.clear();
+  }
+
+  private notifyPermissionWaiters(session: ActiveSession): void {
+    for (const wake of [...session.permissionWaiters]) {
+      session.permissionWaiters.delete(wake);
+      wake();
+    }
+  }
+
+  private async waitForPermissionsCleared(
+    session: ActiveSession,
+    handle: ReturnType<PaseoApi["agents"]["ref"]>,
+    myGeneration: number,
+  ): Promise<boolean> {
+    const isStillValid = () =>
+      session.status === "live" &&
+      !session.abort.signal.aborted &&
+      myGeneration === session.delegationGeneration;
+
+    // First check live daemon state so we never hang if approval happened before we entered wait.
+    try {
+      const snap = await handle.refresh();
+      if (!isStillValid()) return false;
+      const livePending = snap?.agent?.pendingPermissions ?? [];
+      if (livePending.length === 0) {
+        session.pendingPermissions.clear();
+        session.announcedPermissions.clear();
+        return true;
+      }
+      for (const perm of livePending) {
+        if (perm?.id) session.pendingPermissions.add(perm.id);
+      }
+    } catch {
+      if (!isStillValid()) return false;
+      if (session.pendingPermissions.size === 0) return true;
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        session.permissionWaiters.delete(done);
+        session.abort.signal.removeEventListener("abort", done);
+        clearTimeout(safetyTimer);
+        resolve();
+      };
+      // Safety wakeup only as a backstop if a host misses a permission-resolved event.
+      const safetyTimer = setTimeout(done, Math.min(this.delegationTimeoutMs, 15_000));
+      if (typeof safetyTimer === "object" && safetyTimer !== null && "unref" in safetyTimer) {
+        (safetyTimer as NodeJS.Timeout).unref();
+      }
+      session.permissionWaiters.add(done);
+      session.abort.signal.addEventListener("abort", done, { once: true });
+      if (!isStillValid() || session.pendingPermissions.size === 0) {
+        done();
+      }
+    });
+
+    return isStillValid();
   }
 
   private beginSessionClose(
@@ -490,13 +580,25 @@ export class VoiceSessionManager {
     // cannot both run teardown or double-sync context.
     session.status = "closing";
     session.delegationGeneration++;
+    this.notifyPermissionWaiters(session);
     this.detachWatchers(session);
     session.transport?.close();
     session.abort.abort();
 
     session.closingPromise = (async () => {
-      const settings = await this.safeReadSettings();
-      const syncContext = options.syncContextOverride ?? settings.syncContextOnHangup;
+      // Fail closed on hang-up sync if host settings cannot be read and no override was given.
+      let syncContext = options.syncContextOverride;
+      if (syncContext === undefined) {
+        try {
+          const settings = await this.readSettings();
+          syncContext = settings.syncContextOnHangup;
+        } catch (err) {
+          console.warn(
+            `[gpt-voice] failed to read settings during close; skipping hang-up sync: ${sanitizeErrorText(err)}`,
+          );
+          syncContext = false;
+        }
+      }
 
       let runningWorkLeftActive = wasWorking;
       if (options.cancelRunningWork && wasWorking) {
@@ -653,6 +755,11 @@ export class VoiceSessionManager {
     session.unsubscribeAgent = handle.subscribe((update) => {
       if (session.status !== "live") return;
       if (update.kind === "upsert" && update.agent.id === session.agentId) {
+        if (update.agent.pendingPermissions.length === 0 && session.pendingPermissions.size > 0) {
+          session.pendingPermissions.clear();
+          session.announcedPermissions.clear();
+          this.notifyPermissionWaiters(session);
+        }
         const nextWorkState: VoiceWorkState =
           update.agent.pendingPermissions.length > 0
             ? "awaiting_permission"
@@ -918,9 +1025,9 @@ export class VoiceSessionManager {
 
     const myGeneration = session.delegationGeneration;
 
-    // If steering is enabled in settings and a voice delegation is already actively running,
-    // send the steering update immediately instead of waiting behind delegationTail.
-    if (session.activeDelegations > 0) {
+    // Only steer immediately if the active delegation has already been submitted to Paseo
+    // so a follow-up cannot overtake the first delegation during its preflight refetch.
+    if (session.activeDelegations > 0 && session.activeDelegationSubmitted) {
       return this.maybeSteerOrQueueDelegation(session, delegation, myGeneration);
     }
 
@@ -932,6 +1039,7 @@ export class VoiceSessionManager {
     delegation: VoiceDelegationEvent,
     myGeneration: number,
   ): Promise<void> {
+    if (session.cancelInFlight) await session.cancelInFlight;
     const settings = await this.safeReadSettings();
     if (
       session.status !== "live" ||
@@ -940,7 +1048,11 @@ export class VoiceSessionManager {
     ) {
       return;
     }
-    if (settings.activeTurnBehavior === "steer" && session.activeDelegations > 0) {
+    if (
+      settings.activeTurnBehavior === "steer" &&
+      session.activeDelegations > 0 &&
+      session.activeDelegationSubmitted
+    ) {
       const unsyncedRecords = session.transcript.filter((r) => r.seq > session.lastSyncedTurnSeq);
       const syncedUpToSeq = unsyncedRecords.at(-1)?.seq ?? session.lastSyncedTurnSeq;
       const composedPrompt = buildDelegatedPrompt(
@@ -949,15 +1061,15 @@ export class VoiceSessionManager {
       );
       const handle = session.paseo.agents.ref(session.agentId);
       try {
+        session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, syncedUpToSeq);
         await handle.send(composedPrompt, {
           activeTurnBehavior: "steer",
           messageId: `voice-delegation:${session.id}:${delegation.delegationId}`,
         });
-        session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, syncedUpToSeq);
         session.transport?.sendDelegationContext(
           delegation.delegationId,
           "commentary",
-          "Sent steering update to the running coding agent.",
+          "Sent steering update to the running agent.",
         );
         return;
       } catch (err) {
@@ -978,12 +1090,15 @@ export class VoiceSessionManager {
       myGeneration === session.delegationGeneration;
 
     const run = async () => {
+      if (session.cancelInFlight) await session.cancelInFlight;
       if (!isStillValid()) return;
       const settings = await this.safeReadSettings();
+      if (session.cancelInFlight) await session.cancelInFlight;
       if (!isStillValid()) return;
 
       session.activeDelegations++;
       session.activeDelegationId = delegation.delegationId;
+      session.activeDelegationSubmitted = false;
       session.workState = "working";
       this.broadcast({
         type: "work_lifecycle",
@@ -999,7 +1114,7 @@ export class VoiceSessionManager {
           session.transport?.sendDelegationContext(
             delegation.delegationId,
             "commentary",
-            "The coding agent is still working. Stay available for follow-up questions.",
+            "The bound agent is still working. Stay available for follow-up questions.",
           );
         }
       }, 15_000);
@@ -1014,6 +1129,7 @@ export class VoiceSessionManager {
           limit: 5,
           projection: "projected",
         });
+        if (session.cancelInFlight) await session.cancelInFlight;
         if (!isStillValid()) return;
 
         const beforeSeq = beforePage.window.maxSeq;
@@ -1026,38 +1142,49 @@ export class VoiceSessionManager {
           unsyncedRecords.map((r) => r.entry),
         );
 
+        // Advance synced marker when submitting the delegated turn so hanging up while it runs
+        // does not re-send those same turns in [Voice Context Sync].
+        session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, syncedUpToSeq);
+        session.activeDelegationSubmitted = true;
+
         let result = await handle.run(composedPrompt, {
           activeTurnBehavior: settings.activeTurnBehavior,
           messageId: `voice-delegation:${session.id}:${delegation.delegationId}`,
           timeoutMs: this.delegationTimeoutMs,
         });
 
-        session.lastSyncedTurnSeq = Math.max(session.lastSyncedTurnSeq, syncedUpToSeq);
+        if (session.cancelInFlight) await session.cancelInFlight;
         if (!isStillValid()) return;
 
-        // If the agent paused for permission or exceeded a wait window, keep waiting via
-        // handle.waitForFinish() so the user receives the actual final result once resolved.
+        // If the agent paused for permission or exceeded a wait window, wait reactively until
+        // permissions clear before calling waitForFinish() so we never busy-poll the daemon.
         let timeoutContinuations = 0;
         let announcedGenericPermission = false;
         while (result.status === "permission" || result.status === "timeout") {
           if (result.status === "permission") {
+            const wasAwaiting = session.workState === "awaiting_permission";
             session.workState = "awaiting_permission";
             if (!announcedGenericPermission && session.announcedPermissions.size === 0) {
               announcedGenericPermission = true;
               session.transport?.sendDelegationContext(
                 delegation.delegationId,
                 "speakable",
-                "The coding agent paused for a permission approval in Paseo. Approve or deny it in the conversation view.",
+                "The bound agent paused for a permission approval in Paseo. Approve or deny it in the conversation view.",
               );
             }
-            this.broadcastSnapshot();
+            if (!wasAwaiting) {
+              this.broadcastSnapshot();
+            }
+            const canContinue = await this.waitForPermissionsCleared(session, handle, myGeneration);
+            if (session.cancelInFlight) await session.cancelInFlight;
+            if (!canContinue || !isStillValid()) return;
           } else if (result.status === "timeout") {
             session.workState = "working";
             if (timeoutContinuations >= MAX_TIMEOUT_CONTINUATIONS) {
               session.transport?.sendDelegationContext(
                 delegation.delegationId,
                 "speakable",
-                "The coding agent is still working on that long-running task. I will stay connected and update you once it finishes.",
+                "The bound agent is still working on that long-running task. You can check its progress in the conversation view or ask me to check on it later.",
               );
               this.broadcast({
                 type: "work_lifecycle",
@@ -1072,7 +1199,7 @@ export class VoiceSessionManager {
             session.transport?.sendDelegationContext(
               delegation.delegationId,
               "commentary",
-              "The coding agent is still running this task; continue waiting for completion.",
+              "The bound agent is still running this task; continue waiting for completion.",
             );
           }
 
@@ -1081,18 +1208,19 @@ export class VoiceSessionManager {
           }
 
           result = await handle.waitForFinish(this.delegationTimeoutMs);
+          if (session.cancelInFlight) await session.cancelInFlight;
           if (!isStillValid()) return;
         }
 
         if (result.status === "error") {
           session.workState = "failed";
           const msg = sanitizeErrorText(
-            result.error ?? "The coding agent failed to complete that task.",
+            result.error ?? "The bound agent failed to complete that task.",
           );
           session.transport?.sendDelegationContext(
             delegation.delegationId,
             "speakable",
-            `The coding agent encountered an error: ${msg}`,
+            `The bound agent encountered an error: ${msg}`,
           );
           this.broadcast({
             type: "work_lifecycle",
@@ -1118,15 +1246,14 @@ export class VoiceSessionManager {
             limit: 40,
             projection: "projected",
           });
+          if (session.cancelInFlight) await session.cancelInFlight;
           if (!isStillValid()) return;
           const rows = afterPage.entries.map((entry) => ({
             seq: entry.seqEnd,
             item: entry.item as RawTimelineRow["item"],
           }));
-          // Anchor after our submitted delegated user_message when visible so prior-turn replies
-          // (from a turn that was already running before our queued prompt started) are excluded.
           const normComposed = normalizePromptText(composedPrompt);
-          let anchorSeq = afterPage.epoch === beforeEpoch ? beforeSeq : 0;
+          let foundComposedSeq: number | null = null;
           for (let i = rows.length - 1; i >= 0; i--) {
             const row = rows[i];
             if (
@@ -1134,15 +1261,19 @@ export class VoiceSessionManager {
               typeof row.item.text === "string" &&
               normalizePromptText(row.item.text) === normComposed
             ) {
-              anchorSeq = Math.max(anchorSeq, row.seq);
+              foundComposedSeq = row.seq;
               break;
             }
           }
-          reply = extractLatestAssistantReply(rows, anchorSeq, afterPage.retirements);
+          if (foundComposedSeq !== null) {
+            reply = extractLatestAssistantReply(rows, foundComposedSeq, afterPage.retirements);
+          } else if (afterPage.epoch === beforeEpoch) {
+            reply = extractLatestAssistantReply(rows, beforeSeq, afterPage.retirements);
+          }
         }
 
         session.workState = "idle";
-        const finalText = reply || "The coding agent finished without a text response.";
+        const finalText = reply || "The bound agent finished without a text response.";
         session.transport?.sendDelegationContext(delegation.delegationId, "speakable", finalText);
         this.broadcast({
           type: "work_lifecycle",
@@ -1152,13 +1283,14 @@ export class VoiceSessionManager {
           detail: "Delegated task completed.",
         });
       } catch (err) {
+        if (session.cancelInFlight) await session.cancelInFlight;
         if (!isStillValid()) return;
         const msg = sanitizeErrorText(err);
         session.workState = "failed";
         session.transport?.sendDelegationContext(
           delegation.delegationId,
           "speakable",
-          `Could not complete that request on the coding agent: ${msg}`,
+          `Could not complete that request on the bound agent: ${msg}`,
         );
         this.broadcast({
           type: "work_lifecycle",
@@ -1172,6 +1304,7 @@ export class VoiceSessionManager {
         session.activeDelegations = Math.max(0, session.activeDelegations - 1);
         if (session.activeDelegationId === delegation.delegationId) {
           session.activeDelegationId = null;
+          session.activeDelegationSubmitted = false;
         }
         if (session.status === "live") {
           this.scheduleBriefingRefresh(session);

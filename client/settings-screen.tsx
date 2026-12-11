@@ -180,8 +180,8 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(value) => update("syncContextOnHangup", value)}
           />
           <SettingsSelect
-            label="When coding agent is busy"
-            hint="How delegated voice requests behave if the selected coding agent is already mid-turn. Providers without steering fall back to queueing."
+            label="When the agent is busy"
+            hint="How delegated voice requests behave if the bound agent is already mid-turn. Queue waits until the active turn finishes; Steer sends immediately (providers without native steering may interrupt or queue)."
             value={draft.activeTurnBehavior}
             options={BUSY_BEHAVIOR_OPTIONS}
             onValueChange={(value) => {
