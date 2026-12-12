@@ -258,3 +258,8 @@ export async function createWebVoicePeer(options: {
     throw err;
   }
 }
+export async function copyText(text:string){
+ const clipboard=(globalThis as unknown as {navigator?:{clipboard?:{writeText(text:string):Promise<void>}}}).navigator?.clipboard;
+ if(!clipboard)throw new Error("Clipboard unavailable");
+ await clipboard.writeText(text);
+}

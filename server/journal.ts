@@ -1,0 +1,177 @@
+import {randomUUID} from "node:crypto";
+import type {PluginHandlerContext} from "@getpaseo/plugin/server";
+import {z} from "zod";
+import {CALL_KIND,RECORD_KIND,callSchema,turnSchema,deliverySchema,type Turn,type CallInfo,type Delivery,type History,type Receipt} from "../shared/delivery";
+import {isSeqRetired} from "./context";
+
+export type Host=PluginHandlerContext["paseo"];
+export type Handle=ReturnType<Host["agents"]["ref"]>;
+const dataSchema=z.discriminatedUnion("type",[
+  z.object({type:z.literal("turn"),turn:turnSchema}),
+  z.object({type:z.literal("delivery"),delivery:deliverySchema}),
+  z.object({type:z.literal("mark"),turnId:z.string(),pinned:z.boolean(),bookmarked:z.boolean()})
+]);
+export const partSchema=z.object({
+  sessionId:z.string(),key:z.string(),rev:z.number().int().positive(),
+  index:z.number().int().nonnegative(),count:z.number().int().positive(),chunk:z.string()
+});
+type Part=z.infer<typeof partSchema>;
+const stale="Call history is incomplete or changed. Reopen this conversation before sending.";
+
+// Keep writes ordered even if the host acknowledges timeline appends out of order.
+// A partially replaced record must never look like a safely retryable draft.
+export class Journal {
+  readonly turns=new Map<string,Turn>();
+  readonly deliveries=new Map<string,Delivery>();
+  revision=0;
+  failed=false;
+  retired=false;
+  private tail=Promise.resolve();
+  readonly handle:Handle;readonly call:CallInfo;readonly epoch:string;
+  constructor(handle:Handle,call:CallInfo,epoch:string){this.handle=handle;this.call=call;this.epoch=epoch;}
+  static create(handle:Handle,sessionId:string,epoch:string){
+    return new Journal(handle,callSchema.parse({agentId:handle.id,sessionId,started:new Date().toISOString()}),epoch);
+  }
+  async flush(){
+    await this.tail;
+    if(this.failed)throw new Error("Recovery unavailable. Copy unsent text before leaving.");
+    if(this.retired)throw new Error(stale);
+  }
+  private write(f:()=>Promise<void>){
+    this.tail=this.tail.then(async()=>{if(!this.retired)await f()}).catch(()=>{this.failed=true});
+    return this.tail;
+  }
+  saveCall(){
+    const data={...this.call};
+    return this.write(async()=>{
+      await this.handle.timeline.append({type:"plugin",kind:CALL_KIND,version:1,id:data.sessionId,data});
+    });
+  }
+  private persist(key:string,record:z.infer<typeof dataSchema>){
+    const rev=++this.revision;
+    const sessionId=this.call.sessionId;
+    // Base64 avoids JSON escaping and UTF-16 splits. Each row is well below 64 KiB.
+    const chunks=Buffer.from(JSON.stringify(record)).toString("base64").match(/.{1,48000}/g)!;
+    return this.write(async()=>{
+      for(let index=0;index<chunks.length;index++){
+        const data={key,sessionId,rev,index,count:chunks.length,chunk:chunks[index]};
+        await this.handle.timeline.append({type:"plugin",kind:RECORD_KIND,version:1,id:sessionId+":"+key+":"+index,data});
+      }
+    });
+  }
+  append(turn:Turn){
+    this.turns.set(turn.id,turn);
+    return this.persist("t"+turn.seq,{type:"turn",turn});
+  }
+  save(op:Delivery){
+    this.deliveries.set(op.id,op);
+    return this.persist(op.id,{type:"delivery",delivery:op});
+  }
+  mark(id:string,field:"pinned"|"bookmarked",value:boolean){
+    const turn=this.turns.get(id);
+    if(!turn)throw new Error(stale);
+    turn[field]=value;
+    return this.persist("m"+turn.seq,{type:"mark",turnId:id,pinned:turn.pinned,bookmarked:turn.bookmarked});
+  }
+  view(ignore?:string){
+    const turns=new Map([...this.turns].map(([id,t])=>[id,{...t,offset:0,manual:t.private,held:false,delegated:false}]));
+    for(const op of this.deliveries.values()){
+      if(op.id===ignore)continue;
+      for(const id of op.omitted){
+        const t=turns.get(id);
+        if(t)t.manual=true;
+      }
+      for(const span of op.included){
+        const t=turns.get(span.id);
+        if(!t)continue;
+        if(op.status==="accepted" || op.status==="discarded"){
+          if(!op.edited || op.status==="discarded") t.offset=Math.max(t.offset,span.end);
+          if(op.edited || span.end<span.total)t.manual=true;
+        }else t.held=true;
+      }
+      const source=op.source && turns.get(op.source);
+      if(source){
+        if(op.status==="accepted" || op.status==="discarded"){
+          source.delegated=op.status==="accepted";
+          source.offset=source.text.length;
+        }else source.held=true;
+      }
+    }
+    return [...turns.values()].sort((a,b)=>a.seq-b.seq);
+  }
+  receipt():Receipt{
+    const operations=[...this.deliveries.values()];
+    return {
+      call:{...this.call},revision:this.revision,total:this.turns.size,unavailable:this.failed||this.retired,
+      pending:this.view().filter(t=>t.offset<t.text.length).length,
+      drafts:operations.filter(o=>o.status==="held"||o.status==="rejected").length,
+      uncertain:operations.filter(o=>o.status==="submitting"||o.status==="unknown").length,
+      operations:operations.map(o=>({...o})),
+    };
+  }
+  history(before?:number):History{
+    const list=this.view().filter(t=>!before||t.seq<before);
+    return {receipt:this.receipt(),turns:list.slice(-100),more:list.length>100};
+  }
+  static async load(handle:Handle,sessionId:string){
+    let info:CallInfo|undefined;
+    const parts=new Map<string,Part[]>();
+    let page=await handle.timeline.refetch({direction:"tail",projection:"projected",limit:200});
+    const epoch=page.epoch;
+    const retirements=[...(page.retirements??[])];
+    let rev=0;
+    for(let i=0;;i++){
+      if(page.epoch!==epoch)throw new Error(stale);
+      for(const row of page.entries){
+        if(isSeqRetired(row.seqEnd,retirements))continue;
+        const item=row.item;
+        if(item.type!=="plugin"||item.pluginId!=="gpt-voice"||item.version!==1)continue;
+        if(item.kind===CALL_KIND && item.id===sessionId)info=callSchema.parse(item.data);
+        if(item.kind!==RECORD_KIND || !item.id.startsWith(sessionId+":"))continue;
+        const part=partSchema.parse(item.data);
+        if(part.sessionId!==sessionId)throw new Error(stale);
+        rev=Math.max(rev,part.rev);
+        const list=parts.get(part.key)??[];
+        list.push(part);
+        parts.set(part.key,list);
+      }
+      if(!page.hasOlder)break;
+      if(!page.startCursor || i>=499) throw new Error(stale);
+      page=await handle.timeline.refetch({direction:"before",cursor:page.startCursor,projection:"projected",limit:200});
+      retirements.push(...(page.retirements??[]));
+    }
+    if(!info || info.agentId!==handle.id || info.sessionId!==sessionId)throw new Error(stale);
+    const journal=new Journal(handle,info,epoch);
+    journal.revision=rev;
+    const records=[...parts.values()].map(list=>{
+      const head=list.reduce((a,b)=>a.rev>b.rev?a:b);
+      const current=list.filter(p=>p.rev===head.rev).sort((a,b)=>a.index-b.index);
+      if(current.length!==head.count || current.some((p,i)=>p.index!==i || p.count!==head.count))throw new Error(stale);
+      const data=dataSchema.parse(JSON.parse(Buffer.from(current.map(p=>p.chunk).join(""),"base64").toString()));
+      return {data,rev:head.rev};
+    }).sort((a,b)=>a.rev-b.rev);
+    for(const {data} of records){
+      if(data.type==="turn"){
+        if(data.turn.sessionId!==sessionId)throw new Error(stale);
+        journal.turns.set(data.turn.id,data.turn);
+      }
+      if(data.type==="delivery"){
+        const op=data.delivery;
+        if(op.status==="submitting")op.status="unknown";
+        journal.deliveries.set(op.id,op);
+      }
+    }
+    for(const {data} of records){
+      if(data.type==="mark"){
+        const t=journal.turns.get(data.turnId);
+        if(t){t.pinned=data.pinned;t.bookmarked=data.bookmarked}
+      }
+    }
+    if(!journal.call.ended)journal.call.interrupted=true;
+    return journal;
+  }
+}
+
+export function messageId(){
+  return "voice-"+randomUUID();
+}

@@ -3,7 +3,7 @@ import { DEFAULT_VOICE_BEHAVIOR_PROMPT, MAX_CUSTOM_INSTRUCTIONS_CHARS } from "..
 import { sanitizeErrorText, type AuthProvider } from "./auth";
 import {
   DEFAULT_SIDEBAND_MAX_CHARS,
-  clipMessageHeadTail,
+  clipMessageHeadTail,scrubVoiceText,
   type VoiceBriefingUpdate,
   type VoiceHistoryItem,
 } from "./context";
@@ -183,7 +183,7 @@ export function buildVoiceInstructions(context: VoiceAgentCapabilityContext): st
   const customBehavior = (context.customInstructions ?? "")
     .trim()
     .slice(0, MAX_CUSTOM_INSTRUCTIONS_CHARS);
-  const behaviorPrompt = customBehavior || DEFAULT_VOICE_BEHAVIOR_PROMPT;
+  const behaviorPrompt = scrubVoiceText(customBehavior) || DEFAULT_VOICE_BEHAVIOR_PROMPT;
 
   return [
     `You are the continuous voice interface bound directly to the selected Paseo conversation${context.agentTitle ? ` ("${context.agentTitle}")` : ""} running on ${target || "the bound Paseo agent"}.`,
@@ -476,7 +476,7 @@ export function createDirectGptLiveTransport(
           }
         },
         sendDelegationContext(delegationId, channel, text) {
-          const bounded = boundSidebandContextText(text);
+          const bounded = boundSidebandContextText(scrubVoiceText(text));
           if (!bounded) return;
           for (const chunk of chunkUtf8(bounded)) {
             sendRaw({
@@ -488,7 +488,7 @@ export function createDirectGptLiveTransport(
           }
         },
         sendSessionContext(channel, text) {
-          const bounded = boundSidebandContextText(text);
+          const bounded = boundSidebandContextText(scrubVoiceText(text));
           if (!bounded) return;
           for (const chunk of chunkUtf8(bounded)) {
             sendRaw({

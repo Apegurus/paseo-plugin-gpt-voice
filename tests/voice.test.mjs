@@ -51,214 +51,7 @@ function makeJwt(expSeconds) {
   return `${header}.${payload}.signature`;
 }
 
-function createFakePaseo(options = {}) {
-  const agentId = options.agentId ?? "agent_test_1";
-  const rows = [...(options.initialRows ?? [])];
-  let epoch = "ep_1";
-  let retirements = [];
-  let status = "idle";
-  const sentMessages = [];
-  const runCalls = [];
-  const waitCalls = [];
-  const appendedItems = [];
-  const metadataPatches = [];
-  let reloadCalls = 0;
-
-  const nextSeq = () => (rows.length === 0 ? 1 : rows[rows.length - 1].seq + 1);
-
-  const api = {
-    agents: {
-      ref(id) {
-        return {
-          id,
-          async refresh() {
-            if (options.onRefresh) await options.onRefresh(id);
-            if (id !== agentId) return null;
-            return {
-              agent: {
-                id: agentId,
-                workspaceId: "wks_test_1",
-                cwd: "/projects/demo",
-                provider: options.provider ?? "codex",
-                model: options.model ?? "gpt-5.4",
-                title: "Existing Test Chat",
-                status,
-                currentModeId: "auto",
-                availableModes: [{ id: "auto", label: "Default Permissions" }],
-                capabilities: {
-                  supportsToolInvocations: true,
-                  supportsMcpServers: true,
-                },
-                pendingPermissions: options.getPendingPermissions
-                  ? options.getPendingPermissions()
-                  : [],
-                runtimeInfo: {
-                  provider: options.provider ?? "codex",
-                  model: options.model ?? "gpt-5.4",
-                  sessionId: options.providerSessionId ?? "thr_existing_123",
-                },
-                persistence: { sessionId: options.providerSessionId ?? "thr_existing_123" },
-              },
-              project: null,
-            };
-          },
-          async commands() {
-            return {
-              commands: [{ name: "verify" }, { name: "plan" }],
-              error: null,
-            };
-          },
-          async reload() {
-            reloadCalls++;
-            status = "idle";
-            return null;
-          },
-          async send(text, sendOpts) {
-            sentMessages.push({ text, options: sendOpts });
-            rows.push({ seq: nextSeq(), item: { type: "user_message", text } });
-          },
-          async run(text, runOpts) {
-            runCalls.push({ text, options: runOpts });
-            rows.push({ seq: nextSeq(), item: { type: "user_message", text } });
-            status = "running";
-            const outcome = options.runHandler
-              ? await options.runHandler(text, runOpts, rows, nextSeq)
-              : { status: "idle", reply: "Done." };
-            if (outcome.reply) {
-              rows.push({ seq: nextSeq(), item: { type: "assistant_message", text: outcome.reply } });
-            }
-            status = outcome.status === "error" ? "error" : outcome.status === "idle" ? "idle" : "running";
-            return {
-              status: outcome.status,
-              error: outcome.error ?? null,
-              lastMessage: outcome.lastMessage ?? null,
-              final: null,
-            };
-          },
-          async waitForFinish(timeoutMs) {
-            waitCalls.push({ timeoutMs });
-            const outcome = options.waitHandler
-              ? await options.waitHandler(waitCalls.length, rows, nextSeq)
-              : { status: "idle", reply: "Finished after wait." };
-            if (outcome.reply) {
-              rows.push({ seq: nextSeq(), item: { type: "assistant_message", text: outcome.reply } });
-            }
-            status = outcome.status === "error" ? "error" : outcome.status === "idle" ? "idle" : "running";
-            return {
-              status: outcome.status,
-              error: outcome.error ?? null,
-              lastMessage: outcome.lastMessage ?? null,
-              final: null,
-            };
-          },
-          async setMetadata(patch) {
-            metadataPatches.push(patch);
-          },
-          subscribe() {
-            return () => {};
-          },
-          timeline: {
-            async refetch(opts) {
-              if (options.onRefetch) await options.onRefetch(opts);
-              const pageLimit = opts?.limit ?? 120;
-              let slice = rows;
-              if (opts?.direction === "before" && typeof opts.cursor === "string") {
-                const beforeSeq = Number(opts.cursor);
-                slice = rows.filter((r) => r.seq < beforeSeq);
-              }
-              const pageRows = slice.slice(-pageLimit);
-              const firstSeq = pageRows[0]?.seq ?? 0;
-              const hasOlder = rows.some((r) => r.seq < firstSeq);
-              const maxSeq = rows.length === 0 ? 0 : rows[rows.length - 1].seq;
-              return {
-                epoch,
-                entries: pageRows.map((r) => ({ seqStart: r.seq, seqEnd: r.seq, item: r.item })),
-                retirements,
-                hasOlder,
-                startCursor: hasOlder ? String(firstSeq) : null,
-                window: { minSeq: rows[0]?.seq ?? 0, maxSeq, nextSeq: maxSeq + 1 },
-                agent: { status, pendingPermissions: [] },
-              };
-            },
-            async append(item) {
-              appendedItems.push(item);
-              const seq = nextSeq();
-              rows.push({ seq, item });
-              return { seq, epoch };
-            },
-            subscribe() {
-              return () => {};
-            },
-          },
-        };
-      },
-    },
-  };
-
-  return {
-    api,
-    rows,
-    sentMessages,
-    runCalls,
-    waitCalls,
-    appendedItems,
-    metadataPatches,
-    getReloadCalls: () => reloadCalls,
-  };
-}
-
-function createFakeTransport(options = {}) {
-  let callbacks = null;
-  let initialItemsSeen = [];
-  let instructionsSeen = "";
-  let voiceSeen;
-  const briefings = [];
-  const delegationContexts = [];
-  const sessionContexts = [];
-  let closedCount = 0;
-  let openCalls = 0;
-
-  const adapter = {
-    async open(opts) {
-      openCalls++;
-      if (options.onOpen) await options.onOpen(opts, openCalls);
-      callbacks = opts.callbacks;
-      initialItemsSeen = opts.initialItems;
-      instructionsSeen = opts.instructions;
-      voiceSeen = opts.voice;
-      return {
-        callId: `rtc_fake_${openCalls}`,
-        answerSdp: "v=0\r\nfake-answer",
-        sendBriefing(update) {
-          briefings.push(update);
-        },
-        sendDelegationContext(id, channel, text) {
-          delegationContexts.push({ id, channel, text });
-        },
-        sendSessionContext(channel, text) {
-          sessionContexts.push({ channel, text });
-        },
-        close() {
-          closedCount++;
-        },
-      };
-    },
-  };
-
-  return {
-    adapter,
-    getCallbacks: () => callbacks,
-    getInitialItems: () => initialItemsSeen,
-    getInstructions: () => instructionsSeen,
-    getVoice: () => voiceSeen,
-    briefings,
-    delegationContexts,
-    sessionContexts,
-    getClosedCount: () => closedCount,
-    getOpenCalls: () => openCalls,
-  };
-}
-
+import {createFakePaseo, createFakeTransport} from "./host.mjs";
 describe("paseo-plugin-gpt-voice contracts & invariants", () => {
   it("validates settings defaults and custom overrides including busy behavior and custom instructions", () => {
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.voice, "account-default");
@@ -1030,7 +823,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       offerSdp: "v=0\r\noffer",
     });
     cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c1", prompt: "Task 1" });
-    cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c2", prompt: "Task 2" });
+    cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c2", prompt: "Task 2 and commit" });
     await new Promise((r) => setTimeout(r, 20));
     await cancelManager.cancelWork(cancelStarted.sessionId);
     await new Promise((r) => setTimeout(r, 25));
@@ -1087,7 +880,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       agentId: "agent_hangup",
       offerSdp: "v=0\r\noffer",
     });
-    hangupTransport.getCallbacks().onDelegation({ delegationId: "del_late", prompt: "Late work" });
+    hangupTransport.getCallbacks().onDelegation({ delegationId: "del_late", prompt: "Run late work" });
     await new Promise((r) => setTimeout(r, 15));
     await hangupManager.stop({ sessionId: hangupStarted.sessionId });
     releasePreflight();
@@ -1124,7 +917,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(fakePaseo.runCalls[0]?.options?.activeTurnBehavior, "steer");
 
     // Second delegation while first is active steers immediately via handle.send.
-    fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s2", prompt: "Also update tests" });
+    fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s2", prompt: "Update tests" });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(fakePaseo.sentMessages.length, 1);
     assert.equal(fakePaseo.sentMessages[0]?.options?.activeTurnBehavior, "steer");
@@ -1262,7 +1055,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(store.getSnapshot().localSessionId, null);
   });
 
-  it("formats delegated and end-of-call sync prompts cleanly while preserving both speakers and deduplicating delegated text", () => {
+  it("formats delegated and end-of-call sync prompts cleanly while preserving both speakers and linking only the adjacent instruction", () => {
     const turns = [
       { id: "1", sessionId: "vs_1", role: "user", text: "Use blue theme", observedAt: "2026-12-11T00:00:00Z" },
       { id: "2", sessionId: "vs_1", role: "assistant", text: "Got it, blue theme.", observedAt: "2026-12-11T00:00:01Z" },
@@ -1273,11 +1066,11 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(delegated, /Got it, blue theme\./);
     assert.ok(!delegated.includes("- User (voice): Update CSS"));
 
-    const delegatedSet = new Set([normalizePromptText("Update CSS")]);
-    const sync = buildVoiceContextSyncPrompt("vs_1", turns, delegatedSet);
+    const remaining = turns.slice(0,2);
+    const sync = buildVoiceContextSyncPrompt("vs_1", remaining);
     assert.ok(sync);
     assert.match(sync.prompt, /\[Voice Context Sync\]/);
-    assert.match(sync.prompt, /authoritative decisions/);
+    assert.match(sync.prompt, /Only explicitly pinned decisions/);
     assert.match(sync.prompt, /Use blue theme/);
     assert.match(sync.prompt, /Got it, blue theme\./);
     assert.ok(!sync.prompt.includes("Update CSS"));

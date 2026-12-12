@@ -1,8 +1,13 @@
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { Receipt } from "../shared/delivery";
+type Owner={agentId:string;sessionId:string;owner:string};
+type Stop=(input:Owner&{syncContext?:false})=>Promise<{stopped:boolean;receipt?:Receipt}>;
 import { useSyncExternalStore } from "react";
-import type { VoiceSessionSnapshot } from "../shared/contracts";
+import {voiceControlRpc,voiceEventsSubscription,voiceStopRpc, type VoiceSessionSnapshot } from "../shared/contracts";
 import { createWebVoicePeer, isWebVoiceSupported, type WebVoicePeer } from "./web";
 
 export interface LocalVoiceClientState {
+  receipt:Receipt|null;
   supported: boolean;
   connectingAgentId: string | null;
   localSessionId: string | null;
@@ -32,6 +37,58 @@ export interface VoiceClientStoreDeps {
 }
 
 export class VoiceClientStore {
+  private client?:PluginClientContext;
+  private owner:Owner|null=null;
+  private release?:()=>void;
+  private heartbeat?:ReturnType<typeof setInterval>;
+  private expires=0;
+  private captionTimer?:ReturnType<typeof setTimeout>;
+  private pendingCaption?:{sessionId:string;role:"user"|"assistant";text:string};
+  attach(client:PluginClientContext){this.client=client}
+  credentials(){return this.owner}
+  private takeOwnership(ref:Owner){
+    this.owner=ref;
+    const client=this.client;
+    if(!client)return;
+    const sub=client.subscribe(voiceEventsSubscription,{owner:ref.owner,agentId:ref.agentId},event=>{
+      if(this.owner!==ref)return;
+      if(event.type==="snapshot"&&event.activeSession?.sessionId===ref.sessionId)this.setRemoteSession(event.activeSession);
+      if(event.type==="transcript_delta")this.caption(ref.sessionId,event.role,event.fullText);
+      if(event.type==="transcript_done")this.clearCaption();
+      if(event.type==="closed")this.handleRemoteClosed(event.sessionId);
+    });
+    this.release=()=>{void sub.release()};
+    this.expires=Date.now()+42000;
+    const beat=()=>{
+      if(this.owner!==ref)return;
+      const started=Date.now();
+      if(started>=this.expires){this.loseOwner(ref);return;}
+      void client.rpc(voiceControlRpc,{...ref,renew:true}).then(snapshot=>{
+        if(this.owner!==ref)return;
+        if(Date.now()>=this.expires){this.loseOwner(ref);return;}
+        this.expires=Math.max(this.expires,started+42000);
+        this.setRemoteSession(snapshot);
+      }).catch(()=>{if(this.owner===ref)this.setRemoteError("Reconnecting to Paseo…")});
+    };
+    this.heartbeat=setInterval(beat,10000);
+    beat();
+  }
+  private loseOwner(ref:Owner){
+    if(this.owner!==ref)return;
+    this.teardownPeerOnly();
+    this.update({connectingAgentId:null,localSessionId:null,localAgentId:null,remoteSession:null,error:"Voice connection lost. Review the call before starting a replacement."});
+  }
+  private clearCaption(){
+    clearTimeout(this.captionTimer);this.captionTimer=undefined;this.pendingCaption=undefined;
+  }
+  private caption(sessionId:string,role:"user"|"assistant",text:string){
+    this.pendingCaption={sessionId,role,text};
+    if(!this.captionTimer)this.captionTimer=setTimeout(()=>{
+      const latest=this.pendingCaption;
+      this.clearCaption();
+      if(latest)this.applyLiveCaption(latest.sessionId,latest.role,latest.text);
+    },50);
+  }
   private readonly createPeer: typeof createWebVoicePeer;
   private readonly checkSupported: () => boolean;
   private peer: WebVoicePeer | null = null;
@@ -54,7 +111,7 @@ export class VoiceClientStore {
 
   private createInitialState(): LocalVoiceClientState {
     return {
-      supported: this.checkSupported(),
+      receipt:null,supported: this.checkSupported(),
       connectingAgentId: null,
       localSessionId: null,
       localAgentId: null,
@@ -85,7 +142,7 @@ export class VoiceClientStore {
     if (!workspaceId || !this.explorerBridge) return;
     try {
       const opened = this.explorerBridge.open(workspaceId, intent);
-      if (opened && !this.pinnedTabs.has(workspaceId)) {
+      if (opened && !opened.priorTabIds?.includes(opened.tabId) && !this.pinnedTabs.has(workspaceId)) {
         this.pinnedTabs.set(workspaceId, opened);
       }
       if (!this.state.pinnedToExplorer) {
@@ -106,7 +163,7 @@ export class VoiceClientStore {
     if (!isLiveOrConnecting) return;
     try {
       const opened = this.explorerBridge.open(workspaceId, "reveal");
-      if (opened) this.pinnedTabs.set(workspaceId, opened);
+      if (opened && !opened.priorTabIds?.includes(opened.tabId)) this.pinnedTabs.set(workspaceId, opened);
     } catch {}
   }
 
@@ -121,7 +178,7 @@ export class VoiceClientStore {
       return;
     }
     for (const [wsId, entry] of [...this.pinnedTabs.entries()]) {
-      if (keepWorkspaces?.has(wsId)) continue;
+      if (keepWorkspaces?.has(wsId)){ this.pinnedTabs.delete(wsId);continue;}
       try {
         this.explorerBridge.close(wsId, entry.tabId, entry.wasHidden, entry.priorTabIds);
       } catch {}
@@ -135,7 +192,10 @@ export class VoiceClientStore {
   }
 
   setRemoteSession(session: VoiceSessionSnapshot | null): void {
+    if(session && this.owner && (session.sessionId!==this.owner.sessionId || !session.receipt))return;
+    if(session && session.sessionId===this.state.remoteSession?.sessionId && session.revision<this.state.remoteSession.revision)return;
     const patch: Partial<LocalVoiceClientState> = { remoteSession: session };
+    if(session?.receipt)patch.receipt=session.receipt;
     if (!session) {
       if (this.state.localSessionId) {
         this.activeAttemptId = ++this.attemptCounter;
@@ -196,14 +256,15 @@ export class VoiceClientStore {
 
   async startForAgent(
     agentId: string,
-    rpcStart: (input: { agentId: string; offerSdp: string }) => Promise<{
+    rpcStart: (input: { agentId: string; offerSdp: string;protocol:2; mode?:"ordinary"|"brainstorm"|"draft" }) => Promise<{
+      owner:string;
       sessionId: string;
       agentId: string;
       workspaceId: string | null;
       answerSdp: string;
     }>,
-    rpcStop: (input: { sessionId: string; syncContext?: boolean }) => Promise<unknown>,
-    options?: { autoOpenExplorer?: boolean; workspaceId?: string | null },
+    rpcStop: Stop,
+    options?: { autoOpenExplorer?: boolean; workspaceId?: string | null; mode?:"ordinary"|"brainstorm"|"draft" },
   ): Promise<boolean> {
     if (this.state.connectingAgentId) return false;
     if (
@@ -229,7 +290,7 @@ export class VoiceClientStore {
     const isCurrentAttempt = () => this.activeAttemptId === myAttempt && !abort.signal.aborted;
 
     this.update({
-      connectingAgentId: agentId,
+      receipt:null,connectingAgentId: agentId,
       error: null,
       pinnedToExplorer: options?.autoOpenExplorer ? true : this.state.pinnedToExplorer,
     });
@@ -240,6 +301,7 @@ export class VoiceClientStore {
 
     let localPeer: WebVoicePeer | null = null;
     let sessionId: string | null = null;
+    let ref:Owner|null=null;
     let failedDuringSetup = false;
 
     try {
@@ -260,8 +322,8 @@ export class VoiceClientStore {
             pinnedToExplorer: false,
             error: message,
           });
-          if (activeId) {
-            void rpcStop({ sessionId: activeId }).catch(() => {});
+          if (activeId&&ref) {
+            void rpcStop({ ...ref,syncContext:false }).catch(() => {});
           }
         },
       });
@@ -272,12 +334,13 @@ export class VoiceClientStore {
       }
 
       this.peer = localPeer;
-      const started = await rpcStart({ agentId, offerSdp: localPeer.offerSdp });
+      const started = await rpcStart({ agentId, offerSdp: localPeer.offerSdp,protocol:2,mode:options?.mode });
       sessionId = started.sessionId;
+      ref={sessionId,agentId,owner:started.owner};
 
       if (!isCurrentAttempt()) {
         localPeer.close();
-        void rpcStop({ sessionId, syncContext: false }).catch(() => {});
+        void rpcStop({ ...ref!, syncContext: false }).catch(() => {});
         return false;
       }
 
@@ -287,12 +350,13 @@ export class VoiceClientStore {
         localAgentId: started.agentId,
       });
 
+      this.takeOwnership(ref);
       await localPeer.acceptAnswer(started.answerSdp);
 
       if (!isCurrentAttempt() || failedDuringSetup) {
         localPeer.close();
         if (!failedDuringSetup) {
-          void rpcStop({ sessionId, syncContext: false }).catch(() => {});
+          void rpcStop({ ...ref!, syncContext: false }).catch(() => {});
         }
         return false;
       }
@@ -310,8 +374,9 @@ export class VoiceClientStore {
       return true;
     } catch (err) {
       localPeer?.close();
+      if(this.activeAttemptId===myAttempt)this.teardownPeerOnly();
       if (sessionId) {
-        void rpcStop({ sessionId, syncContext: false }).catch(() => {});
+        void rpcStop({ ...ref!, syncContext: false }).catch(() => {});
       }
       if (this.activeAttemptId === myAttempt) {
         this.teardownPeerOnly();
@@ -329,33 +394,19 @@ export class VoiceClientStore {
     }
   }
 
-  async stopActive(
-    rpcStop: (input: {
-      sessionId: string;
-      syncContext?: boolean;
-      cancelRunningWork?: boolean;
-    }) => Promise<unknown>,
-    options?: { cancelRunningWork?: boolean },
-  ): Promise<void> {
-    const sessionId = this.state.localSessionId ?? this.state.remoteSession?.sessionId ?? null;
-    this.activeAttemptId = ++this.attemptCounter;
+  async stopActive(rpcStop:Stop,options?:{syncContext?:false}):Promise<void>{
+    const ref=this.owner;
+    const attempt=this.activeAttemptId=++this.attemptCounter;
+    const result=ref?rpcStop({...ref,...options}):null;
     this.teardownPeerOnly();
     this.closeAutoOpenedTabs();
-    this.update({
-      connectingAgentId: null,
-      localSessionId: null,
-      localAgentId: null,
-      muted: false,
-      pinnedToExplorer: false,
-    });
-    if (sessionId) {
-      // Omit syncContext so the daemon honors the user's syncContextOnHangup setting.
-      await rpcStop({
-        sessionId,
-        cancelRunningWork: options?.cancelRunningWork === true,
-      }).catch((err) => {
-        this.update({ error: err instanceof Error ? err.message : String(err) });
-      });
+    this.update({connectingAgentId:null,localSessionId:null,localAgentId:null,muted:false,pinnedToExplorer:false});
+    if(!result)return;
+    try{
+      const response=await result;
+      if(this.activeAttemptId===attempt)this.update({remoteSession:null,receipt:response.receipt??null});
+    }catch{
+      if(this.activeAttemptId===attempt)this.update({remoteSession:null,error:"Stop unconfirmed. Check the conversation receipt."});
     }
   }
 
@@ -372,14 +423,16 @@ export class VoiceClientStore {
 
   dispose(): void {
     this.activeAttemptId = ++this.attemptCounter;
+    if(this.owner&&this.client)void this.client.rpc(voiceStopRpc,{...this.owner,syncContext:false}).catch(()=>{});
     this.closeAutoOpenedTabs();
-    this.explorerBridge = null;
+    this.explorerBridge = null;this.client=undefined;
     this.teardownPeerOnly();
     this.state = this.createInitialState();
     for (const listener of this.listeners) listener();
   }
 
   private teardownPeerOnly(): void {
+    this.owner=null;this.release?.();this.release=undefined;clearInterval(this.heartbeat);this.clearCaption();
     this.abort?.abort();
     this.abort = null;
     this.peer?.close();

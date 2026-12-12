@@ -1,13 +1,14 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  voiceCancelWorkRpc,
+  voiceCancelWorkRpc, voiceControlRpc,
   voiceEventsSubscription,
   voiceListVoicesRpc,
   voiceStartRpc,
   voiceStatusRpc,
   voiceStopRpc,
 } from "./shared/contracts";
-import { DEFAULT_GPT_VOICE_SETTINGS, gptVoiceSettings } from "./shared/settings";
+import { historyRpc, reviewRpc } from "./shared/delivery";
+import { gptVoiceSettings } from "./shared/settings";
 import { createCodexAuthProvider, listAvailableVoices } from "./server/auth";
 import { createDirectGptLiveTransport } from "./server/gpt-live";
 import { VoiceSessionManager } from "./server/session-manager";
@@ -19,19 +20,25 @@ export default function contribute(server: PluginServerContext) {
   const manager = new VoiceSessionManager(transport, {
     async readSettings() {
       const state = await settingsStore.read();
-      return state.status === "ready" ? state.values : DEFAULT_GPT_VOICE_SETTINGS;
+      if(state.status!=="ready")throw new Error("Repair invalid GPT Voice settings before starting.");
+return state.values;
     },
   });
 
+  const stopSettings=settingsStore.subscribe(state=>{if(state.status!=="ready")manager.invalidate()});
+  const stopArchive=server.addHook("agent.archive.after",async ({agent})=>{manager.archive(agent.id)});
+  server.handle(historyRpc,(input,{paseo})=>manager.history(paseo,input));
+  server.handle(reviewRpc,(input,{paseo})=>manager.review(paseo,input));
+  server.handle(voiceControlRpc,(input)=>manager.control(input));
   server.handle(voiceStartRpc, (input, { paseo }) => manager.start(paseo, input));
   server.handle(voiceStopRpc, (input) => manager.stop(input));
-  server.handle(voiceCancelWorkRpc, (input) => manager.cancelWork(input.sessionId));
-  server.handle(voiceStatusRpc, (input) => manager.getStatus(input.agentId));
+  server.handle(voiceCancelWorkRpc, (input) => manager.cancelWork(input.sessionId,input,input.workId));
+  server.handle(voiceStatusRpc, (input) => manager.getStatus(input.agentId,input.owner));
   server.handle(voiceListVoicesRpc, () => listAvailableVoices());
 
   server.handle(voiceEventsSubscription, (input, { push, signal }) => {
     if (signal.aborted) return;
-    const unsubscribe = manager.subscribe(input.agentId, push);
+    const unsubscribe = manager.subscribe(input.agentId, push,input.owner);
     signal.addEventListener("abort", unsubscribe, { once: true });
   });
 
@@ -46,12 +53,12 @@ export default function contribute(server: PluginServerContext) {
     },
   );
 
-  const stopTurnAfter = server.addHook("agent.turn.after", async ({ agent, outcome }) => {
-    await manager.onAgentTurnEnded(agent.id, outcome.kind);
+  const stopTurnAfter = server.addHook("agent.turn.after", async ({ agent, outcome, turnId }) => {
+    await manager.onAgentTurnEnded(agent.id, outcome.kind,turnId);
   });
 
   return () => {
-    stopPermBefore();
+    stopSettings();stopArchive();stopPermBefore();
     stopPermAfter();
     stopTurnAfter();
     manager.dispose();

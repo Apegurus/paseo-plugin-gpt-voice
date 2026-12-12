@@ -49,6 +49,10 @@ export const DEFAULT_GPT_VOICE_SETTINGS: GptVoiceSettings = GptVoiceSettingsSche
 export const gptVoiceSettings = defineSettings({
   id: "gpt-voice",
   scope: "host",
-  version: 1,
+  version: 2,
+  migrate(values, fromVersion) {
+    if(fromVersion!==1)throw new Error("Unsupported settings version");
+    return GptVoiceSettingsSchema.parse(values);
+  },
   schema: GptVoiceSettingsSchema,
 });

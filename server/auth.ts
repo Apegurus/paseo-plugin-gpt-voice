@@ -1,4 +1,5 @@
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
+import { scrubVoiceText } from "./context";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ export function resolveCliBinary(name: string, envOverride?: string): string {
 
 export function sanitizeErrorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  return text
+  return scrubVoiceText(text)
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
     .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted-jwt]")
