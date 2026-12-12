@@ -1,49 +1,73 @@
 # GPT Voice for Paseo
 
-Continuous, interruptible GPT-Live voice mode bound directly to your selected Paseo conversation—using your existing ChatGPT Pro Codex sign-in, with no replacement coding agent and no separate API key.
+Talk to the coding agent already open in Paseo. Start from the **Voice** pill, confirm the conversation and choose **Start voice**. Open the footer to return to the call or its last receipt. Each call belongs to one window and one conversation.
 
-## Features
+| Live call | Device and host checks |
+| --- | --- |
+| ![Voice panel showing the current step, changed file and transcript](assets/voice-panel.png) | ![Setup results and local audio settings](assets/settings.png) |
 
-- **Direct binding to the selected Paseo conversation:** Preserves the existing agent ID, provider, model, permissions, workspace, and session across Codex and non-Codex Paseo providers.
-- **Natural brainstorming + selective delegation:** Ordinary conversation stays in GPT-Live (`gpt-live-1.1-codex`) over WebRTC without triggering coding-agent turns; workspace requests delegate directly to the selected agent.
-- **Bidirectional context sync:**
-  - **Chat → Voice:** Token-aware extractive outline + recent conversation window (~3.5–4k estimated tokens, zero extra startup LLM calls) + agent tool/permission-mode manifest + live chat & rewind briefings + on-demand older-history recall.
-  - **Voice → Delegated work & later typed chat:** Unsynced spoken context rides along with delegations, and voice-only decisions queue back into the agent on hang-up (`activeTurnBehavior: "queue"`) without interrupting running work.
-- **Pinned desktop right-sidebar UI:** Clicking **Start voice** on desktop opens a live Voice panel in the right-hand Explorer sidebar that follows you across workspaces, with live captions, transcript, **Go to active session**, **Mute**, **Interrupt speech**, **Cancel task**, **Hang up**, and a live-only sidebar footer indicator.
-- **Dedicated cancellation:** Cancelling active work uses `paseo stop <agent-id>` (`DaemonClient.cancelAgent`), interrupting only the active turn without reopening the provider or ending the voice call.
-- **Host settings screen:** Configure voice selection (live account voice catalog), Explorer auto-follow, hang-up sync, and startup token budget under **Settings → Plugins → GPT Voice**.
+These screenshots use the browser test host and synthetic examples. Paseo supplies the theme, shortcuts and settings controls.
 
-## Installation
+## Before the first call
 
-### Direct from GitHub
+Use Paseo desktop or secure web (HTTPS or localhost) with plugins enabled. The manifest requires Paseo 0.20.3 or later. The daemon needs `codex` and `paseo` on its command path, a valid ChatGPT sign-in in Codex and access to the private voice service. Check **Settings → Plugins → GPT Voice → Check setup**. A local login check cannot establish upstream access.
 
-```bash
-paseo plugin add git:Apegurus/paseo-plugin-gpt-voice
+OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Change this before starting if you want manual sync. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
+
+## Try a call
+
+1. Choose **Brainstorm** before starting to discuss an idea without sending work or notes. Its transcript stays in the conversation. Return to **Voice** and explicitly select anything you want to share.
+2. Use **Draft** for a multi-step instruction. In **Review transcript and sync**, select context or choose **Draft quote**. Edit one instruction, verify the chat, queue or steer mode and outgoing text, then send once. The existing composer stays intact. A clear single request in ordinary mode can go straight to the bound agent.
+3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, confirmed edits, the agent's public explanation when available, queue evidence and unresolved approvals. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
+4. **Mute** disables input. **Interrupt speech** stops playback. **Cancel work** requires a separate target check and confirmation. **Hang up** ends voice and leaves accepted work in Paseo.
+5. Check the receipt. **Accepted** means Paseo acknowledged a message. The execution outcome is separate. Use **Review omitted** for shortened or missing turns. For uncertain delivery, **Check Paseo** first. A resend can repeat work. Review pending requests through the timeline's call card even after restarting the client.
+
+The host owns the queue. Voice never schedules an independent task list. A note sync is a queued message and can start a provider turn. The prompt asks the agent to acknowledge the notes without doing work. Pinning a turn marks a decision in the call record. It does not imply a provider will remember it forever.
+
+### Controls and recovery
+
+| Rebindable action | Default |
+| --- | --- |
+| Start or end voice in the current chat | `Mod+Alt+Shift+V` |
+| Mute or unmute | `Mod+Alt+Shift+M` |
+| Interrupt speech | `Mod+Alt+Shift+I` |
+| Show active work | `Mod+Alt+Shift+W` |
+
+The first start opens the disclosure. Recheck shortcuts in Paseo Settings for conflicts. Use `/voice` to open controls or `/voice stop` to end the call in that conversation. Switch chats by ending the original call, reviewing its receipt and then starting the next one.
+
+- **No sound** — choose **Resume audio**, check the speaker and run **Test playback**. Browsers without output selection use the system output.
+- **Missing input** — reconnect or select a microphone, then unmute deliberately. Run **Test mic** for up to four seconds. Device choices, compact display and optional startup cues are local to the device.
+- **Connection loss** — the original peer can recover for ten seconds. A broken data channel or lost call identity ends voice. A replacement needs a click. A healthy silent owner has no idle cutoff. A crashed window loses its lease after 45 seconds.
+- **Access denied** — check local sign-in and the account's voice entitlement. An empty voice catalog falls back to labeled presets. This plugin uses a private upstream service that may change independently of Paseo.
+- **Recovery unavailable** — copy unsent text while available and compare with the bound chat. Avoid submitting until the record is verified.
+
+## Pinned installation
+
+Use the full, independently verified candidate commit from the build receipt. Check the previous revision and end any active voice call first.
+
+```sh
+paseo plugin install git:Apegurus/paseo-plugin-gpt-voice --ref "$VERIFIED_COMMIT"
+# For an existing managed Git installation use this command instead
+paseo plugin update gpt-voice --ref "$VERIFIED_COMMIT"
+paseo plugin ls gpt-voice
 ```
 
-### Local development
+To roll back, use the same update command with the previous verified full SHA. Keep voice disabled if the older reader cannot verify settings or outstanding records. Downgrading cannot retract a delivered message. See [candidate notes](CHANGELOG.md).
 
-```bash
-git clone https://github.com/Apegurus/paseo-plugin-gpt-voice.git
-cd paseo-plugin-gpt-voice
-npm install
+## Development checks
+
+Use Node 24 and a clean, committed checkout. The production test exports `HEAD`, compares packaged files with the checkout, installs only runtime dependencies in isolation, then runs the real plugin entries against a separate simulated host and Chromium.
+
+```sh
+npm ci --no-audit --no-fund
+npx --no-install playwright install chromium
 npm run typecheck
 npm test
-paseo plugin install "$(pwd)"
+npm run test:production
+npm audit --omit=dev --audit-level=high
+npm pack --dry-run --json --ignore-scripts
 ```
 
-## Requirements
+Set `VOICE_CHROMIUM` to a compatible local browser executable if needed. The test harness uses a synthetic microphone and simulated signaling. See the [release specification](docs/specs/2026-12-12-gpt-voice-first-release-spec.md) for acceptance cases and limits.
 
-- Paseo `>=0.20.3` with `pluginsEnabled: true`
-- Active ChatGPT Pro login in Codex CLI (`codex login status`) on the daemon host
-- `codex` and `paseo` available on the daemon host `PATH`
-- Desktop (Electron) or browser Paseo Web UI over HTTPS or `localhost`
-
-## Limitations & Disclosures
-
-- **Native iOS / Android:** Not supported in Paseo `0.20.3` because the plugin client runtime only exposes `playAudio` on native clients (no microphone capture or WebRTC). Mobile displays a capability notice.
-- **Private upstream endpoint:** Connects to OpenAI's ChatGPT-authenticated Codex realtime route (`chatgpt.com/backend-api/codex/realtime/calls` + `wss://api.openai.com/v1/live/<callId>`), the same backend used by official Codex V3 realtime. The transport is isolated behind `VoiceTransportAdapter` in `server/gpt-live.ts`.
-
-## License
-
-[MIT](LICENSE)
+[MIT license](LICENSE)

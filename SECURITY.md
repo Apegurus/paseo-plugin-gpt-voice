@@ -1,12 +1,22 @@
-# Security Policy
+# Security and privacy
 
-## Credential handling
+Paseo plugins run as trusted code. Install a reviewed commit on a host you trust. Use **Brainstorm** for discussion without delegation, and turn off **Sync discussion notes on hang-up** for manual-only notes. Both settings still allow voice processing and a stored conversation transcript.
 
-- ChatGPT OAuth credentials are read only on the Paseo daemon host from `~/.codex/auth.json` (`server/auth.ts`).
-- Credentials are never sent to Paseo client bundles, logged, or persisted in transcripts or agent metadata.
-- Bearer tokens, API keys, and JWT strings are stripped from error messages before being surfaced to clients.
-- Subprocess invocations (`codex app-server --stdio`, `paseo stop <agentId>`) use explicit argument arrays without shell interpolation.
+| Destination | Data and limits |
+| --- | --- |
+| OpenAI voice service | Live WebRTC audio, negotiation, session behavior, voice choice, recent conversation text, bounded outline, live chat updates, permitted progress and result text. The daemon uses the private ChatGPT Codex realtime route and a sideband connection under `api.openai.com`. The plugin omits the automatic workspace path and command inventory. |
+| Bound Paseo conversation | Final transcripts, receipts, pending instruction text, bookmarks and pins use plugin-owned timeline rows. This content inherits conversation access, history, exports and retention. Base64 chunking is for transport. It provides no encryption. Earlier revisions can remain in the host's underlying history. |
+| Coding provider | Direct or reviewed instructions, attached eligible discussion and queued notes. Automatic sync requires a normal end action and eligible user speech. A manual selection can include earlier Brainstorm text after leaving that mode. |
+| Device | Input and output identifiers, cue and compact preferences stay local. The owner capability and unsaved editor text are held in memory. The plugin makes no audio recording. |
 
-## Reporting a vulnerability
+## Boundaries
 
-Please open a private security advisory on GitHub at https://github.com/Apegurus/paseo-plugin-gpt-voice/security/advisories/new rather than posting sensitive details in a public issue.
+Credentials are read by the daemon from `CODEX_AUTH_FILE`, `$CODEX_HOME/auth.json` or the default Codex home. Codex handles refresh. The daemon sends authorization and account headers to the voice service. CLI invocations use argument arrays. Do not copy sign-in files or voice service responses into bug reports.
+
+Filtering of obvious credential patterns and local paths in generated text is best effort. Live speech, chat, user edits, custom instructions, file names and public agent messages can contain sensitive data. Avoid speaking secrets. Closing a call, collapsing a transcript, discarding a draft, unpinning, rewinding or rolling back cannot erase material already seen by a provider or retained by the host.
+
+Only the owning client controls an active call. The lease prevents accidental concurrent control within a trusted host. It cannot isolate users who share access to the same daemon or conversation. On disconnect the plugin may be unable to determine whether work was accepted. Check the native queue and conversation before explicitly accepting the duplicate-work risk. Native Paseo permissions are the only approval mechanism.
+
+## Reporting
+
+Send a [private security advisory](https://github.com/Apegurus/paseo-plugin-gpt-voice/security/advisories/new) with a synthetic reproduction. Omit audio, transcripts, credentials, account identifiers, device identifiers, workspace paths, SDP and private agent output.
