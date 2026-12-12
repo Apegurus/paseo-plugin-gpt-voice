@@ -1187,6 +1187,9 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   await click("Mute");
   await button("Unmute").waitFor();
   assert.deepEqual(await focusRings(page), []);
+  await page.keyboard.press("Shift");
+  await page.keyboard.press("Control+Shift+C");
+  assert.deepEqual(await focusRings(page), []);
   await page.keyboard.press("Enter");
   await button("Mute").waitFor();
   assert.deepEqual(await focusRings(page), [["Mute", "inner", "solid"]]);
@@ -1205,6 +1208,8 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   await text(/For shorter reports/).scrollIntoViewIfNeeded();
   await screen("update-help");
   await click("Hang up");
+  await page.getByText("Previous call", { exact: true }).waitFor();
+  assert.match(await button("Review transcript").innerText(), /No completed turns/);
   assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
   await click("Settings");
   await click("Voice instructions");
@@ -1217,6 +1222,38 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
     /Delegate to the bound Paseo agent/,
   );
   assert.equal(await page.evaluate(() => window.hostSettings.values.customInstructions), "");
+  assert.deepEqual(errors, []);
+});
+
+test("the timeline explains why Brainstorm blocks sending while the call is live", async (t) => {
+  const { page, render, click, button, b, errors } = await browserFixture(t);
+  await page.setViewportSize({ width: 320, height: 430 });
+  await render("addWorkspacePanel:voice");
+  await click("Brainstorm");
+  await click("Start voice");
+  await click("Resume audio");
+  b.transport.getCallbacks().onTranscriptDone("user", "A thought to save.");
+  await page.getByText("A thought to save.").waitFor();
+  const item = b.host.appendedItems.findLast((i) => i.kind === "voice-call");
+  await page.evaluate((item) => window.render("addTimelineRenderer:voice-call", { item }), item);
+  await button("Voice call").waitFor();
+  await page.keyboard.press("Tab");
+  assert.deepEqual(await focusRings(page), [["Voice call", "outer", "solid"]]);
+  // The host may give a timeline entry its full width with no outside padding.
+  assert.ok(
+    await button("Voice call").evaluate((el) => {
+      const style = getComputedStyle(el);
+      const edge = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      const box = el.getBoundingClientRect();
+      return box.left >= edge && box.right + edge <= innerWidth;
+    }),
+  );
+  await page.keyboard.press("Enter");
+  await click("Prepare instruction");
+  await page.getByText(/Brainstorm blocks sending/).waitFor();
+  await page.getByLabel("Instruction draft").fill("Run tests");
+  assert.ok(await button("Review instruction").isDisabled());
+  assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
   assert.deepEqual(errors, []);
 });
 

@@ -113,6 +113,18 @@ export function Section({ theme, title, children }: Content & { title?: string }
   );
 }
 
+type ControlProps = Omit<
+  PressableProps,
+  | "children"
+  | "accessibilityRole"
+  | "onPointerDown"
+  | "onKeyDown"
+  | "onBlur"
+  | "onFocus"
+  | "onHoverIn"
+  | "onHoverOut"
+>;
+
 // A click and a keystroke on the same target need to change the ring even
 // when focus doesn't move. Round controls keep their full press target.
 export function Control({
@@ -123,7 +135,7 @@ export function Control({
   accessibilityHint,
   onPreview,
   ...props
-}: Omit<PressableProps, "children"> & {
+}: ControlProps & {
   theme: Theme;
   children: ReactNode | ((ring: ViewStyle | undefined) => ReactNode);
   onPreview?: (active: boolean) => void;
@@ -155,7 +167,16 @@ export function Control({
       {...(Platform.OS === "web"
         ? {
             onPointerDown: () => setKeyboard(false),
-            onKeyDown: () => setKeyboard(true),
+            // Tab is handled by onFocus. Shortcuts belong to the host.
+            onKeyDown: (event: { key: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+              if (
+                !event.altKey &&
+                !event.ctrlKey &&
+                !event.metaKey &&
+                (event.key === "Enter" || event.key === " ")
+              )
+                setKeyboard(true);
+            },
           }
         : {})}
       onFocus={(event) => {
@@ -364,7 +385,7 @@ export function Fold({
 
 // Keep hints in the layout so a narrow panel never clips a floating tooltip.
 // The same details can be opened by touch without changing the selected value.
-export function ChoiceHint({ theme, label, children, help }: Content & { label?: string; help?: ReactNode }) {
+export function ChoiceHint({ theme, label, children, help }: Content & { label: string; help?: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <View style={{ gap: 8 }}>
@@ -419,6 +440,9 @@ export function Choices<T extends string>({
   helpLabel?: string;
 }) {
   const [preview, setPreview] = useState<T>();
+  useLayoutEffect(() => {
+    if (disabled) setPreview(undefined);
+  }, [disabled]);
   const hint = items.find(([id]) => id === (preview ?? value));
   const c = theme.colors;
   return (
@@ -476,7 +500,7 @@ export function Choices<T extends string>({
         ))}
       </View>
       {!!hint?.[2] && (
-        <ChoiceHint theme={theme} help={help} label={helpLabel}>
+        <ChoiceHint theme={theme} help={help} label={helpLabel ?? label + " help"}>
           {preview && preview !== value ? hint[1] + " · " : ""}
           {hint[2]}
         </ChoiceHint>

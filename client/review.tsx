@@ -31,6 +31,10 @@ import {
 import { voiceClientStore, useLocalVoiceState } from "./voice-store";
 import { copyText } from "./web";
 
+export function turnCount(total: number) {
+  return total ? total + (total === 1 ? " turn" : " turns") : "No completed turns";
+}
+
 function counts(op: Delivery) {
   return op.edited
     ? "Edited text only. Review original turns separately."
@@ -42,7 +46,7 @@ export function Summary({ theme, r, compact = false }: { theme: Theme; r: Receip
   return (
     <View style={{ gap: 5 }}>
       <Label theme={theme} bold>
-        {r.total ? r.total + (r.total === 1 ? " turn" : " turns") : "No completed turns"}
+        {turnCount(r.total)}
         {r.pending ? " · " + r.pending + " unsent or partial" : ""}
       </Label>
       {last && (!compact || last.status !== "held") && (
@@ -183,7 +187,7 @@ export function CallReview({
   call,
   revision,
   decisions = false,
-  disabled = false,
+  disabledReason,
   visible = true,
   steerInitially = false,
   openReview,
@@ -195,8 +199,9 @@ export function CallReview({
   call: Pick<CallInfo, "agentId" | "sessionId" | "started">;
   revision?: number;
   decisions?: boolean;
-  disabled?: boolean;
+  disabledReason?: "brainstorm" | "read-only";
 }) {
+  const disabled = !!disabledReason;
   const history = useRpc(historyRpc),
     review = useRpc(reviewRpc);
   const agent = useAgent(call.agentId);
@@ -405,7 +410,7 @@ export function CallReview({
   );
   const held = disabled && (
     <Label theme={theme} warn small>
-      {openReview
+      {disabledReason === "brainstorm"
         ? "Brainstorm blocks sending. Choose Voice or Draft in Call options to send after review."
         : "Sharing is unavailable here. You can still copy text."}
     </Label>
@@ -761,7 +766,7 @@ export function CallCard({ theme, item }: PluginTimelineItemProps<CallInfo>) {
   const state = useLocalVoiceState();
   const current = state.remoteSession?.sessionId === item.data.sessionId ? state.remoteSession : null;
   return (
-    <View style={{ paddingVertical: 6, gap: 10 }}>
+    <View style={{ paddingVertical: 6, paddingHorizontal: 4, gap: 10 }}>
       <Entry
         theme={theme}
         icon="AudioLines"
@@ -781,7 +786,11 @@ export function CallCard({ theme, item }: PluginTimelineItemProps<CallInfo>) {
             theme={theme}
             call={item.data}
             revision={current?.receipt?.revision}
-            disabled={current?.mode === "brainstorm"}
+            disabledReason={
+              state.remoteSession?.agentId === item.data.agentId && state.remoteSession.mode === "brainstorm"
+                ? "brainstorm"
+                : undefined
+            }
           />
         </View>
       )}
@@ -822,7 +831,7 @@ export function RecordFallback({
   }, [agentId, sessionId, key, index, anchor?.epoch, anchor?.seq]);
   if (missing !== sessionId) return null;
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ padding: 4, gap: 6 }}>
       <Entry
         theme={theme}
         label="Recover transcript · incomplete record"
@@ -831,7 +840,11 @@ export function RecordFallback({
         onPress={() => setOpen(!open)}
       />
       {open && (
-        <CallReview theme={theme} call={{ sessionId, agentId, started: timestamp.toISOString() }} disabled />
+        <CallReview
+          theme={theme}
+          call={{ sessionId, agentId, started: timestamp.toISOString() }}
+          disabledReason="read-only"
+        />
       )}
     </View>
   );

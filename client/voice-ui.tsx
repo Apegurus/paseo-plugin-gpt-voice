@@ -39,7 +39,7 @@ import {
   Section,
   type Theme,
 } from "./controls";
-import { CallReview, Summary } from "./review";
+import { CallReview, Summary, turnCount } from "./review";
 
 type Page = "Transcript" | "Agent activity" | "Call options" | "Review" | "Decisions";
 
@@ -521,7 +521,7 @@ function VoiceSurface({
                   revision={receipt.revision}
                   visible={page === name}
                   steerInitially={name === "Review" && steer}
-                  disabled={active.mode === "brainstorm"}
+                  disabledReason={active.mode === "brainstorm" ? "brainstorm" : undefined}
                   decisions={name === "Decisions"}
                   openReview={() => open("Review")}
                 />
@@ -788,7 +788,7 @@ function VoiceSurface({
                       icon="TextQuote"
                       label="Review transcript"
                       detail={[
-                        receipt.total === 1 ? "1 turn" : receipt.total + " turns",
+                        turnCount(receipt.total),
                         last?.status === "accepted" &&
                           (last.purpose === "sync"
                             ? "Paseo accepted the notes"
