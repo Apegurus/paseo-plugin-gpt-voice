@@ -6,11 +6,12 @@ const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
 const agentId = "agent_test_1";
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-async function setup(provider = "codex", mode = "ordinary") {
+async function setup(provider = "codex", mode = "ordinary", page) {
   const canceled = [],
     sent = [];
   const host = createFakePaseo({
     provider,
+    page,
     send(text, opts) {
       sent.push({ text, opts });
     },
@@ -71,7 +72,11 @@ for (const provider of ["codex", "claude", "antigravity", "omp"]) {
       x.host.setQueue([{ id: x.sent[1].opts.messageId }]);
       assert.equal(x.sent.length, 2);
       assert.equal(x.sent[1].opts.activeTurnBehavior, "queue");
-      assert.equal(x.state().receipt.operations[1].execution, "queued");
+      assert.equal((await x.manager.history(x.host.api, x.ref)).receipt.operations[1].execution, "queued");
+      const summary = x.state().receipt.operations;
+      assert.equal(summary.length, 1);
+      assert.equal(summary.at(-1).execution, "queued");
+      assert.ok(!("pendingText" in summary[0]) && !("request" in summary[0]));
       assert.equal(x.state().provider, provider);
       x.timeline(tool("a", { type: "edit", filePath: "src/check.ts" }), id);
       if (provider === "antigravity") {
@@ -212,4 +217,58 @@ test("a draft stays inert across multiple delegation events until one reviewed s
   await x.manager.stop(x.ref);
   assert.equal(x.sent.length, 1);
   assert.match(x.sent[0].text, /Verify each/);
+});
+
+test("permission responses never swallow the next delegation before its final transcript", async () => {
+  const x = await setup();
+  await x.start();
+  await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+  x.cb.onTranscriptDone("user", "Yes, go ahead");
+  await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
+  assert.equal(x.state().workState, "working");
+  x.ask("Run checks");
+  await settle();
+  assert.equal(x.sent.length, 1);
+  assert.doesNotMatch(x.sent[0].text, /go ahead/);
+  x.cb.onTranscriptDone("user", "Run checks");
+  await x.manager.stop(x.ref);
+  assert.equal(x.sent.length, 1);
+});
+
+for (const missing of ["gap", "staleCursor", "error", "identity"]) {
+  test("no false readiness on missing evidence · " + missing, async () => {
+    let flag = false;
+    const x = await setup("antigravity", "ordinary", () =>
+      flag && missing !== "identity" ? { [missing]: true } : {},
+    );
+    await x.start();
+    await x.control({ watch: true, workId: "w1", speaking: false });
+    if (missing === "identity") x.timeline(tool("unattributed", { type: "write", filePath: "x.ts" }), null);
+    x.timeline({ type: "assistant_message", text: "Ready for review." });
+    flag = true;
+    x.host.event({ type: "subscription_restored" });
+    await settle();
+    await x.manager.onAgentTurnEnded(agentId, "completed", "w1");
+    assert.equal(x.state().activity.gap, true);
+    assert.equal(x.state().activity.ready, false);
+    await x.manager.stop(x.ref);
+  });
+}
+
+test("cancel correlates one delivery and leaves the queued follow-up alone", async () => {
+  const x = await setup();
+  x.ask("Run checks");
+  await settle();
+  const workId = "turn-" + x.sent[0].opts.messageId;
+  await x.start(workId);
+  x.ask("Update docs");
+  await settle();
+  x.host.setQueue([{ id: x.sent[1].opts.messageId }]);
+  await x.manager.cancelWork(x.ref.sessionId, x.ref, workId);
+  const history = await x.manager.history(x.host.api, x.ref);
+  assert.deepEqual(
+    history.receipt.operations.map((o) => o.execution),
+    ["canceled", "queued"],
+  );
+  await x.manager.stop(x.ref);
 });

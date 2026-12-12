@@ -98,6 +98,11 @@ export function LiveAudio({
         <Level name="Mic" theme={theme} value={audio.input} />
         <Level name="Output" theme={theme} value={audio.output} />
       </Row>
+      {audio.outputFallback && (
+        <Label theme={theme} warn>
+          Saved speaker unavailable. Using system output.
+        </Label>
+      )}
       {audio.deviceLost && (
         <Label theme={theme} warn>
           Microphone removed. Choose another device, then unmute.
@@ -117,7 +122,7 @@ export function LiveAudio({
         <Button theme={theme} label="Devices" selected={devices} onPress={() => setDevices(!devices)} />
         {children}
       </Row>
-      {(devices || audio.deviceLost) && <DevicePanel theme={theme} live />}
+      {(devices || audio.deviceLost) && <DevicePanel theme={theme} live lost={audio.deviceLost} />}
     </View>
   );
 }
@@ -153,7 +158,15 @@ export function Setup({ theme }: { theme: Theme }) {
     </View>
   );
 }
-export function DevicePanel({ theme, live = false }: { theme: Theme; live?: boolean }) {
+export function DevicePanel({
+  theme,
+  live = false,
+  lost = false,
+}: {
+  theme: Theme;
+  live?: boolean;
+  lost?: boolean;
+}) {
   const [list, setList] = useState<Awaited<ReturnType<typeof audioDevices>>>();
   const [prefs, setPrefs] = useState(readDevices);
   const [message, setMessage] = useState("");
@@ -231,6 +244,9 @@ export function DevicePanel({ theme, live = false }: { theme: Theme; live?: bool
       )}
       <View style={{ gap: 8, padding: 10 }}>
         <Row>
+          {lost && (
+            <Button theme={theme} label="Retry default microphone" onPress={() => void change({ mic: "" })} />
+          )}
           {!live && <Button theme={theme} label="Test mic" onPress={() => void test()} />}
           <Button
             theme={theme}

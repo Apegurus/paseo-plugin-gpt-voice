@@ -3,7 +3,9 @@ import { defineRpc } from "@getpaseo/plugin";
 
 export const CALL_KIND = "voice-call";
 export const RECORD_KIND = "voice-record";
+const anchorSchema = z.object({ seq: z.number().int().positive(), epoch: z.string().min(1) });
 export const partSchema = z.object({
+  anchor: anchorSchema.optional(),
   sessionId: z.string(),
   key: z.string(),
   rev: z.number().int().positive(),
@@ -16,6 +18,7 @@ export const callSchema = z.object({
   agentId: z.string(),
   started: z.string(),
   ended: z.string().optional(),
+  syncHeld: z.boolean().optional(),
   firstSeq: z.number().optional(),
   revision: z.number().optional(),
   interrupted: z.boolean().default(false),
@@ -54,6 +57,7 @@ export const deliverySchema = z.object({
   omitted: z.array(z.string()),
   partial: z.number().int(),
   checked: z.boolean().optional(),
+  turnId: z.string().optional(),
   reason: z.string(),
   retryOf: z.string().optional(),
   mode: z.enum(["queue", "steer"]),
@@ -87,6 +91,11 @@ export const callRef = z.object({
   owner: z.string().optional(),
 });
 export type CallRef = z.infer<typeof callRef>;
+export const anchorRpc = defineRpc({
+  name: "voice.has-call",
+  input: callRef.pick({ sessionId: true, agentId: true }).extend({ anchor: anchorSchema }),
+  output: z.boolean(),
+});
 export const historyRpc = defineRpc({
   name: "voice.history",
   input: callRef.extend({ before: z.number().optional() }),

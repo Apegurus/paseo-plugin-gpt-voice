@@ -148,11 +148,17 @@ export function createFakePaseo(options = {}) {
                 const beforeSeq = Number(opts.cursor);
                 slice = rows.filter((r) => r.seq < beforeSeq);
               }
+              if (opts?.direction === "before" && typeof opts.cursor === "object") {
+                slice = rows
+                  .filter((r) => (r.anchor ?? r.seq) < opts.cursor.seq)
+                  .sort((a, b) => (a.anchor ?? a.seq) - (b.anchor ?? b.seq));
+              }
               const pageRows = slice.slice(-pageLimit);
               const firstSeq = pageRows[0]?.seq ?? 0;
               const hasOlder = rows.some((r) => r.seq < firstSeq);
               const maxSeq = rows.length === 0 ? 0 : rows[rows.length - 1].seq;
               return {
+                ...options.page?.(opts),
                 epoch,
                 entries: pageRows.map((r) => ({
                   seqStart: r.seq,
@@ -171,9 +177,10 @@ export function createFakePaseo(options = {}) {
               item = { ...item, pluginId: "gpt-voice" };
               appendedItems.push(item);
               const index = rows.findIndex((r) => r.item.type === "plugin" && r.item.id === item.id);
+              const anchor = rows[index]?.anchor ?? rows[index]?.seq;
               if (index >= 0) rows.splice(index, 1);
               const seq = nextSeq();
-              rows.push({ seq, item });
+              rows.push({ seq, item, anchor });
               return { seq, epoch };
             },
             subscribe(f) {

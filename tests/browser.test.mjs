@@ -167,8 +167,19 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await click("Start voice");
   await page.getByText(/Allow microphone access in your browser/).waitFor();
   assert.equal(b.transport.getOpenCalls(), 0);
-  await page.evaluate(() => (window.deny = false));
+  await page.evaluate(() => {
+    window.deny = false;
+    localStorage.setItem("gpt-voice.devices.v1", JSON.stringify({ speaker: "removed" }));
+    HTMLMediaElement.prototype.setSinkId = async (id) => {
+      if (id === "removed") throw Error("Device not present");
+    };
+  });
   await click("Start voice");
+  await page.getByText(/Saved speaker unavailable/).waitFor();
+  assert.equal(
+    await page.evaluate(() => JSON.parse(localStorage.getItem("gpt-voice.devices.v1")).speaker),
+    "",
+  );
   await click("Resume audio");
   await button("Resume audio").waitFor({ state: "hidden" });
   await page.evaluate(() => window.action("mute-voice"));
@@ -311,9 +322,31 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await page.evaluate(() => window.pc.mic.onended());
   await page.getByText(/Microphone removed/).waitFor();
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
+  await click("Retry default microphone");
+  await page.getByText(/Microphone removed/).waitFor({ state: "hidden" });
+  await button("Unmute").waitFor();
+  assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
   await page.evaluate(() => window.pc.channel.onclose());
+  await page
+    .getByText(/Call interrupted. Review unsent notes/)
+    .first()
+    .waitFor();
   await button("Start replacement call").waitFor();
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
+  await click("Start replacement call");
+  await button("Unmute").waitFor();
+  assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
+  const interrupted = b.transport.getCallbacks();
+  interrupted.onTranscriptDelta("user", "unfinished thought");
+  interrupted.onClosed();
+  await button("Start replacement call").waitFor();
+  assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
+  await page
+    .getByText(/Last caption incomplete/)
+    .first()
+    .waitFor();
+  assert.equal(b.second.runCalls.length, 0);
+  assert.equal(b.second.sentMessages.length, 0);
   await click("Start replacement call");
   await button("Unmute").waitFor();
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);

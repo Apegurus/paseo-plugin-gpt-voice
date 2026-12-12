@@ -1,5 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import type { Receipt } from "../shared/delivery";
+import { historyRpc, type Receipt } from "../shared/delivery";
 type Owner = { agentId: string; sessionId: string; owner: string };
 type Stop = (input: Owner & { syncContext?: false }) => Promise<{ stopped: boolean; receipt?: Receipt }>;
 import { useSyncExternalStore } from "react";
@@ -168,7 +168,7 @@ export class VoiceClientStore {
         if (id === attempt) recover();
       }, 3000);
       void client
-        .rpc(voiceControlRpc, { ...ref, renew: true })
+        .rpc(voiceControlRpc, { ...ref, renew: true, degraded: !!this.media?.reconnectUntil })
         .then((snapshot) => {
           if (this.owner !== ref || id !== attempt) return;
           if (Date.now() >= this.expires || snapshot.sessionId !== ref.sessionId || !snapshot.receipt) {
@@ -201,14 +201,34 @@ export class VoiceClientStore {
     }, 10000);
     beat();
   }
+  private async refreshInterrupted(ref: Owner, stopping?: ReturnType<Stop>) {
+    const attempt = this.activeAttemptId;
+    const client = this.client;
+    const response = await stopping?.catch(() => undefined);
+    const current = () => this.activeAttemptId === attempt && !this.owner && !this.state.remoteSession;
+    if (!current()) return;
+    const result =
+      response?.receipt ??
+      (
+        await client
+          ?.rpc(historyRpc, {
+            agentId: ref.agentId,
+            sessionId: ref.sessionId,
+          })
+          .catch(() => undefined)
+      )?.receipt;
+    if (current() && result?.call.sessionId === ref.sessionId && result.call.agentId === ref.agentId)
+      this.update({ receipt: result });
+  }
   private loseOwner(ref: Owner) {
     if (this.owner !== ref) return;
     const replacement = this.replacement();
     this.teardownPeerOnly();
-    if (this.client) void this.client.rpc(voiceStopRpc, { ...ref, syncContext: false }).catch(() => {});
+    void this.refreshInterrupted(ref, this.client?.rpc(voiceStopRpc, { ...ref, syncContext: false }));
     this.closeAutoOpenedTabs();
     this.update({
       replacement,
+      muted: false,
       pinnedToExplorer: false,
       connectingAgentId: null,
       localSessionId: null,
@@ -372,7 +392,9 @@ export class VoiceClientStore {
     }
     if (!currentRemoteId && !currentLocalId) return;
     const replacement = this.replacement();
+    const ref = this.owner;
     this.setRemoteSession(null);
+    if (ref?.sessionId === sessionId) void this.refreshInterrupted(ref);
     if (replacement)
       this.update({
         replacement,
@@ -509,7 +531,7 @@ export class VoiceClientStore {
             error: message,
           });
           if (activeId && ref) {
-            void rpcStop({ ...ref, syncContext: false }).catch(() => {});
+            void this.refreshInterrupted(ref, rpcStop({ ...ref, syncContext: false }));
           }
         },
       });

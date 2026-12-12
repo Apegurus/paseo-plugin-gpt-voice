@@ -100,6 +100,9 @@ export class Journal {
           index,
           count: index < chunks.length ? chunks.length : 0,
           chunk: chunks[index] ?? "",
+          ...(key === "t1" && index === 0 && this.call.firstSeq
+            ? { anchor: { seq: this.call.firstSeq, epoch: this.epoch } }
+            : {}),
         };
         const result = await this.handle.timeline.append({
           type: "plugin",
@@ -166,7 +169,7 @@ export class Journal {
     }
     return [...turns.values()].sort((a, b) => a.seq - b.seq);
   }
-  receipt(): Receipt {
+  receipt(compact = false): Receipt {
     const operations = [...this.deliveries.values()];
     return {
       call: { ...this.call },
@@ -176,12 +179,33 @@ export class Journal {
       pending: this.view().filter((t) => t.offset < t.text.length).length,
       drafts: operations.filter((o) => o.status === "held" || o.status === "rejected").length,
       uncertain: operations.filter((o) => o.status === "submitting" || o.status === "unknown").length,
-      operations: operations.map((o) => ({ ...o })),
+      operations: compact
+        ? operations.slice(-1).map(({ pendingText, request, ...summary }) => summary)
+        : operations.map((o) => ({ ...o })),
     };
   }
   history(before?: number): History {
     const list = this.view().filter((t) => !before || t.seq < before);
     return { receipt: this.receipt(), turns: list.slice(-100), more: list.length > 100 };
+  }
+  // Projected plugin updates keep the sequence of their first occurrence.
+  // Check only that row when mounting a fallback, never load the transcript.
+  static async hasCall(handle: Handle, sessionId: string, anchor: NonNullable<Part["anchor"]>) {
+    const page = await handle.timeline.refetch({
+      direction: "before",
+      cursor: { epoch: anchor.epoch, seq: anchor.seq + 1 },
+      projection: "projected",
+      limit: 1,
+    });
+    if (page.error || page.gap || page.staleCursor || page.epoch !== anchor.epoch) throw Error(stale);
+    return page.entries.some(
+      ({ item }) =>
+        item.type === "plugin" &&
+        item.pluginId === "gpt-voice" &&
+        item.kind === CALL_KIND &&
+        item.version === 1 &&
+        item.id === sessionId,
+    );
   }
   static async load(handle: Handle, sessionId: string) {
     let info: CallInfo | undefined;
@@ -196,7 +220,10 @@ export class Journal {
         if (isSeqRetired(row.seqEnd, retirements)) continue;
         const item = row.item;
         if (item.type !== "plugin" || item.pluginId !== "gpt-voice" || item.version !== 1) continue;
-        if (item.kind === CALL_KIND && item.id === sessionId) info = callSchema.parse(item.data);
+        if (item.kind === CALL_KIND && item.id === sessionId) {
+          info = callSchema.parse(item.data);
+          info.firstSeq ??= row.seqStart;
+        }
         if (item.kind !== RECORD_KIND || !item.id.startsWith(sessionId + ":")) continue;
         const part = partSchema.parse(item.data);
         if (part.sessionId !== sessionId || item.id !== sessionId + ":" + part.key + ":" + part.index)
@@ -227,8 +254,13 @@ export class Journal {
       .map((list) => {
         const head = list.reduce((a, b) => (a.rev > b.rev ? a : b));
         const current = list.filter((p) => p.rev === head.rev).sort((a, b) => a.index - b.index);
-        if (current.length !== head.count || current.some((p, i) => p.index !== i || p.count !== head.count))
-          throw new Error(stale);
+        if (
+          current.length !== head.count ||
+          current.some((p, i) => p.index !== i || p.count !== head.count)
+        ) {
+          journal.failed = true;
+          return null;
+        }
         journal.sizes.set(head.key, head.count);
         const data = dataSchema.parse(
           JSON.parse(Buffer.from(current.map((p) => p.chunk).join(""), "base64").toString()),
@@ -241,6 +273,7 @@ export class Journal {
           throw new Error(stale);
         return { data, rev: head.rev };
       })
+      .filter((record) => record !== null)
       .sort((a, b) => a.rev - b.rev);
     for (const { data } of records) {
       if (data.type === "turn") {

@@ -114,3 +114,64 @@ test("a silent sideband is probed without speech and fails once on missing pong"
   t.mock.timers.tick(20000);
   assert.equal(closed, 1);
 });
+
+test("a heartbeat repairs a lost recovery signal and ownership loss clears the local mute icon", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"] });
+  const { VoiceClientStore } = await import("../client/voice-store.ts");
+  let onMedia,
+    lose,
+    closed = false,
+    degraded = false,
+    lostReply = false;
+  const peer = {
+    offerSdp: "v=0",
+    async acceptAnswer() {},
+    isMuted: () => true,
+    close() {
+      closed = true;
+    },
+  };
+  const store = new VoiceClientStore({
+    isSupported: () => true,
+    createPeer: async (options) => {
+      onMedia = options.onMedia;
+      return peer;
+    },
+  });
+  const started = { owner: "owner", sessionId: "session", agentId: "agent", answerSdp: "v=0" };
+  store.attach({
+    subscribe(_def, _input, _handler, options) {
+      lose = options.onClosed;
+      return { ready: Promise.resolve(), release: async () => {} };
+    },
+    async rpc(def, input) {
+      if (def.name === "voice.control") {
+        if (input.degraded === false && !input.renew) {
+          lostReply = true;
+          throw Error("lost");
+        }
+        if (input.degraded !== undefined) degraded = input.degraded;
+        return { ...started, receipt: { call: started } };
+      }
+      return { stopped: true, receipt: { call: started } };
+    },
+  });
+  await store.startForAgent(
+    "agent",
+    async () => started,
+    async () => ({ stopped: true }),
+  );
+  onMedia({ reconnectUntil: Date.now() + 10000 });
+  onMedia({});
+  assert.equal(lostReply, true);
+  assert.equal(degraded, true);
+  // Let the first renewal finish and clear its slow-response timer before advancing time.
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(10000);
+  assert.equal(degraded, false);
+  lose();
+  assert.equal(closed, true);
+  assert.equal(store.getSnapshot().muted, false);
+  assert.equal(store.getSnapshot().replacement.muted, true);
+  store.dispose();
+});

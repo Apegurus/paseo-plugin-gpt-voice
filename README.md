@@ -12,7 +12,7 @@ These screenshots use the browser test host and synthetic examples. Paseo suppli
 
 Use Paseo desktop or secure web (HTTPS or localhost) with plugins enabled. The manifest requires Paseo 0.20.3 or later. The daemon needs `codex` and `paseo` on its command path, a valid ChatGPT sign-in in Codex and access to the private voice service. Check **Settings → Plugins → GPT Voice → Check setup**. A local login check cannot establish upstream access.
 
-OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Change this before starting if you want manual sync. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
+OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Ending in Brainstorm or with draft capture active holds all unsent notes for review, including earlier discussion. Change this before starting if you want manual sync. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
 
 ## Try a call
 

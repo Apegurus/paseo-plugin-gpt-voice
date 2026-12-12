@@ -92,12 +92,23 @@ export class Activity {
   private retryKey?: string;
   private handoff = false;
   private fired = false;
+  private unattributed = false;
+  gap(unattributed = false) {
+    this.unattributed ||= unattributed;
+    this.state.gap = true;
+    this.state.ready = false;
+  }
+  restored(complete: boolean) {
+    this.state.gap = this.unattributed || !complete;
+    if (this.state.gap) this.state.ready = false;
+  }
   private failures = new Set<string>();
   private seen = new Set<string>();
   start(id: string, started?: string | null) {
     if (id === this.state.id) return false;
     this.state = { ...empty(), queue: this.state.queue, id, started: started || undefined };
     this.handoff = false;
+    this.unattributed = false;
     this.fired = false;
     this.failures.clear();
     this.seen.clear();
@@ -119,7 +130,7 @@ export class Activity {
     const s = this.state;
     if (!["tool_call", "assistant_message", "todo", "error"].includes(item.type)) return;
     if (!turnId || !s.id) {
-      s.gap = true;
+      this.gap(true);
       return;
     }
     if (s.id !== turnId || s.outcome) return;

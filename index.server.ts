@@ -9,7 +9,8 @@ import {
   voiceStatusRpc,
   voiceStopRpc,
 } from "./shared/contracts";
-import { historyRpc, reviewRpc } from "./shared/delivery";
+import { Journal } from "./server/journal";
+import { anchorRpc, historyRpc, reviewRpc } from "./shared/delivery";
 import { gptVoiceSettings } from "./shared/settings";
 import { createCodexAuthProvider, voiceCatalog, checkSetup } from "./server/auth";
 import { createDirectGptLiveTransport, type VoiceTransportAdapter } from "./server/gpt-live";
@@ -35,6 +36,9 @@ export function registerVoice(server: PluginServerContext, transport: VoiceTrans
   const stopArchive = server.addHook("agent.archive.after", async ({ agent }) => {
     manager.archive(agent.id);
   });
+  server.handle(anchorRpc, (input, { paseo }) =>
+    Journal.hasCall(paseo.agents.ref(input.agentId), input.sessionId, input.anchor),
+  );
   server.handle(historyRpc, (input, { paseo }) => manager.history(paseo, input));
   server.handle(reviewRpc, (input, { paseo }) => manager.review(paseo, input));
   server.handle(voiceControlRpc, (input) => manager.control(input));

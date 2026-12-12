@@ -179,7 +179,7 @@ export class VoiceSessionManager {
       activity: own ? { ...s.activity.state } : undefined,
       approvals: own ? [...s.pendingPermissions.values()] : undefined,
       updates: own ? s.updates : undefined,
-      receipt: own ? s.journal.receipt() : undefined,
+      receipt: own ? s.journal.receipt(true) : undefined,
       mode: own ? s.mode : "ordinary",
       concise: own && s.concise,
     };
@@ -435,6 +435,7 @@ export class VoiceSessionManager {
       return;
     }
     if (s.approvalPending || isPermissionResponse(d.prompt, s.pendingPermissions.size)) {
+      s.approvalPending = false;
       s.transport?.sendDelegationContext(
         d.delegationId,
         "speakable",
@@ -523,6 +524,13 @@ export class VoiceSessionManager {
         e.item.type === "user_message" && (e.item.messageId === op.id || e.item.clientMessageId === op.id),
     );
     if (!valid() || !row?.turnId || page.epoch !== s.journal.epoch) return;
+    if (page.gap || page.error || page.staleCursor) {
+      s.activity.gap();
+      this.clearSpeech(s);
+      this.update(s);
+      return;
+    }
+    op.turnId = row.turnId;
     if (!s.activity.state.id || s.activity.state.outcome) s.activity.start(row.turnId);
     if (row.turnId === s.activity.state.id) {
       op.execution = "running";
@@ -536,6 +544,12 @@ export class VoiceSessionManager {
       if (result.status === "timeout") continue;
       const tail = await h.timeline.refetch({ direction: "tail", projection: "projected", limit: 120 });
       if (!valid() || tail.epoch !== page.epoch) return;
+      if (tail.gap || tail.error || tail.staleCursor) {
+        s.activity.gap();
+        this.clearSpeech(s);
+        this.update(s);
+        return;
+      }
       const last = [...tail.entries].reverse().find((e) => e.turnId);
       if (last?.turnId !== row.turnId) return;
       const answer = [...tail.entries]
@@ -579,7 +593,8 @@ export class VoiceSessionManager {
         return;
       }
       if (event.type === "subscription_restored") {
-        s.activity.state.gap = true;
+        s.activity.gap();
+        this.clearSpeech(s);
         this.update(s);
         void this.refetchActivity(s)
           .then(() => {
@@ -591,7 +606,7 @@ export class VoiceSessionManager {
       }
       if (event.type === "turn_started") {
         if (event.turnId) this.beginWork(s, event.turnId);
-        else s.activity.state.gap = true;
+        else s.activity.gap(true);
         s.workState = "working";
         this.update(s);
       }
@@ -604,12 +619,20 @@ export class VoiceSessionManager {
             (d) => d.id === message.messageId || d.id === message.clientMessageId,
           );
           if (op?.purpose === "request" && op.status === "accepted" && op.execution !== "running") {
+            op.turnId = event.turnId;
             op.execution = "running";
             void s.journal.save(op);
           }
         }
-        if (event.turnId && !s.activity.state.id) this.beginWork(s, event.turnId);
+        if (
+          event.turnId &&
+          (!s.activity.state.id || (s.activity.state.outcome && event.turnId !== s.activity.state.id))
+        ) {
+          this.beginWork(s, event.turnId);
+          s.workState = s.pendingPermissions.size ? "awaiting_permission" : "working";
+        }
         const step = s.activity.observe(event.item, event.turnId);
+        if (s.activity.state.gap && s.activity.state.outcome) this.clearSpeech(s);
         if (step) this.queueSpeech(s, step, step.includes("failed"));
         this.inform(s);
         this.update(s);
@@ -630,6 +653,7 @@ export class VoiceSessionManager {
         s.modeLabel =
           a.availableModes.find((m) => m.id === a.currentModeId)?.label ?? a.currentModeId ?? null;
         s.pendingPermissions = new Map(a.pendingPermissions.map((p) => [p.id, approval(p)]));
+        if (!s.pendingPermissions.size) s.approvalPending = false;
         if (a.activeTurn) this.beginWork(s, a.activeTurn.turnId, a.activeTurn.startedAt);
         s.workState = s.pendingPermissions.size
           ? "awaiting_permission"
@@ -673,7 +697,18 @@ export class VoiceSessionManager {
   private close(s: ActiveSession, userEnd: boolean): Promise<CloseSummary> {
     if (s.closingPromise) return s.closingPromise;
     const j = s.journal;
+    const reachedLive = s.status === "live";
     const sync = userEnd && s.syncAtStart && this.live(s) && s.mode === "ordinary" && !s.holdCapture;
+    j.call.syncHeld = userEnd && s.syncAtStart && !sync;
+    j.call.ended = new Date().toISOString();
+    j.call.interrupted = !userEnd;
+    j.call.incomplete = !!s.liveCaptionText;
+    j.call.work =
+      s.workState === "working" || s.pendingPermissions.size
+        ? "active"
+        : s.active.size || j.sending.size
+          ? "unknown"
+          : "idle";
     s.status = "closing";
     s.generation++;
     this.clearSpeech(s);
@@ -683,15 +718,6 @@ export class VoiceSessionManager {
     for (const fn of s.cleanup.splice(0)) fn();
     s.closingPromise = Promise.resolve()
       .then(async () => {
-        j.call.ended = new Date().toISOString();
-        j.call.interrupted = !userEnd;
-        j.call.incomplete = !!s.liveCaptionText;
-        j.call.work =
-          s.workState === "working" || s.pendingPermissions.size
-            ? "active"
-            : s.active.size
-              ? "unknown"
-              : "idle";
         let contextSynced = false;
         if (
           sync &&
@@ -708,7 +734,7 @@ export class VoiceSessionManager {
             }
           }
         }
-        await j.saveCall();
+        if (reachedLive || j.call.firstSeq || j.turns.size || j.deliveries.size) await j.saveCall();
         if (j.sending.size) {
           this.finishing.set(s.id, j);
           void s.submissions.finally(() => {
@@ -765,7 +791,14 @@ export class VoiceSessionManager {
       const result = await this.canceler.cancel(s.agentId);
       if (result.canceled) {
         s.generation++;
-        s.active.clear();
+        for (const op of s.journal.deliveries.values()) {
+          if (!workId || op.turnId !== workId || op.status !== "accepted" || op.execution !== "running")
+            continue;
+          op.execution = "canceled";
+          s.active.delete(op.id);
+          void s.journal.save(op);
+        }
+        if (!workId) s.active.clear();
         this.clearSpeech(s);
         s.activity.watch(false);
         if (workId) s.activity.end(workId, "canceled");
@@ -778,6 +811,10 @@ export class VoiceSessionManager {
     }
   }
   private async load(paseo: PaseoApi, input: CallRef) {
+    const closing = this.session;
+    if (closing?.id === input.sessionId && closing.agentId === input.agentId && closing.closingPromise) {
+      await closing.closingPromise;
+    }
     if (this.session?.id === input.sessionId) {
       const current = this.assertOwner(input);
       if (current.status !== "live") throw Error("Call is closing. Reopen the receipt.");
@@ -791,14 +828,23 @@ export class VoiceSessionManager {
     return (await this.load(paseo, input)).history(input.before);
   }
   async review(paseo: PaseoApi, input: ReviewInput) {
-    const s = this.session;
+    const s = this.session?.id === input.sessionId ? this.session : null;
     const gen = s?.generation;
     const result = await this.reviews.run(
       input,
       () => this.load(paseo, input),
       async () => {
         await this.readSettings();
-        if (!s) return !this.session && !this.startingAgentId && !this.disposed;
+        if (!s) {
+          // Explicit history actions target the original call only. Keep an active
+          // Brainstorm on that same conversation free of agent submissions.
+          const now = this.session;
+          return (
+            !this.disposed &&
+            now?.id !== input.sessionId &&
+            !(now?.agentId === input.agentId && now.mode === "brainstorm")
+          );
+        }
         return (
           this.live(this.assertOwner(input)) &&
           s.generation === gen &&
@@ -842,7 +888,7 @@ export class VoiceSessionManager {
       );
     }
     if (input.concise !== undefined) s.concise = input.concise;
-    if (input.degraded !== undefined) {
+    if (input.degraded !== undefined && s.degraded !== input.degraded) {
       s.degraded = input.degraded;
       if (!s.degraded) this.scheduleBriefingRefresh(s);
     }
@@ -850,6 +896,14 @@ export class VoiceSessionManager {
       const current = (await s.journal.handle.refresh())?.agent;
       if (!this.live(s) || !current || current.archivedAt) throw new Error("Conversation unavailable.");
       s.pendingPermissions = new Map(current.pendingPermissions.map((p) => [p.id, approval(p)]));
+      if (!s.pendingPermissions.size) s.approvalPending = false;
+      s.workState = s.pendingPermissions.size
+        ? "awaiting_permission"
+        : current.status === "running"
+          ? "working"
+          : current.status === "error"
+            ? "failed"
+            : "idle";
       this.update(s);
       if (!s.pendingPermissions.has(input.permissionId))
         throw new Error("This permission has been resolved.");
@@ -886,14 +940,15 @@ export class VoiceSessionManager {
     if (!s || s.agentId !== agentId) return;
     s.pendingPermissions.delete(requestId);
     this.clearSpeech(s);
-    this.inform(s);
     if (!s.pendingPermissions.size) {
-      s.workState = s.active.size ? "working" : "idle";
+      s.approvalPending = false;
+      s.workState = s.active.size || (s.activity.state.id && !s.activity.state.outcome) ? "working" : "idle";
       for (const [key, id] of s.active) {
         const op = s.journal.deliveries.get(key);
         if (op) void this.follow(s, op, id, s.generation).catch(() => {});
       }
     }
+    this.inform(s);
     this.update(s);
   }
   async onAgentTurnEnded(agentId: string, outcome: string, turnId?: string | null) {
@@ -904,7 +959,21 @@ export class VoiceSessionManager {
     const page = await s.journal.handle.timeline
       .refetch({ direction: "tail", limit: 120, wholeTurns: true, projection: "projected" })
       .catch(() => null);
-    if (!page || !this.live(s) || s.canceling || s.journal.epoch !== page.epoch) return;
+    if (!this.live(s) || s.canceling) return;
+    if (!page || s.journal.epoch !== page.epoch || page.gap || page.staleCursor || page.error) {
+      if (s.activity.state.id === turnId) {
+        s.activity.gap();
+        s.activity.end(turnId, outcome);
+        s.workState = s.pendingPermissions.size
+          ? "awaiting_permission"
+          : outcome === "failed"
+            ? "failed"
+            : "idle";
+        this.clearSpeech(s);
+        this.update(s);
+      }
+      return;
+    }
     const entries = page.entries.filter((e) => e.turnId === turnId);
     if (s.activity.state.id === turnId && !s.activity.state.outcome) {
       for (const e of entries) s.activity.observe(e.item, e.turnId, e.seqEnd);
@@ -980,13 +1049,31 @@ export class VoiceSessionManager {
     const h = s.journal.handle;
     const id = s.activity.state.id;
     const page = await h.timeline.refetch({ direction: "tail", limit: 100, projection: "projected" });
-    if (this.session !== s || s.journal.epoch !== page.epoch || s.activity.state.id !== id) return;
+    if (this.session !== s || s.activity.state.id !== id) return;
+    if (s.journal.epoch !== page.epoch || page.gap || page.error || page.staleCursor) {
+      s.activity.gap();
+      this.clearSpeech(s);
+      return;
+    }
     const turn = page.agent?.activeTurn;
     if (turn) this.beginWork(s, turn.turnId, turn.startedAt);
     const current = s.activity.state.id;
     if (!current) return;
     const rows = page.entries.filter((e) => e.turnId === current);
-    s.activity.state.gap = !!page.hasOlder && !rows.some((e) => e.item.type === "user_message");
+    const first = rows[0]?.seqStart;
+    if (
+      first !== undefined &&
+      page.entries.some(
+        (e) =>
+          e.seqStart >= first &&
+          !e.turnId &&
+          ["assistant_message", "tool_call", "todo", "error"].includes(e.item.type),
+      )
+    )
+      s.activity.gap(true);
+    s.activity.restored(
+      rows.length > 0 && (!page.hasOlder || rows.some((e) => e.item.type === "user_message")),
+    );
     for (const e of rows) s.activity.observe(e.item, current, e.seqEnd);
   }
   private clearSpeech(s: ActiveSession) {
@@ -1207,7 +1294,7 @@ function isPermissionResponse(text: string, pending: number) {
   );
 }
 function isDraftIntent(prompt: string) {
-  return /\b(?:draft|plan|multi[- ]step|prepare (?:a |an )?instruction|before continuing|first .+ then)\b/i.test(
+  return /(?:^(?:please )?(?:draft|plan)\b|\b(?:a (?:draft|plan)|multi[- ]step|prepare (?:a |an )?instruction|before continuing|first .+ then)\b)/i.test(
     prompt,
   );
 }

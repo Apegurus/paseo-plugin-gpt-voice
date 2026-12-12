@@ -147,8 +147,11 @@ async function submit(j: Journal, op: Delivery, text: string, allowed: Guard) {
       if (op.mode !== "steer" || !unsupported(e)) throw e;
       op.mode = "queue";
       await j.save(op);
-      await j.flush();
-      if (!(await allowed()) || j.failed || j.retired) {
+      const ready = await j
+        .flush()
+        .then(allowed)
+        .catch(() => false);
+      if (!ready || j.failed || j.retired) {
         op.status = "held";
         op.reason = "Steer declined. Review to queue.";
         await j.save(op);
@@ -178,7 +181,14 @@ function unsupported(err: unknown) {
   );
 }
 
-type PendingPreview = { candidate: Candidate; callId: string; revision: number; expires: number };
+type PendingPreview = {
+  agentId: string;
+  epoch: string;
+  candidate: Candidate;
+  callId: string;
+  revision: number;
+  expires: number;
+};
 export class Reviews {
   private previews = new Map<string, PendingPreview>();
   private busy = new Set<string>();
@@ -190,7 +200,17 @@ export class Reviews {
       await j.flush();
       const a = input.action;
       if (a.type === "send" && j.deliveries.has(a.previewId)) return { receipt: j.receipt() };
-      if (input.revision !== j.revision) throw new Error(changed);
+      const sending = a.type === "send" ? this.previews.get(a.previewId) : undefined;
+      const frozen = sending?.candidate.delivery;
+      // Only a new, standalone, queued instruction has no changing source dependencies.
+      const independent =
+        frozen?.purpose === "request" &&
+        frozen.mode === "queue" &&
+        !frozen.source &&
+        !frozen.retryOf &&
+        !frozen.included.length &&
+        !frozen.omitted.length;
+      if (!independent && input.revision !== j.revision) throw new Error(changed);
       let preview: Preview | undefined;
       if (a.type === "mark") await j.mark(a.turnId, a.field, a.value);
       if (a.type === "reconcile") {
@@ -210,6 +230,14 @@ export class Reviews {
             throw new Error("Check Paseo. An uncertain request cannot be revoked.");
           op.status = "discarded";
           op.reason = "Discarded before submission.";
+          if (op.purpose === "request") {
+            // Only the instruction is discarded. Defer attached context for manual selection.
+            op.omitted = [...new Set([...op.omitted, ...op.included.map((r) => r.id)])];
+            op.included = [];
+            op.partial = 0;
+            op.preview = "";
+            op.reason = "Instruction discarded. Attached discussion remains available for review.";
+          }
           delete op.pendingText;
           delete op.request;
           await j.save(op);
@@ -260,6 +288,8 @@ export class Reviews {
         if (this.previews.size >= 20) this.previews.delete(this.previews.keys().next().value!);
         this.previews.set(op.id, {
           candidate,
+          agentId: j.handle.id,
+          epoch: j.epoch,
           revision: j.revision,
           expires: now + 600000,
           callId: input.sessionId,
@@ -277,7 +307,14 @@ export class Reviews {
       }
       if (a.type === "send") {
         const p = this.previews.get(a.previewId);
-        if (!p || p.callId !== input.sessionId || p.expires < Date.now() || p.revision !== j.revision)
+        if (
+          !p ||
+          p.callId !== input.sessionId ||
+          p.agentId !== j.handle.id ||
+          p.epoch !== j.epoch ||
+          p.expires < Date.now() ||
+          (!independent && p.revision !== j.revision)
+        )
           throw new Error(changed);
         const op = p.candidate.delivery;
         const prior = op.retryOf ? j.deliveries.get(op.retryOf) : undefined;
@@ -289,7 +326,8 @@ export class Reviews {
         if (op.retryOf && (!prior || !pending(prior) || j.sending.has(prior.id))) throw new Error(changed);
         const checkedRevision = j.revision;
         if (!(await allowed())) throw new Error("Cannot send in this mode or call.");
-        if (j.revision !== checkedRevision || (prior && j.sending.has(prior.id))) throw new Error(changed);
+        if ((!independent && j.revision !== checkedRevision) || (prior && j.sending.has(prior.id)))
+          throw new Error(changed);
         this.previews.delete(op.id);
         if (prior?.status === "accepted") throw new Error(changed);
         if (prior) {

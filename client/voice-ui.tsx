@@ -236,7 +236,7 @@ function VoiceSurface({ work, theme, workspaceId, agentId, compact, openScreen, 
                   to this conversation can read its transcript, receipts and recovery drafts. Change sync in
                   GPT Voice settings.{" "}
                   {settings.status === "ready" && settings.values.syncContextOnHangup
-                    ? "Eligible notes sync to this agent when you hang up."
+                    ? "Eligible notes sync on ordinary hang-up. Ending in Brainstorm or with draft capture active holds all unsent notes for review."
                     : "Automatic sync is off."}{" "}
                   Brainstorm notes require review.
                 </Label>

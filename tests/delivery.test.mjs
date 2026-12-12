@@ -347,3 +347,188 @@ test("a later turn invalidates a preview without leaking its new content", async
   assert.equal(x.host.sentMessages.length, 0);
   x.manager.dispose();
 });
+
+test("explicit review of a closed call targets its origin during a replacement or switch", async () => {
+  for (const nextId of ["other", "agent_test_1"]) {
+    const x = await setup({}, {}, "draft");
+    x.cb.onDelegation({ delegationId: "d", prompt: "Run checks" });
+    const old = await x.stop();
+    const next = nextId === x.ref.agentId ? x.host : createFakePaseo({ agentId: nextId });
+    const started = await x.manager.start(next.api, { agentId: nextId, offerSdp: "v=0" });
+    const live = () => x.manager.getStatus(nextId, started.owner).activeSession;
+    const before = live().revision;
+    const review = (action) =>
+      x.manager.review(x.host.api, {
+        agentId: x.ref.agentId,
+        sessionId: x.ref.sessionId,
+        revision: old.receipt.revision,
+        action,
+      });
+    const { preview } = await review({ type: "preview", ids: [], retryOf: old.receipt.operations[0].id });
+    await review({ type: "send", previewId: preview.id, text: preview.text });
+    assert.equal(x.host.runCalls.length, 1);
+    if (next !== x.host) assert.equal(next.runCalls.length, 0);
+    assert.equal(live().revision, before);
+    await x.manager.stop(started);
+  }
+});
+test("discarding a request leaves preceding discussion available for explicit review only", async () => {
+  const x = await setup();
+  x.cb.onTranscriptDone("user", "Use blue");
+  x.cb.onDelegation({ delegationId: "d", prompt: "Edit colors then write tests" });
+  const first = await x.history();
+  const result = await x.manager.review(x.host.api, {
+    ...x.ref,
+    revision: first.receipt.revision,
+    action: { type: "discard", deliveryId: first.receipt.operations[0].id, ids: [] },
+  });
+  assert.equal(result.receipt.pending, 1);
+  const close = await x.stop();
+  assert.equal(close.contextSynced, false);
+  const { turns } = await x.history();
+  assert.equal(turns[0].manual, true);
+  assert.equal(turns[0].held, false);
+  assert.equal(turns[0].offset, 0);
+  const { preview } = await x.manager.review(x.host.api, {
+    ...x.ref,
+    revision: close.receipt.revision,
+    action: { type: "preview", ids: [turns[0].id] },
+  });
+  assert.match(preview.text, /Use blue/);
+});
+test("an interrupted call releases capture immediately and the first history read waits for final metadata", async () => {
+  const x = await setup();
+  x.cb.onTranscriptDone("user", "First note");
+  x.cb.onTranscriptDelta("user", "cut off");
+  let history;
+  x.manager.subscribe(
+    x.ref.agentId,
+    async (e) => {
+      if (e.type === "closed")
+        history = x.manager.history(x.host.api, { sessionId: x.ref.sessionId, agentId: x.ref.agentId });
+    },
+    x.ref.owner,
+  );
+  x.cb.onClosed();
+  assert.equal(x.transport.getClosedCount(), 1);
+  assert.ok(history);
+  const { receipt } = await history;
+  assert.ok(receipt.call.ended && receipt.call.interrupted && receipt.call.incomplete);
+  assert.equal(receipt.pending, 1);
+  assert.equal(x.host.sentMessages.length, 0);
+});
+test("an empty failed start leaves no timeline row", async () => {
+  const x = createFakePaseo(),
+    transport = createFakeTransport({
+      onOpen() {
+        throw Error("denied");
+      },
+    });
+  const manager = new VoiceSessionManager(transport.adapter);
+  await assert.rejects(manager.start(x.api, { agentId: "agent_test_1", offerSdp: "v=0" }));
+  assert.equal(x.appendedItems.length, 0);
+});
+test("standalone queued instruction preview survives unrelated speech without adding it", async () => {
+  const x = await setup();
+  const base = { ...x.ref, revision: 0 };
+  const { preview } = await x.manager.review(x.host.api, {
+    ...base,
+    action: { type: "preview", request: "Run checks", ids: [] },
+  });
+  x.cb.onTranscriptDone("assistant", "Unrelated utterance");
+  await x.manager.review(x.host.api, {
+    ...base,
+    action: { type: "send", previewId: preview.id, text: preview.text },
+  });
+  assert.equal(x.host.runCalls.length, 1);
+  assert.doesNotMatch(x.host.runCalls[0].text, /Unrelated/);
+  await x.stop();
+});
+
+test("collapsed records probe only the summary anchor and make missing-summary recovery read-only", async () => {
+  const reads = [];
+  const x = await setup({ onRefetch: (opts) => reads.push(opts) }, {}, "brainstorm");
+  x.cb.onTranscriptDone("user", "Original unshared idea");
+  await x.stop();
+  const { anchor } = x.host.rows.find((r) => r.item.data?.key === "t1").item.data;
+  const handle = x.host.api.agents.ref(x.ref.agentId);
+  const check = () => Journal.hasCall(handle, x.ref.sessionId, anchor);
+  reads.length = 0;
+  assert.equal(await check(), true);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].limit, 1);
+  assert.equal(reads[0].direction, "before");
+  x.host.rows.splice(
+    x.host.rows.findIndex((r) => r.item.id === x.ref.sessionId),
+    1,
+  );
+  assert.equal(await check(), false);
+  const loaded = await x.history();
+  assert.equal(loaded.receipt.unavailable, true);
+  assert.equal(loaded.turns[0].text, "Original unshared idea");
+  assert.equal(x.host.sentMessages.length, 0);
+});
+
+test("ending in a private mode holds earlier notes with a receipt, incidental mentions of plan sync normally", async () => {
+  const x = await setup();
+  x.cb.onTranscriptDone("user", "The plan works for me.");
+  assert.equal((await x.stop()).contextSynced, true);
+  for (const mode of ["brainstorm", "draft"]) {
+    const y = await setup();
+    y.cb.onTranscriptDone("user", "Keep this ordinary note.");
+    await y.manager.control({ ...y.ref, mode });
+    y.cb.onTranscriptDone("user", "Private now.");
+    const end = await y.stop();
+    assert.equal(end.contextSynced, false);
+    assert.equal(end.receipt.call.syncHeld, true);
+    const data = await y.history();
+    assert.equal(data.receipt.call.syncHeld, true);
+    assert.deepEqual(
+      data.turns.map((t) => t.private),
+      [false, true],
+    );
+  }
+});
+test("interrupted chunk write preserves the rest of the call for copying without dispatch", async () => {
+  const x = await setup({}, {}, "brainstorm");
+  x.cb.onTranscriptDone("user", "keep this");
+  x.cb.onTranscriptDone("user", "a".repeat(90000));
+  await x.stop();
+  x.host.rows.splice(
+    x.host.rows.findIndex((r) => r.item.data?.key === "t2" && r.item.data.index === 1),
+    1,
+  );
+  const loaded = await x.history();
+  assert.ok(loaded.receipt.unavailable);
+  assert.deepEqual(
+    loaded.turns.map((t) => t.text),
+    ["keep this"],
+  );
+  await assert.rejects(
+    x.manager.review(x.host.api, {
+      ...x.ref,
+      revision: loaded.receipt.revision,
+      action: { type: "preview", ids: [loaded.turns[0].id] },
+    }),
+  );
+  assert.equal(x.host.sentMessages.length, 0);
+});
+test("a failed permission check after a declined steer leaves the instruction held", async () => {
+  let authorized = true;
+  const host = createFakePaseo({
+    send() {
+      authorized = false;
+      throw Error("Steering is not supported");
+    },
+  });
+  const journal = Journal.create(host.api.agents.ref("agent_test_1"), "call", "ep_1");
+  const candidate = createCandidate(journal, "steer", "Run tests");
+  await journal.save(candidate.delivery);
+  await dispatch(journal, candidate, async () => {
+    if (!authorized) throw Error("Settings invalidated");
+    return true;
+  });
+  assert.equal(host.runCalls.length + host.sentMessages.length, 1);
+  assert.equal(journal.receipt().operations[0].status, "held");
+  assert.match(journal.receipt().operations[0].pendingText, /Run tests/);
+});

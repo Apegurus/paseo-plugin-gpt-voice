@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 import {
   historyRpc,
+  anchorRpc,
   reviewRpc,
   type CallInfo,
   type ReviewInput,
@@ -40,6 +41,16 @@ export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
           {r.drafts} drafts · {r.uncertain} awaiting confirmation
         </Label>
       )}
+      {r.call.interrupted && (
+        <Label theme={theme} warn>
+          Call interrupted. Review unsent notes before sharing.
+        </Label>
+      )}
+      {r.call.syncHeld && (
+        <Label theme={theme} warn>
+          Automatic sync paused. Review any unsent notes here.
+        </Label>
+      )}
       {r.call.incomplete && (
         <Label theme={theme} warn>
           Last caption incomplete. Review before sharing.
@@ -72,7 +83,7 @@ export function CallReview({
 }: {
   steerInitially?: boolean;
   theme: Theme;
-  call: CallInfo;
+  call: Pick<CallInfo, "agentId" | "sessionId" | "started">;
   revision?: number;
   decisions?: boolean;
   disabled?: boolean;
@@ -439,29 +450,40 @@ export function CallCard({ theme, item }: PluginTimelineItemProps<CallInfo>) {
 export function RecordFallback({
   agentId,
   item,
+  timestamp,
   theme,
-}: PluginTimelineItemProps<{ sessionId: string; key: string; index: number }>) {
-  const history = useRpc(historyRpc);
-  const [data, setData] = useState<History>();
+}: PluginTimelineItemProps<{
+  sessionId: string;
+  key: string;
+  index: number;
+  anchor?: { seq: number; epoch: string };
+}>) {
+  const hasCall = useRpc(anchorRpc);
+  const [missing, setMissing] = useState<string>();
   const [open, setOpen] = useState(false);
-  const { sessionId, key, index } = item.data;
+  const { sessionId, key, index, anchor } = item.data;
   useEffect(() => {
     let valid = true;
-    if (key !== "t1" || index !== 0 || voiceClientStore.credentials()?.sessionId === sessionId) return;
-    void history({ agentId, sessionId })
-      .then((result) => {
-        if (valid && result.receipt.unavailable) setData(result);
+    setOpen(false);
+    setMissing(undefined);
+    if (!anchor || key !== "t1" || index !== 0 || voiceClientStore.credentials()?.sessionId === sessionId)
+      return;
+    void hasCall({ agentId, sessionId, anchor })
+      .then((exists) => {
+        if (valid && !exists) setMissing(sessionId);
       })
       .catch(() => {});
     return () => {
       valid = false;
     };
-  }, [agentId, sessionId, key, index]);
-  if (data?.receipt.call.sessionId !== sessionId) return null;
+  }, [agentId, sessionId, key, index, anchor?.epoch, anchor?.seq]);
+  if (missing !== sessionId) return null;
   return (
     <View style={{ gap: 6 }}>
       <Button theme={theme} label="Recover transcript · incomplete record" onPress={() => setOpen(!open)} />
-      {open && <CallReview theme={theme} call={data.receipt.call} disabled />}
+      {open && (
+        <CallReview theme={theme} call={{ sessionId, agentId, started: timestamp.toISOString() }} disabled />
+      )}
     </View>
   );
 }

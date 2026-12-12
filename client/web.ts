@@ -113,6 +113,7 @@ export interface MediaStatus {
   reconnectUntil?: number;
   thinking: boolean;
   deviceLost: boolean;
+  outputFallback?: boolean;
 }
 export interface WebVoicePeer {
   readonly offerSdp: string;
@@ -331,6 +332,7 @@ export async function createWebVoicePeer(options: {
     muted = !!options.initialMuted,
     blocked = false,
     lost = false,
+    outputFallback = false,
     thinking = false;
   let suspended = 0,
     disconnected = 0,
@@ -370,6 +372,7 @@ export async function createWebVoicePeer(options: {
       state: peer.connectionState || "unavailable",
       blocked,
       deviceLost: lost,
+      outputFallback,
       thinking,
       reconnectUntil: suspended || disconnected || undefined,
     });
@@ -460,8 +463,11 @@ export async function createWebVoicePeer(options: {
     if (changing || closed) throw new Error("Audio is busy. Try again.");
     changing = true;
     try {
-      if (patch.speaker !== undefined && typeof audio.setSinkId === "function")
+      if (patch.speaker !== undefined) {
+        if (typeof audio.setSinkId !== "function") throw new Error("Speaker selection unavailable.");
         await audio.setSinkId(patch.speaker);
+        outputFallback = false;
+      }
       if (patch.mic !== undefined) {
         const next = await capture(patch.mic);
         try {
@@ -498,7 +504,16 @@ export async function createWebVoicePeer(options: {
   signal.addEventListener("abort", close, { once: true });
   try {
     if (signal.aborted) throw new Error("Voice start canceled.");
-    await changeDevice({ mic: prefs.mic, speaker: prefs.speaker });
+    if (prefs.speaker) {
+      try {
+        await changeDevice({ speaker: prefs.speaker });
+      } catch {
+        if (closed) throw new Error("Voice start canceled.");
+        outputFallback = true;
+        saveDevices({ ...prefs, speaker: "" });
+      }
+    }
+    await changeDevice({ mic: prefs.mic });
     if (prefs.cues) void playCue().catch(() => {});
     await peer.setLocalDescription(await peer.createOffer());
     await new Promise<void>((resolve, reject) => {
