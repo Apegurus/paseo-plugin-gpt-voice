@@ -4,9 +4,10 @@ type Owner={agentId:string;sessionId:string;owner:string};
 type Stop=(input:Owner&{syncContext?:false})=>Promise<{stopped:boolean;receipt?:Receipt}>;
 import { useSyncExternalStore } from "react";
 import {voiceControlRpc,voiceEventsSubscription,voiceStopRpc, type VoiceSessionSnapshot } from "../shared/contracts";
-import { createWebVoicePeer, isWebVoiceSupported, type WebVoicePeer } from "./web";
+import {onConnectionChange,onPageExit, type MediaStatus,type Devices,createWebVoicePeer, isWebVoiceSupported, type WebVoicePeer } from "./web";
 
 export interface LocalVoiceClientState {
+  replacement:{agentId:string;muted:boolean;mode:VoiceSessionSnapshot["mode"]}|null;
   receipt:Receipt|null;
   supported: boolean;
   connectingAgentId: string | null;
@@ -44,8 +45,40 @@ export class VoiceClientStore {
   private expires=0;
   private captionTimer?:ReturnType<typeof setTimeout>;
   private pendingCaption?:{sessionId:string;role:"user"|"assistant";text:string};
-  attach(client:PluginClientContext){this.client=client}
+  private pageExit?:()=>void;
+  private media:MediaStatus|null=null;
+  private listenersMedia=new Set<()=>void>();
+  private retryTimers: ReturnType<typeof setTimeout>[]=[];
+  private deadline?:ReturnType<typeof setTimeout>;
+  private bootTimer?:ReturnType<typeof setTimeout>;
+  attach(client:PluginClientContext){
+    this.client=client;
+    this.pageExit=onPageExit(()=>void this.stopActive(i=>client.rpc(voiceStopRpc,i),{syncContext:false}));
+  }
+  subscribeMedia=(f:()=>void)=>{this.listenersMedia.add(f);return ()=>{this.listenersMedia.delete(f)}}
+  getMedia=()=>this.media;
+  resumeAudio(){void this.peer?.resume()}
+  async changeDevice(patch:Partial<Devices>){await this.peer?.changeDevice(patch)}
+  private sendSignal(update:{speaking?:boolean;degraded?:boolean}){
+    if(this.owner&&this.client)void this.client.rpc(voiceControlRpc,{...this.owner,...update}).catch(()=>{});
+  }
+  private setMedia(status:MediaStatus|null){
+    const was=this.media;
+    this.media=status;
+    if(status){
+      if(!!was?.reconnectUntil!==!!status.reconnectUntil)this.sendSignal({degraded:!!status.reconnectUntil});
+      if(status.deviceLost&&!was?.deviceLost)this.update({muted:true});
+    }
+    for(const f of this.listenersMedia)f();
+  }
+  private replacement(){
+    return this.state.localAgentId?{agentId:this.state.localAgentId,muted:this.state.muted,mode:this.state.remoteSession?.mode??"ordinary" as const}:null;
+  }
   credentials(){return this.owner}
+  private clearRetries(){
+    this.retryTimers.forEach(t=>clearTimeout(t));
+    this.retryTimers=[];
+  }
   private takeOwnership(ref:Owner){
     this.owner=ref;
     const client=this.client;
@@ -56,27 +89,46 @@ export class VoiceClientStore {
       if(event.type==="transcript_delta")this.caption(ref.sessionId,event.role,event.fullText);
       if(event.type==="transcript_done")this.clearCaption();
       if(event.type==="closed")this.handleRemoteClosed(event.sessionId);
-    });
-    this.release=()=>{void sub.release()};
+    },{onClosed:()=>this.loseOwner(ref)});
+    void sub.ready.catch(()=>this.loseOwner(ref));
     this.expires=Date.now()+42000;
+    const scheduleExpiry=()=>{
+      clearTimeout(this.deadline);
+      this.deadline=setTimeout(()=>this.loseOwner(ref),Math.max(0,this.expires-Date.now()));
+    };
+    scheduleExpiry();
+    let attempt=0;
+    const recover=()=>{
+      if(this.owner!==ref||this.retryTimers.length)return;
+      ++attempt;
+      this.retryTimers=[1000,3000,7000].map(delay=>setTimeout(beat,delay));
+      this.retryTimers.push(setTimeout(()=>this.loseOwner(ref),10000));
+      this.peer?.suspend(Date.now()+10000);
+    };
     const beat=()=>{
       if(this.owner!==ref)return;
-      const started=Date.now();
+      const started=Date.now(),id=++attempt;
       if(started>=this.expires){this.loseOwner(ref);return;}
+      const lag=setTimeout(()=>{if(id===attempt)recover()},3000);
       void client.rpc(voiceControlRpc,{...ref,renew:true}).then(snapshot=>{
-        if(this.owner!==ref)return;
-        if(Date.now()>=this.expires){this.loseOwner(ref);return;}
-        this.expires=Math.max(this.expires,started+42000);
+        if(this.owner!==ref||id!==attempt)return;
+        if(Date.now()>=this.expires||snapshot.sessionId!==ref.sessionId||!snapshot.receipt){this.loseOwner(ref);return;}
+        if(this.retryTimers.length){this.clearRetries();this.peer?.suspend(0)}
+        this.expires=Math.max(this.expires,started+42000);scheduleExpiry();
         this.setRemoteSession(snapshot);
-      }).catch(()=>{if(this.owner===ref)this.setRemoteError("Reconnecting to Paseo…")});
+      }).catch(()=>{if(id===attempt)recover()}).finally(()=>clearTimeout(lag));
     };
-    this.heartbeat=setInterval(beat,10000);
+    const detach=onConnectionChange(recover,()=>{recover();beat()});
+    this.release=()=>{detach();void sub.release().catch(()=>{})};
+    this.heartbeat=setInterval(()=>{if(!this.retryTimers.length)beat()},10000);
     beat();
   }
   private loseOwner(ref:Owner){
     if(this.owner!==ref)return;
-    this.teardownPeerOnly();
-    this.update({connectingAgentId:null,localSessionId:null,localAgentId:null,remoteSession:null,error:"Voice connection lost. Review the call before starting a replacement."});
+    const replacement=this.replacement();this.teardownPeerOnly();
+    if(this.client)void this.client.rpc(voiceStopRpc,{...ref,syncContext:false}).catch(()=>{});
+    this.closeAutoOpenedTabs();
+    this.update({replacement,pinnedToExplorer:false,connectingAgentId:null,localSessionId:null,localAgentId:null,remoteSession:null,error:"Voice connection lost. Review the call before starting a replacement."});
   }
   private clearCaption(){
     clearTimeout(this.captionTimer);this.captionTimer=undefined;this.pendingCaption=undefined;
@@ -111,7 +163,7 @@ export class VoiceClientStore {
 
   private createInitialState(): LocalVoiceClientState {
     return {
-      receipt:null,supported: this.checkSupported(),
+      replacement:null,receipt:null,supported: this.checkSupported(),
       connectingAgentId: null,
       localSessionId: null,
       localAgentId: null,
@@ -223,7 +275,9 @@ export class VoiceClientStore {
       return;
     }
     if (!currentRemoteId && !currentLocalId) return;
+    const replacement=this.replacement();
     this.setRemoteSession(null);
+    if(replacement)this.update({replacement,error:"Call interrupted. Review the receipt before starting a replacement."});
   }
 
   handleRemoteError(sessionId: string, message: string): void {
@@ -283,6 +337,7 @@ export class VoiceClientStore {
       return false;
     }
 
+    const replacement=this.state.replacement?.agentId===agentId?this.state.replacement:null;
     const myAttempt = ++this.attemptCounter;
     this.activeAttemptId = myAttempt;
     const abort = new AbortController();
@@ -305,7 +360,15 @@ export class VoiceClientStore {
     let failedDuringSetup = false;
 
     try {
+      this.bootTimer=setTimeout(()=>{
+        if(!isCurrentAttempt())return;
+        this.teardownPeerOnly();
+        this.update({connectingAgentId:null,localAgentId:null,localSessionId:null,error:"Voice start timed out. Check setup before retrying."});
+      },75000);
       localPeer = await this.createPeer({
+        initialMuted:replacement?.muted,
+        onMedia:status=>{if(isCurrentAttempt())this.setMedia(status)},
+        onSpeech:speaking=>{if(isCurrentAttempt())this.sendSignal({speaking})},
         signal: abort.signal,
         onFailure: (message) => {
           if (this.activeAttemptId !== myAttempt) return;
@@ -320,7 +383,7 @@ export class VoiceClientStore {
             localAgentId: null,
             muted: false,
             pinnedToExplorer: false,
-            error: message,
+            replacement:ref?{agentId,muted:this.state.muted,mode:this.state.remoteSession?.mode??"ordinary"}:null,remoteSession:null,error: message,
           });
           if (activeId&&ref) {
             void rpcStop({ ...ref,syncContext:false }).catch(() => {});
@@ -334,7 +397,7 @@ export class VoiceClientStore {
       }
 
       this.peer = localPeer;
-      const started = await rpcStart({ agentId, offerSdp: localPeer.offerSdp,protocol:2,mode:options?.mode });
+      const started = await rpcStart({ agentId, offerSdp: localPeer.offerSdp,protocol:2,mode:replacement?.mode??options?.mode });
       sessionId = started.sessionId;
       ref={sessionId,agentId,owner:started.owner};
 
@@ -361,11 +424,12 @@ export class VoiceClientStore {
         return false;
       }
 
+      clearTimeout(this.bootTimer);
       this.update({
-        connectingAgentId: null,
+        replacement:null,connectingAgentId: null,
         localSessionId: started.sessionId,
         localAgentId: started.agentId,
-        muted: false,
+        muted: localPeer.isMuted(),
         error: null,
       });
       if (options?.autoOpenExplorer) {
@@ -374,7 +438,7 @@ export class VoiceClientStore {
       return true;
     } catch (err) {
       localPeer?.close();
-      if(this.activeAttemptId===myAttempt)this.teardownPeerOnly();
+
       if (sessionId) {
         void rpcStop({ ...ref!, syncContext: false }).catch(() => {});
       }
@@ -412,9 +476,10 @@ export class VoiceClientStore {
 
   toggleMute(): void {
     if (!this.peer) return;
+    if(this.owner && this.client && Date.now()>=this.expires){this.loseOwner(this.owner);return;}
     const nextMuted = !this.peer.isMuted();
     this.peer.setMuted(nextMuted);
-    this.update({ muted: nextMuted });
+    this.update({ muted: this.peer.isMuted() });
   }
 
   interruptSpeech(): void {
@@ -424,6 +489,7 @@ export class VoiceClientStore {
   dispose(): void {
     this.activeAttemptId = ++this.attemptCounter;
     if(this.owner&&this.client)void this.client.rpc(voiceStopRpc,{...this.owner,syncContext:false}).catch(()=>{});
+    this.pageExit?.();this.pageExit=undefined;
     this.closeAutoOpenedTabs();
     this.explorerBridge = null;this.client=undefined;
     this.teardownPeerOnly();
@@ -432,6 +498,7 @@ export class VoiceClientStore {
   }
 
   private teardownPeerOnly(): void {
+    this.clearRetries();clearTimeout(this.bootTimer);clearTimeout(this.deadline);this.setMedia(null);
     this.owner=null;this.release?.();this.release=undefined;clearInterval(this.heartbeat);this.clearCaption();
     this.abort?.abort();
     this.abort = null;
@@ -445,3 +512,4 @@ export const voiceClientStore = new VoiceClientStore();
 export function useLocalVoiceState(): LocalVoiceClientState {
   return useSyncExternalStore(voiceClientStore.subscribe, voiceClientStore.getSnapshot);
 }
+export function useMedia(){return useSyncExternalStore(voiceClientStore.subscribeMedia,voiceClientStore.getMedia)}

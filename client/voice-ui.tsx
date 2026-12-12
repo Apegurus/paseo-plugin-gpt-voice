@@ -1,3 +1,4 @@
+import {LiveAudio} from "./audio";
 import {
  useRpc,useSettings,useAgent,useAgents,
  type PluginComposerPillItemProps,type PluginComposerPillPopoverProps,type PluginPopoverProps,
@@ -55,13 +56,14 @@ function VoiceSurface({theme,workspaceId,agentId,compact,openScreen,navigation}:
  <Label theme={theme} bold>{targetTitle}</Label>
  <Label theme={theme} muted>Audio, recent chat, an outline and live updates go to the voice service. This conversation stores the transcript, receipts and recovery drafts. {settings.status==="ready"&&settings.values.syncContextOnHangup?"Eligible notes sync to this agent when you hang up.":"Automatic sync is off."} Brainstorm notes require review.</Label>
  {modes(mode,false)}
- <Button theme={theme} primary label="Start voice" disabled={settings.status!=="ready"} onPress={begin}/>
+ <Button theme={theme} primary label={state.replacement?.agentId===agentId?"Start replacement call":"Start voice"} disabled={settings.status!=="ready"} onPress={begin}/>
  {settings.status!=="ready"&&<Label theme={theme} warn>Check GPT Voice settings before starting.</Label>}
  </>}
  </>}
  {!!state.connectingAgentId&&<Label theme={theme}>Connecting…</Label>}
  {own&&active&&<>
  <Label theme={theme} muted>{[active.provider,active.model,active.modeLabel,"Audio in this window"].filter(Boolean).join(" · ")}</Label>
+ {receipt&&<LiveAudio theme={theme} started={receipt.call.started} muted={state.muted}/>}
  {other&&<View style={{gap:8}}>
  <Label theme={theme}>Switch from {currentTitle} to {targetTitle}? Unsent drafts stay in the original chat.</Label>
  <Button theme={theme} label="End call and review" onPress={()=>{setSwitching(true);void store.stopActive(stop)}}/>

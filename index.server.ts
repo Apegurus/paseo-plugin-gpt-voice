@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  voiceCancelWorkRpc, voiceControlRpc,
+  voiceCancelWorkRpc, voiceControlRpc,setupRpc,
   voiceEventsSubscription,
   voiceListVoicesRpc,
   voiceStartRpc,
@@ -9,14 +9,15 @@ import {
 } from "./shared/contracts";
 import { historyRpc, reviewRpc } from "./shared/delivery";
 import { gptVoiceSettings } from "./shared/settings";
-import { createCodexAuthProvider, listAvailableVoices } from "./server/auth";
-import { createDirectGptLiveTransport } from "./server/gpt-live";
+import { createCodexAuthProvider, voiceCatalog, checkSetup } from "./server/auth";
+import { createDirectGptLiveTransport,type VoiceTransportAdapter } from "./server/gpt-live";
 import { VoiceSessionManager } from "./server/session-manager";
 
 export default function contribute(server: PluginServerContext) {
-  const settingsStore = server.registerSettings(gptVoiceSettings);
-  const authProvider = createCodexAuthProvider();
-  const transport = createDirectGptLiveTransport(authProvider);
+  return registerVoice(server, createDirectGptLiveTransport(createCodexAuthProvider()));
+}
+export function registerVoice(server:PluginServerContext,transport:VoiceTransportAdapter){
+  const settingsStore=server.registerSettings(gptVoiceSettings);
   const manager = new VoiceSessionManager(transport, {
     async readSettings() {
       const state = await settingsStore.read();
@@ -34,7 +35,8 @@ return state.values;
   server.handle(voiceStopRpc, (input) => manager.stop(input));
   server.handle(voiceCancelWorkRpc, (input) => manager.cancelWork(input.sessionId,input,input.workId));
   server.handle(voiceStatusRpc, (input) => manager.getStatus(input.agentId,input.owner));
-  server.handle(voiceListVoicesRpc, () => listAvailableVoices());
+  server.handle(voiceListVoicesRpc,voiceCatalog());
+  server.handle(setupRpc,checkSetup);
 
   server.handle(voiceEventsSubscription, (input, { push, signal }) => {
     if (signal.aborted) return;

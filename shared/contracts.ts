@@ -132,7 +132,7 @@ export const voiceListVoicesRpc = defineRpc({
   name: "voice.list-voices",
   input: z.object({}),
   output: z.object({
-    accountSelected: z.string().nullable(),
+    source:z.enum(["account","presets","cached"]),accountSelected: z.string().nullable(),
     voices: z.array(z.object({ value: z.string(), label: z.string() })),
   }),
 });
@@ -193,3 +193,4 @@ export const voiceControlRpc=defineRpc({
  input:callRef.extend({owner:z.string().min(1),mode:z.enum(["ordinary","brainstorm","draft"]).optional(),concise:z.boolean().optional(),renew:z.boolean().optional(),watch:z.boolean().optional(),speaking:z.boolean().optional(),degraded:z.boolean().optional(),permissionId:z.string().optional()}),
  output:voiceSessionSnapshotSchema,
 });
+export const setupRpc=defineRpc({name:"voice.check-setup",input:z.object({}),output:z.object({codex:z.boolean(),paseo:z.boolean(),login:z.enum(["missing","expired","present"])})});

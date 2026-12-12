@@ -26,7 +26,8 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:production": "node tests/production.mjs"
   },
   "dependencies": {
     "ws": "^8.20.0"

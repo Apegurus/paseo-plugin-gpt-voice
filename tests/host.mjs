@@ -207,4 +207,3 @@ export function createFakeTransport(options = {}) {
     getOpenCalls: () => openCalls,
   };
 }
-

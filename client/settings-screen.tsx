@@ -1,3 +1,4 @@
+import {Setup,DevicePanel} from "./audio";
 import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   ScrollView,
@@ -46,7 +47,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const voicesQuery = useQuery({
     queryKey: ["gpt-voice", "voices"],
     queryFn: () => listVoices({}),
-    staleTime: 5 * 60_000,
+    staleTime: 0,
   });
 
   const syncedRevision = settings.status === "ready" ? settings.revision : null;
@@ -153,11 +154,17 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
       style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
       contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 16 }}
     >
-      <SettingsSection title="Voice & Audio">
+      <SettingsSection title="Setup">
+        <SettingsCard><Setup theme={theme}/></SettingsCard>
+      </SettingsSection>
+      <SettingsSection title="Audio on this device">
+        <SettingsCard><DevicePanel theme={theme}/></SettingsCard>
+      </SettingsSection>
+      <SettingsSection title="Voice service">
         <SettingsCard>
           <SettingsSelect
             label="Voice"
-            hint="Choose the GPT-Live voice or inherit your ChatGPT account voice."
+            hint={voicesQuery.data?.source==="account"?"Account catalog":voicesQuery.data?.source==="cached"?"Cached account catalog":"Preset fallback. Account choices unavailable."}
             value={draft.voice}
             options={voiceOptions}
             onValueChange={(value) => update("voice", value)}
@@ -174,8 +181,8 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
             onValueChange={(value) => update("autoOpenExplorer", value)}
           />
           <SettingsSwitch
-            label="Sync voice-only decisions on hang-up"
-            hint="Queue a concise context-sync message into the selected agent when you end a call with unsynced spoken turns."
+            label="Sync discussion notes on hang-up"
+            hint="Send a bounded excerpt on deliberate hang-up. Review omissions in the call receipt. Brainstorm notes require review."
             value={draft.syncContextOnHangup}
             onValueChange={(value) => update("syncContextOnHangup", value)}
           />

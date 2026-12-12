@@ -3,7 +3,7 @@ import { DEFAULT_VOICE_BEHAVIOR_PROMPT, MAX_CUSTOM_INSTRUCTIONS_CHARS } from "..
 import { sanitizeErrorText, type AuthProvider } from "./auth";
 import {
   DEFAULT_SIDEBAND_MAX_CHARS,
-  clipMessageHeadTail,scrubVoiceText,
+  clipMessageHeadTail,scrubVoiceText,estimateItemsTokens,
   type VoiceBriefingUpdate,
   type VoiceHistoryItem,
 } from "./context";
@@ -30,6 +30,7 @@ export interface VoiceTransportCallbacks {
 export interface VoiceTransportSession {
   readonly callId: string;
   readonly answerSdp: string;
+  readonly seed?:{count:number;tokens:number;trimmed:number};
   sendBriefing(update: VoiceBriefingUpdate): void;
   sendDelegationContext(delegationId: string, channel: "commentary" | "speakable", text: string): void;
   sendSessionContext(channel: "commentary" | "speakable", text: string): void;
@@ -348,6 +349,8 @@ export function createDirectGptLiveTransport(
       }
       if (!attempt.response.ok) {
         await attempt.response.body?.cancel().catch(() => {});
+        if(attempt.response.status===403)throw new Error("Voice access denied (403). Verify this account has voice access.");
+        if(attempt.response.status===401)throw new Error("Codex sign-in rejected (401). Reauthenticate on the host.");
         throw new Error(`OpenAI voice call failed (HTTP ${attempt.response.status}).`);
       }
 
@@ -364,6 +367,7 @@ export function createDirectGptLiveTransport(
 
       let closed = false;
       let connected = false;
+      let ping:ReturnType<typeof setInterval>|undefined;
 
       // Always keep an error listener attached from socket creation through close so ws never
       // emits an unhandled 'error' event (for example when closing a CONNECTING socket).
@@ -391,6 +395,7 @@ export function createDirectGptLiveTransport(
       const close = () => {
         if (closed) return;
         closed = true;
+        clearInterval(ping);
         signal.removeEventListener("abort", close);
         try {
           if (socket.readyState === WsCtor.OPEN) {
@@ -452,8 +457,18 @@ export function createDirectGptLiveTransport(
         close();
         throw new Error("Voice sideband connection canceled.");
       }
+      if(typeof socket.ping==="function"){
+        let pending=false;
+        socket.on("pong",()=>{pending=false});
+        ping=setInterval(()=>{
+          if(closed)return;
+          if(pending){socket.terminate();return}
+          try{pending=true;socket.ping()}catch{socket.terminate()}
+        },10000);
+      }
       signal.addEventListener("abort", close, { once: true });
       socket.once("close", () => {
+        clearInterval(ping);
         signal.removeEventListener("abort", close);
         if (!closed) {
           closed = true;
@@ -464,6 +479,7 @@ export function createDirectGptLiveTransport(
       return {
         callId,
         answerSdp,
+        seed:{count:currentItems.length,tokens:estimateItemsTokens(currentItems),trimmed:initialItems.length-currentItems.length},
         sendBriefing(update) {
           const serialized = serializeBoundedBriefing(update);
           if (!serialized) return;

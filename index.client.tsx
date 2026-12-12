@@ -57,7 +57,7 @@ export default function contribute(client: PluginClientContext) {
 
   const eventSub = client.subscribe(voiceEventsSubscription, {}, (event) => {
     if (event.type === "snapshot") {
-      voiceClientStore.setRemoteSession(event.activeSession);
+      if(!voiceClientStore.credentials())voiceClientStore.setRemoteSession(event.activeSession);
     } else if (event.type === "transcript_delta") {
       voiceClientStore.applyLiveCaption(event.sessionId, event.role, event.fullText);
     } else if (event.type === "error") {
@@ -67,6 +67,7 @@ export default function contribute(client: PluginClientContext) {
     }
   });
 
+  void eventSub.ready.catch(()=>voiceClientStore.setRemoteError("Paseo unavailable. Reopen GPT Voice."));
   const stopSettings = client.addSettingsScreen({
     id: "gpt-voice",
     title: "GPT Voice",

@@ -142,6 +142,7 @@ export class VoiceSessionManager{
      const agent=(await handle.refresh())?.agent;
      if(!agent||agent.archivedAt)throw new Error("Conversation unavailable.");
      const briefing=await this.readBriefing(paseo,agent.id,agent.status,agent.pendingPermissions.length,{...this.contextBudget,recentTokenBudget:settings.recentTokenBudget});
+     await this.readSettings();
      if(this.disposed || this.startingAgentId!==agent.id)throw new Error("Start cancelled.");
      const id="vs_"+randomUUID();
      const journal=Journal.create(handle,id,briefing.epoch);
@@ -180,8 +181,8 @@ export class VoiceSessionManager{
      if(this.session!==s || s.abort.signal.aborted)throw new Error("Voice stopped while connecting.");
      s.status="live";this.renew(s);this.update(s);this.scheduleBriefingRefresh(s);
      return {sessionId:id,owner:s.owner,agentId:s.agentId,workspaceId:s.workspaceId,provider:s.provider,model:s.model,providerSessionId:s.providerSessionId,
-       callId:transport.callId,answerSdp:transport.answerSdp,seededItems:briefing.initialItems.length,
-       estimatedSeedTokens:briefing.estimatedTokens,earlierTurnsOmitted:briefing.earlierTurnsOmitted};
+       callId:transport.callId,answerSdp:transport.answerSdp,seededItems:transport.seed?.count??briefing.initialItems.length,
+       estimatedSeedTokens:transport.seed?.tokens??briefing.estimatedTokens,earlierTurnsOmitted:briefing.earlierTurnsOmitted+(transport.seed?.trimmed??0)};
    }catch(e){
      if(s)await this.close(s,false);
      throw new Error(sanitizeErrorText(e));
@@ -277,6 +278,7 @@ export class VoiceSessionManager{
    const h=s.journal.handle;
    const sub=h.timeline.subscribe(({event})=>{
      if(this.session!==s)return;
+     if(event.type==="error"){void this.close(s,false);return;}
      if(event.type==="rewind"||event.type==="replacement"){
        s.journal.retired=true;void this.close(s,false);return;
      }
@@ -391,7 +393,7 @@ export class VoiceSessionManager{
      s.transport?.sendSessionContext("commentary","Mode changed to "+input.mode+". Hold pending requests for explicit review.");
    }
    if(input.concise!==undefined)s.concise=input.concise;
-   if(input.degraded!==undefined)s.degraded=input.degraded;
+   if(input.degraded!==undefined){s.degraded=input.degraded;if(!s.degraded)this.scheduleBriefingRefresh(s)}
    if(input.permissionId&&!s.pendingPermissions.has(input.permissionId))throw new Error("This permission has been resolved.");
    this.update(s);
    return this.snapshot(s,s.owner)!;
@@ -439,7 +441,7 @@ export class VoiceSessionManager{
  invalidate(){if(this.session)void this.close(this.session,false)}
  dispose(){this.disposed=true;this.invalidate();this.subscribers.clear()}
   private scheduleBriefingRefresh(session: ActiveSession): void {
-    if (session.status !== "live" || session.abort.signal.aborted) return;
+    if (!this.live(session) || session.abort.signal.aborted) return;
     session.briefingDirty = true;
     if (session.briefingTimer || session.briefingReading) return;
     session.briefingTimer = setTimeout(() => {
@@ -449,7 +451,7 @@ export class VoiceSessionManager{
   }
 
   private async refreshBriefing(session: ActiveSession): Promise<void> {
-    if (session.status !== "live" || session.abort.signal.aborted) return;
+    if (!this.live(session) || session.abort.signal.aborted) return;
     session.briefingReading = true;
     session.briefingDirty = false;
     try {
@@ -467,14 +469,14 @@ export class VoiceSessionManager{
         false,
         session.briefing,
       );
-      if (session.status !== "live" || session.abort.signal.aborted) return;
+      if (!this.live(session) || session.abort.signal.aborted) return;
       const update = computeBriefingUpdate(session.briefing, next);
       session.briefing = next;
       if (update) {
         session.transport?.sendBriefing(update);
       }
     } catch (err) {
-      console.warn(`[gpt-voice] briefing refresh failed: ${sanitizeErrorText(err)}`);
+      console.warn("[gpt-voice] Briefing refresh failed.");
     } finally {
       session.briefingReading = false;
       if (session.briefingDirty && session.status === "live") {
@@ -549,7 +551,7 @@ export class VoiceSessionManager{
           hasOlder = Boolean(olderPage.hasOlder);
           cursor = olderPage.startCursor ?? null;
         } catch (err) {
-          console.warn(`[gpt-voice] failed to page older timeline: ${sanitizeErrorText(err)}`);
+          console.warn("[gpt-voice] Older history unavailable.");
           break;
         }
       }

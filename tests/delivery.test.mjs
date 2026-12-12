@@ -161,3 +161,49 @@ test("an invalid setting at start or hang-up cannot fall back to automatic send"
  assert.equal(x.host.sentMessages.length,0);
  await assert.rejects(setup({},{readSettings}),/settings invalid/);
 });
+
+test("lease renewal protects a silent owner, expiration stops without syncing or replay",async t=>{
+ t.mock.timers.enable({apis:["Date","setTimeout"]});
+ const x=await setup({},{leaseMs:45000});
+ x.cb.onTranscriptDone("user","Pending on lost lease");
+ for(let i=0;i<60;i++){
+   t.mock.timers.tick(10000);
+   await x.manager.control({...x.ref,renew:true});
+ }
+ assert.equal(x.transport.getClosedCount(),0);
+ t.mock.timers.tick(45001);
+ await new Promise(resolve=>setImmediate(resolve));
+ await x.stop();
+ assert.equal(x.transport.getClosedCount(),1);
+ assert.equal(x.host.sentMessages.length,0);
+ assert.equal((await x.history()).receipt.pending,1);
+ const next=await x.manager.start(x.host.api,{agentId:x.ref.agentId,offerSdp:"v=0"});
+ await assert.rejects(async()=>x.manager.control({...x.ref,sessionId:next.sessionId,renew:true}));
+ x.cb.onDelegation({delegationId:"z",prompt:"Run stale work"});
+ assert.equal(x.host.runCalls.length,0);
+ x.manager.dispose();
+});
+test("archive, invalidation and disposal preserve notes without delegating",async()=>{
+ for(const method of ["archive","invalidate","dispose"]){
+  const x=await setup();
+  x.cb.onTranscriptDone("user","Unsynced note");
+  x.manager[method](x.ref.agentId);
+  const closed=await x.stop();
+  assert.equal(closed.unsyncedTurns,1);
+  assert.equal(x.host.sentMessages.length,0);
+  assert.equal(x.transport.getClosedCount(),1);
+  assert.equal(closed.receipt.call.interrupted,true);
+ }
+});
+test("unpin leaves the current workspace and any manually opened tab alone",async()=>{
+ const {VoiceClientStore}=await import("../client/voice-store.ts");
+ const store=new VoiceClientStore({isSupported:()=>true});
+ const closed=[];
+ store.setExplorerBridge({
+   open(id){return {tabId:id,wasHidden:true,priorTabIds:id==="manual"?["manual"]:[]}},
+   close(id){closed.push(id)}
+ });
+ for(const id of ["first","second","manual"])store.openInExplorer(id);
+ store.unpinExplorer("second");
+ store.dispose();assert.deepEqual(closed,["first"]);
+});
