@@ -260,7 +260,10 @@ export function Setup({ theme }: { theme: Theme }) {
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
-    const [local, remote] = await Promise.allSettled([inspectBrowser(), check({})]);
+    const [local, remote] = await Promise.allSettled([
+      inspectBrowser(),
+      Promise.resolve().then(() => check({})),
+    ]);
     const rows: [string, string][] = [
       ["Device", local.status === "fulfilled" ? local.value : "Device check unavailable."],
     ];

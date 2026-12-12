@@ -14,6 +14,20 @@ Use Paseo desktop or secure web (HTTPS or localhost) with plugins enabled. The m
 
 OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Ending in Brainstorm or with draft capture active holds all unsent notes for review, including earlier discussion. For manual sync, open **Sharing and history**, turn off **Sync discussion notes on hang-up** and save changes before starting. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
 
+## Choose how voice works
+
+Hover over a mode or tab to it for a preview. The selected mode stays highlighted. On touch, tap the information icon to compare all three without switching.
+
+| Mode | A request such as “Run tests” | Sending from review |
+| --- | --- | --- |
+| Voice | Can go straight to your agent. Check the transcript for held requests. | Available |
+| Brainstorm | Stays in the transcript. No new request goes to your agent. | Switch modes or end the call first |
+| Draft | The plugin saves proposed requests as drafts. | Preview, edit and send explicitly |
+
+Switching modes leaves existing work running and keeps unsent drafts for review. In any mode, a tool that needs approval still goes through Paseo.
+
+**Voice instructions** apply to new calls across all modes and conversations on this host. Custom text replaces the built-in behavior prompt. Choose **Edit built-in prompt** to keep its guidance and add your preferences. These settings leave your coding agent's instructions and permissions unchanged.
+
 ## Try a call
 
 The live view keeps **Mute**, **Interrupt** and **Hang up** in reach. The bars follow playback while Voice speaks and microphone input while you talk. Scroll back to pause following captions. Choose **Jump to live** to catch up.
@@ -22,9 +36,9 @@ Open **Voice live · Options** in the sidebar footer or type `/voice` in the bou
 
 1. Choose **Brainstorm** before starting to discuss an idea without sending work or notes. Its transcript stays in the conversation. Return to **Voice** and explicitly select anything you want to share.
 2. Use **Draft** for a multi-step instruction. In **Review transcript**, expand a turn using its timestamp. Select context or choose **Draft quote**. Edit one instruction, verify the chat, queue or steer mode and outgoing text, then send once. The existing composer stays intact. A clear single request in ordinary mode can go straight to the bound agent.
-3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, confirmed edits, the agent's public explanation when available, queue evidence and unresolved approvals. Choose one of four **Spoken updates** levels to hear progress on request, at important events, at milestones or in detail. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
+3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, confirmed edits, the agent's public explanation when available, queue evidence and unresolved approvals. Choose one of four **Spoken updates** levels to hear progress on request, at important events, at milestones or in detail. This choice lasts for the call. Each new call starts at **Milestones**. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
 4. **Mute** disables input. **Interrupt** stops playback. **Cancel work** requires a separate target check and confirmation. **Hang up** ends voice and leaves accepted work in Paseo.
-5. Check the call summary. **Accepted** means Paseo acknowledged a message. The execution outcome is separate. In **Review transcript**, open **Search** and select **Unsent** for shortened or missing turns. Search only covers loaded pages. For uncertain delivery, **Check Paseo** first. A resend can repeat work. Review pending requests through the timeline's call card even after restarting the client.
+5. After a clean hang-up, look under **Previous call** for the transcript. Recovery details, unsent turns and unresolved deliveries appear above **New call** when they need attention. **Accepted** means Paseo acknowledged a message. The execution outcome is separate. In **Review transcript**, open **Search** and select **Unsent** for shortened or missing turns. Search only covers loaded pages. For uncertain delivery, **Check Paseo** first. A resend can repeat work. Review pending requests through the timeline's call card even after restarting the client.
 
 The host owns the queue. Voice never schedules an independent task list. A note sync is a queued message and can start a provider turn. The prompt asks the agent to acknowledge the notes without doing work. Pinning a turn marks a decision in the call record. It does not imply a provider will remember it forever.
 

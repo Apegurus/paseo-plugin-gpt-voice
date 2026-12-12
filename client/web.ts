@@ -1,6 +1,17 @@
 import { Platform } from "react-native";
 import { createPlaybackGate } from "./playback-gate";
 
+// Keep native focus visible. On web let the browser decide which interactions
+// need a ring, including keyboard navigation and user accessibility settings.
+export function showFocusRing(target: unknown) {
+  if (Platform.OS !== "web") return true;
+  try {
+    return (target as { matches(selector: string): boolean }).matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
+
 interface BrowserAudioTrack {
   kind?: string;
   enabled: boolean;

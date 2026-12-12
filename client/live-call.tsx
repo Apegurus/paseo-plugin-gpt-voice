@@ -1,27 +1,24 @@
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View, type ScrollView as ScrollRef } from "react-native";
+import { Text, View, type ScrollView as ScrollRef } from "react-native";
 import { voiceStopRpc, type VoiceSessionSnapshot } from "../shared/contracts";
-import { Button, size, callFont, type Theme } from "./controls";
+import { Button, Control, size, callFont, type Theme } from "./controls";
 import { voiceClientStore as store } from "./voice-store";
 
 type Layout = { theme: Theme; compact: boolean };
 type Action = "Mute" | "Unmute" | "Interrupt" | "Hang up";
 
 function CallButton({ theme, compact, action, onPress }: Layout & { action: Action; onPress: () => void }) {
-  const [focus, setFocus] = useState(false);
   const c = theme.colors;
   const hang = action === "Hang up",
     muted = action === "Unmute";
   const diameter = compact ? 44 : 54;
   const icon = compact ? 20 : 23;
   return (
-    <Pressable
-      accessibilityRole="button"
+    <Control
+      theme={theme}
       accessibilityLabel={action === "Interrupt" ? "Interrupt speech" : action}
-      onFocus={() => setFocus(true)}
-      onBlur={() => setFocus(false)}
       onPress={onPress}
       style={({ pressed }) => ({
         flex: 1,
@@ -30,65 +27,72 @@ function CallButton({ theme, compact, action, onPress }: Layout & { action: Acti
         gap: compact ? 5 : 8,
         alignItems: "center",
         opacity: pressed ? 0.65 : 1,
-        borderRadius: 14,
-        borderWidth: 2,
-        borderColor: focus ? c.foreground : "transparent",
+        padding: 2,
       })}
     >
-      <View
-        style={{
-          width: diameter,
-          height: diameter,
-          borderRadius: diameter / 2,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: hang ? c.statusDanger : muted ? c.accent : c.surface1,
-        }}
-      >
-        {!hang && !muted && (
+      {(ring) => (
+        <>
           <View
             style={{
-              position: "absolute",
+              ...ring,
               width: diameter,
               height: diameter,
               borderRadius: diameter / 2,
-              backgroundColor: c.accent,
-              opacity: 0.11,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: hang ? c.statusDanger : muted ? c.accent : c.surface1,
             }}
-          />
-        )}
-        {hang ? (
-          <View style={{ transform: [{ rotate: "135deg" }] }}>
-            <Icon name="Phone" size={icon} color={c.surface0} />
+          >
+            {!hang && !muted && (
+              <View
+                style={{
+                  position: "absolute",
+                  width: diameter,
+                  height: diameter,
+                  borderRadius: diameter / 2,
+                  backgroundColor: c.accent,
+                  opacity: 0.11,
+                }}
+              />
+            )}
+            {hang ? (
+              <View style={{ transform: [{ rotate: "135deg" }] }}>
+                <Icon name="Phone" size={icon} color={c.surface0} />
+              </View>
+            ) : action === "Interrupt" ? (
+              <View
+                style={{
+                  backgroundColor: c.accent,
+                  borderWidth: 1,
+                  borderColor: c.accent,
+                  width: icon * 0.57,
+                  height: icon * 0.57,
+                  borderRadius: 3,
+                }}
+              />
+            ) : (
+              <Icon
+                name={muted ? "MicOff" : "Mic"}
+                size={icon}
+                color={muted ? c.accentForeground : c.accent}
+              />
+            )}
           </View>
-        ) : action === "Interrupt" ? (
-          <View
+          <Text
             style={{
-              backgroundColor: c.accent,
-              borderWidth: 1,
-              borderColor: c.accent,
-              width: icon * 0.57,
-              height: icon * 0.57,
-              borderRadius: 3,
+              color: c.foreground,
+              fontWeight: "600",
+              fontFamily: callFont,
+              fontSize: size(theme) - 1,
+              lineHeight: size(theme) + 2,
+              textAlign: "center",
             }}
-          />
-        ) : (
-          <Icon name={muted ? "MicOff" : "Mic"} size={icon} color={muted ? c.accentForeground : c.accent} />
-        )}
-      </View>
-      <Text
-        style={{
-          color: c.foreground,
-          fontWeight: "600",
-          fontFamily: callFont,
-          fontSize: size(theme) - 1,
-          lineHeight: size(theme) + 2,
-          textAlign: "center",
-        }}
-      >
-        {action}
-      </Text>
-    </Pressable>
+          >
+            {action}
+          </Text>
+        </>
+      )}
+    </Control>
   );
 }
 

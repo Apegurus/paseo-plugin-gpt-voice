@@ -1,7 +1,7 @@
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import {
   historyRpc,
   anchorRpc,
@@ -17,6 +17,7 @@ import { Line } from "./live-call";
 import {
   Button,
   Choices,
+  Control,
   Entry,
   Field,
   Fold,
@@ -36,7 +37,7 @@ function counts(op: Delivery) {
     : op.included.length + " included · " + op.partial + " shortened · " + op.omitted.length + " omitted";
 }
 
-export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
+export function Summary({ theme, r, compact = false }: { theme: Theme; r: Receipt; compact?: boolean }) {
   const last = r.operations.at(-1);
   return (
     <View style={{ gap: 5 }}>
@@ -44,16 +45,18 @@ export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
         {r.total ? r.total + (r.total === 1 ? " turn" : " turns") : "No completed turns"}
         {r.pending ? " · " + r.pending + " unsent or partial" : ""}
       </Label>
-      {last && (
+      {last && (!compact || last.status !== "held") && (
         <>
           <Label theme={theme} small accent={last.status === "accepted"}>
             {last.status === "accepted"
               ? "Paseo accepted the " + (last.purpose === "sync" ? "notes" : "request")
               : "Latest delivery · " + last.status}
           </Label>
-          <Label theme={theme} small muted>
-            {counts(last)}
-          </Label>
+          {(!compact || last.edited || !!last.partial || !!last.omitted.length) && (
+            <Label theme={theme} small muted>
+              {counts(last)}
+            </Label>
+          )}
         </>
       )}
       {!!(r.drafts + r.uncertain) && (
@@ -81,7 +84,7 @@ export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
           Last caption incomplete. Review before sharing.
         </Label>
       )}
-      {r.call.ended && (
+      {r.call.ended && (!compact || r.call.work !== "idle") && (
         <Label theme={theme} muted small>
           {r.call.work === "active"
             ? "Work left running"
@@ -118,7 +121,6 @@ function Turn({
   decisions: boolean;
   children: React.ReactNode;
 }) {
-  const [focus, setFocus] = useState(false);
   const c = theme.colors;
   const status = t.delegated
     ? "Delegated"
@@ -135,8 +137,8 @@ function Turn({
   return (
     <View style={{ gap: 4 }}>
       <Line theme={theme} compact narrow large={false} role={t.role} text={t.text} />
-      <Pressable
-        accessibilityRole="button"
+      <Control
+        theme={theme}
         accessibilityLabel={(decisions ? "Source and actions for turn " : "Actions for turn ") + t.seq}
         accessibilityHint={
           time + ", " + status + (t.pinned ? ", pinned" : "") + (t.bookmarked ? ", bookmarked" : "")
@@ -144,18 +146,14 @@ function Turn({
         aria-expanded={expanded}
         accessibilityState={{ expanded, selected }}
         onPress={toggle}
-        onFocus={() => setFocus(true)}
-        onBlur={() => setFocus(false)}
         style={({ pressed }) => ({
-          paddingLeft: Math.ceil(size(theme) * 2.9) + 6,
-          paddingRight: 4,
+          paddingLeft: Math.ceil(size(theme) * 2.9) + 7,
+          paddingRight: 5,
           minHeight: 36,
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
           borderRadius: 8,
-          borderWidth: 1.5,
-          borderColor: focus ? c.foreground : "transparent",
           backgroundColor: pressed || selected ? c.surface2 : "transparent",
         })}
       >
@@ -174,7 +172,7 @@ function Turn({
         {t.pinned && <Icon name="Pin" size={14} color={c.accent} />}
         {t.bookmarked && <Icon name="Bookmark" size={14} color={c.accent} />}
         <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={16} color={c.foregroundMuted} />
-      </Pressable>
+      </Control>
       {expanded && children}
     </View>
   );
@@ -407,7 +405,9 @@ export function CallReview({
   );
   const held = disabled && (
     <Label theme={theme} warn small>
-      Sharing is unavailable here. You can still copy text.
+      {openReview
+        ? "Brainstorm blocks sending. Choose Voice or Draft in Call options to send after review."
+        : "Sharing is unavailable here. You can still copy text."}
     </Label>
   );
 
@@ -514,18 +514,13 @@ export function CallReview({
               value={steer ? "steer" : "queue"}
               items={
                 [
-                  ["queue", "Queue"],
-                  ["steer", "Steer"],
+                  ["queue", "Queue", "Wait for active work to finish."],
+                  ["steer", "Steer", "Send immediately. Some providers may interrupt active work."],
                 ] as const
               }
               disabled={busy}
               onChange={(choice) => setSteer(choice === "steer")}
             />
-            <Label theme={theme} muted small>
-              {steer
-                ? "Send immediately. Some providers may interrupt active work."
-                : "Wait for active work to finish."}
-            </Label>
           </>
         )}
         {held}

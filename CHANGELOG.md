@@ -14,6 +14,8 @@
 - Open a turn’s timestamp for its actions. Review one draft at a time and confirm a discard before removing it. Review keeps edits while switching views in the same mounted call. The last-call summary reflects reviewed sends.
 - Choose one of four stops in **Agent activity → Spoken updates**. This changes the frequency of spoken progress for this call. Delegation and permissions are unchanged.
 - Under **Audio on this device**, changes save locally as you make them. Other preferences have a save action while you edit. Reset asks for confirmation.
+- Preview modes, spoken updates and Queue or Steer with a pointer or keyboard. Open the information icon to compare modes or learn about update levels on touch. Settings explain how custom voice instructions apply across modes.
+- Keyboard focus follows the visible control. A clean hang-up puts **New call** first. Unsent items, recovery and conversation switches keep the previous summary in front.
 
 ### Compatibility evidence
 
@@ -33,6 +35,13 @@ Start with a disposable conversation and synthetic phrases. Try Brainstorm, pinn
 ### Rollback
 
 End the call, check pending submissions in Paseo and record the installed revision before updating. Choose the recovery target that matches the change you want to undo. Verify that the Git source can still supply that commit before proceeding.
+
+**Undo the mode and focus refinements.** Restore the previous version of the full Margin interface. Settings and call data are compatible.
+
+```sh
+paseo plugin update gpt-voice --ref 7116dd9ac25a84088a9cadfbc604cce384c32620
+paseo plugin ls gpt-voice
+```
 
 **Keep the original Margin call screen.** To undo the wider interface changes, restore the previously reviewed build. Settings and call data are compatible.
 

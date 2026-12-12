@@ -1,8 +1,19 @@
 import { useEffect, useState } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
-import { View, Text, Pressable } from "react-native";
+import { View, Text } from "react-native";
 import { voiceCancelWorkRpc, voiceControlRpc, type VoiceSessionSnapshot } from "../shared/contracts";
-import { Button, Label, Pair, Row, Section, callFont, size, type Theme } from "./controls";
+import {
+  Button,
+  ChoiceHint,
+  Control,
+  Label,
+  Pair,
+  Row,
+  Section,
+  callFont,
+  size,
+  type Theme,
+} from "./controls";
 import { elapsed } from "./audio";
 import { voiceClientStore as store } from "./voice-store";
 
@@ -15,10 +26,10 @@ function Duration({ started }: { started: string }) {
   return <>{elapsed(started)}</>;
 }
 const levels = [
-  ["on-demand", "On-demand", "Speak when I ask or when a review I’m watching is ready."],
-  ["important", "Important", "Tell me about approvals, failures and results."],
-  ["milestones", "Milestones", "Include progress as the agent investigates, edits and tests."],
-  ["detailed", "Detailed", "Include more detail about each step, even file reads."],
+  ["on-demand", "On-demand", "Skip progress reports. Ask for status or watch for review."],
+  ["important", "Important", "Hear about approvals, failures and results."],
+  ["milestones", "Milestones", "Hear progress as your agent investigates, edits and tests."],
+  ["detailed", "Detailed", "Hear individual steps, even file reads."],
 ] as const;
 
 function SpokenUpdates({
@@ -32,9 +43,10 @@ function SpokenUpdates({
   disabled: boolean;
   choose: (value: NonNullable<VoiceSessionSnapshot["updates"]>) => void;
 }) {
-  const [focus, setFocus] = useState<string>();
+  const [preview, setPreview] = useState<number>();
   const c = theme.colors;
   const current = levels.findIndex(([level]) => level === value);
+  const hint = preview !== undefined && preview !== current ? levels[preview] : undefined;
   return (
     <Section theme={theme}>
       <Row spread>
@@ -50,56 +62,68 @@ function SpokenUpdates({
           {levels.map(([level, label, hint], i) => {
             const color = i <= current ? c.accent : c.foregroundMuted;
             return (
-              <Pressable
+              <Control
+                theme={theme}
                 key={level}
-                accessibilityRole="button"
                 accessibilityLabel={label}
                 accessibilityHint={hint}
                 aria-pressed={level === value}
-                accessibilityState={{ selected: level === value, disabled }}
-                disabled={disabled}
-                onFocus={() => setFocus(level)}
-                onBlur={() => setFocus(undefined)}
-                onPress={() => choose(level)}
+                accessibilityState={{ selected: level === value, busy: disabled }}
+                aria-busy={disabled}
+                onPreview={(active) => setPreview((old) => (active ? i : old === i ? undefined : old))}
+                onPress={() => {
+                  // Disabling a focused web button drops the keyboard back to the page.
+                  if (disabled) return;
+                  setPreview(undefined);
+                  choose(level);
+                }}
                 style={({ pressed }) => ({
                   flex: 1,
                   minHeight: 44,
                   justifyContent: "center",
                   alignItems: "center",
                   borderRadius: 12,
-                  borderWidth: 1.5,
-                  borderColor: focus === level ? c.foreground : "transparent",
                   opacity: pressed || disabled ? 0.6 : 1,
                 })}
               >
-                <View
-                  style={{
-                    position: "absolute",
-                    left: i === 0 ? "50%" : -2,
-                    right: i === levels.length - 1 ? "50%" : -2,
-                    borderTopWidth: 2,
-                    borderColor: c.border,
-                  }}
-                />
-                <View
-                  style={{
-                    width: level === value ? 20 : 10,
-                    height: level === value ? 20 : 10,
-                    borderRadius: 10,
-                    backgroundColor: i <= current ? color : c.surface0,
-                    borderColor: color,
-                    borderWidth: 2,
-                    justifyContent: "center",
-                    alignItems: "center",
-                  }}
-                >
-                  {level === value && (
+                {(ring) => (
+                  <>
                     <View
-                      style={{ width: 8, height: 8, backgroundColor: c.accentForeground, borderRadius: 4 }}
+                      style={{
+                        position: "absolute",
+                        left: i === 0 ? "50%" : 0,
+                        right: i === levels.length - 1 ? "50%" : 0,
+                        borderTopWidth: 2,
+                        borderColor: c.border,
+                      }}
                     />
-                  )}
-                </View>
-              </Pressable>
+                    <View
+                      style={{
+                        ...ring,
+                        width: level === value ? 20 : 10,
+                        height: level === value ? 20 : 10,
+                        borderRadius: 10,
+                        backgroundColor: i <= current ? color : c.surface0,
+                        borderColor: color,
+                        borderWidth: 2,
+                        justifyContent: "center",
+                        alignItems: "center",
+                      }}
+                    >
+                      {level === value && (
+                        <View
+                          style={{
+                            width: 8,
+                            height: 8,
+                            backgroundColor: c.accentForeground,
+                            borderRadius: 4,
+                          }}
+                        />
+                      )}
+                    </View>
+                  </>
+                )}
+              </Control>
             );
           })}
         </View>
@@ -113,9 +137,37 @@ function SpokenUpdates({
         </Row>
       </View>
       {current >= 0 && (
-        <Label theme={theme} small>
-          {levels[current][2]}
-        </Label>
+        <ChoiceHint
+          theme={theme}
+          label="About spoken updates"
+          help={
+            <>
+              <Label theme={theme} bold>
+                How often will Voice speak up?
+              </Label>
+              {levels.map(([level, label, tip]) => (
+                <View key={level}>
+                  <Label theme={theme} small accent bold>
+                    {label}
+                  </Label>
+                  <Label theme={theme} small>
+                    {tip}
+                  </Label>
+                </View>
+              ))}
+              <Label theme={theme} muted small>
+                This choice lasts for one call. New calls start at Milestones. Direct replies and results can
+                still come through at every level.
+              </Label>
+              <Label theme={theme} muted small>
+                For shorter reports, turn on Concise updates in Call options. Neither setting changes your
+                agent’s permissions.
+              </Label>
+            </>
+          }
+        >
+          {hint ? hint[1] + " · " + hint[2] : levels[current][2]}
+        </ChoiceHint>
       )}
     </Section>
   );
@@ -297,9 +349,20 @@ export function AgentActivity({
             </>
           ))}
         {a.watching && (
-          <Label theme={theme} muted small>
-            Watching this turn during this call only.
-          </Label>
+          <Row spread>
+            <Label theme={theme} muted small>
+              Watching this turn during this call only.
+            </Label>
+            {!running && (
+              <Button
+                theme={theme}
+                quiet
+                label="Clear watch"
+                disabled={busy}
+                onPress={() => void request({ watch: false })}
+              />
+            )}
+          </Row>
         )}
         <Row spread>
           <Button

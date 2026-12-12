@@ -39,7 +39,7 @@ test("real server entry isolates observers, validates contracts, rejects invalid
   assert.equal(b.hooks.size, 0);
 });
 
-async function browserFixture(t) {
+async function browserFixture(t, hasTouch = false) {
   const b = await boot(dir);
   const browser = await chromium.launch({
     executablePath: browserPath(),
@@ -49,7 +49,7 @@ async function browserFixture(t) {
     b.stop();
     await browser.close();
   });
-  const page = await browser.newPage({ viewport: { width: 390, height: 840 } });
+  const page = await browser.newPage({ hasTouch, viewport: { width: 390, height: 840 } });
   page.setDefaultTimeout(4500);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
@@ -779,11 +779,20 @@ test("secondary screens keep the call controls, protect drafts and return new ca
   await checkSurface(page, true);
   await screen("activity");
   await click("On-demand");
-  await page.getByText(/Speak when I ask/).waitFor();
+  await page
+    .getByText(/Skip progress reports/)
+    .filter({ visible: true })
+    .waitFor();
   await click("Detailed");
-  await page.getByText(/even file reads/).waitFor();
+  await page
+    .getByText(/even file reads/)
+    .filter({ visible: true })
+    .waitFor();
   await click("Milestones");
-  await page.getByText(/investigates/).waitFor();
+  await page
+    .getByText(/investigates/)
+    .filter({ visible: true })
+    .waitFor();
   await screen("speech");
   await page.setViewportSize({ width: 320, height: 430 });
   await checkSurface(page, true);
@@ -851,6 +860,10 @@ test("secondary screens keep the call controls, protect drafts and return new ca
   await button("Start voice").waitFor();
   await page.setViewportSize({ width: 360, height: 690 });
   await checkSurface(page);
+  const before = async (labelA, labelB) =>
+    (await button(labelA).boundingBox()).y < (await button(labelB).boundingBox()).y;
+  assert.ok(await before("Voice", "Review transcript"));
+  await page.getByText("Previous call", { exact: true }).waitFor();
   await screen("ended");
   await click("Start voice");
   await button("Hang up").waitFor();
@@ -859,6 +872,7 @@ test("secondary screens keep the call controls, protect drafts and return new ca
   await button("Transcript").waitFor();
   await page.evaluate(() => window.pc.channel.onclose());
   await button("Start replacement call").waitFor();
+  assert.ok(await before("Review transcript", "Voice"));
   await screen("recovery");
   await click("Start replacement call");
   await button("Hang up").waitFor();
@@ -897,6 +911,10 @@ test("closed call review preserves drafts on collapse and refreshes the matching
   await click("Hang up");
   await button("Start voice").waitFor();
   await page.getByText(/1 turn · 1 unsent/).waitFor();
+  assert.ok(
+    (await button("Review transcript").boundingBox()).y < (await button("Brainstorm").boundingBox()).y,
+  );
+  await screen("unsent");
   await click("Review transcript");
   await click("Actions for turn 1");
   await click("Select");
@@ -972,6 +990,8 @@ test("observer shortcuts expire with the other call and setup distinguishes devi
   });
   await button("Cancel work").waitFor({ state: "hidden" });
   await page.getByText("Watching this turn during this call only.").waitFor();
+  await click("Clear watch");
+  await page.getByText("Watching this turn during this call only.").waitFor({ state: "hidden" });
   await click("Hang up");
   assert.deepEqual(errors, []);
 });
@@ -1084,6 +1104,158 @@ test("Steer overrides confirmations, and a failed reload drops confirmations but
   assert.equal(b.host.runCalls.length, 1);
   assert.equal(b.host.sentMessages.length, 0);
   await click("Hang up");
+  assert.deepEqual(errors, []);
+});
+
+// Preserve the hit area, but count the actual drawn indicators. A Chromium
+// "auto" outline can still paint even when its computed width is zero.
+async function focusRings(page) {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll('[role="button"]'))
+      .filter((e) => e.getClientRects().length)
+      .flatMap((target) =>
+        [target, ...target.querySelectorAll("*")].flatMap((el) => {
+          const css = getComputedStyle(el);
+          return css.outlineStyle === "auto" ||
+            (css.outlineStyle !== "none" && parseFloat(css.outlineWidth) > 0)
+            ? [[target.getAttribute("aria-label"), target === el ? "outer" : "inner", css.outlineStyle]]
+            : [];
+        }),
+      ),
+  );
+}
+
+test("mode tips preview without changing delivery, and keyboard focus follows one visible control", async (t) => {
+  const { page, render, click, button, screen, b, errors } = await browserFixture(t);
+  await page.setViewportSize({ width: 360, height: 650 });
+  await page.evaluate(() => {
+    window.light = true;
+  });
+  await render("addWorkspacePanel:voice");
+  const isSelected = (label) => button(label).getAttribute("aria-pressed");
+  const text = (pattern) => page.getByText(pattern).filter({ visible: true });
+  await button("Brainstorm").hover();
+  await text(/Brainstorm · Talk it through/).waitFor();
+  assert.equal(await isSelected("Voice"), "true");
+  assert.equal(
+    await button("Draft").evaluate(
+      (el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent,
+    ),
+    "Requests wait for you to review and send.",
+  );
+  await click("Compare modes");
+  await text(/What reaches your agent/).waitFor();
+  await checkSurface(page);
+  await screen("modes");
+  assert.equal(b.transport.getOpenCalls(), 0);
+  await click("Compare modes");
+  await click("Voice");
+  await page.mouse.move(0, 0);
+  await page.keyboard.press("Tab");
+  await text(/Brainstorm · Talk it through/).waitFor();
+  assert.equal(await isSelected("Voice"), "true");
+  assert.deepEqual(await focusRings(page), [["Brainstorm", "outer", "solid"]]);
+  await page.keyboard.press("Tab");
+  await text(/Draft · Requests wait/).waitFor();
+  await click("Draft");
+  assert.deepEqual(await focusRings(page), []);
+  await click("Voice");
+  await click("Start voice");
+  await click("Resume audio");
+  await page.evaluate(() => window.slash());
+  await button("Draft").hover();
+  await text(/Draft · Requests wait/).waitFor();
+  await click("Compare modes");
+  await text(/What reaches your agent/).waitFor();
+  assert.equal(await isSelected("Voice"), "true");
+  await click("Compare modes");
+  await click("Agent activity");
+  await button("Detailed").hover();
+  await text(/Detailed · Hear/).waitFor();
+  assert.equal(await isSelected("Milestones"), "true");
+  await click("Important");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Important"][aria-pressed="true"]'));
+  await click("Milestones");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Milestones"][aria-pressed="true"]'));
+  await click("Interrupt speech");
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await focusRings(page), []);
+  await page.keyboard.press("Shift+Tab");
+  assert.deepEqual(await focusRings(page), [["Mute", "inner", "solid"]]);
+  await screen("keyboard");
+  // A click after Tab can leave :focus-visible set on the same button.
+  await click("Mute");
+  await button("Unmute").waitFor();
+  assert.deepEqual(await focusRings(page), []);
+  await page.keyboard.press("Enter");
+  await button("Mute").waitFor();
+  assert.deepEqual(await focusRings(page), [["Mute", "inner", "solid"]]);
+  await page.mouse.move(0, 0);
+  await page.keyboard.press("Shift+Tab"); // About spoken updates
+  await page.keyboard.press("Shift+Tab"); // Detailed
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Detailed"][aria-pressed="true"]'));
+  assert.deepEqual(await focusRings(page), [["Detailed", "inner", "solid"]]);
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.keyboard.press("Shift+Tab");
+  assert.deepEqual(await focusRings(page), [["Milestones", "inner", "solid"]]);
+  await page.emulateMedia({ forcedColors: "none" });
+  await click("About spoken updates");
+  await page.setViewportSize({ width: 390, height: 900 });
+  await text(/For shorter reports/).scrollIntoViewIfNeeded();
+  await screen("update-help");
+  await click("Hang up");
+  assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
+  await click("Settings");
+  await click("Voice instructions");
+  await text(/Custom text replaces/).waitFor();
+  await text(/Leave blank for the built-in prompt/).scrollIntoViewIfNeeded();
+  await screen("instructions");
+  await click("Edit built-in prompt");
+  assert.match(
+    await page.getByRole("textbox", { name: "Voice instructions" }).inputValue(),
+    /Delegate to the bound Paseo agent/,
+  );
+  assert.equal(await page.evaluate(() => window.hostSettings.values.customInstructions), "");
+  assert.deepEqual(errors, []);
+});
+
+test("touch users can compare modes before starting, then review a held request", async (t) => {
+  const { page, render, button, screen, b, errors } = await browserFixture(t, true);
+  await page.setViewportSize({ width: 320, height: 430 });
+  await page.evaluate(() => {
+    window.base = 17;
+  });
+  await render("addWorkspacePanel:voice");
+  const tap = (label) => button(label).tap();
+  await tap("Compare modes");
+  await page.getByText("What reaches your agent?").waitFor();
+  assert.equal(await button("Voice").getAttribute("aria-pressed"), "true");
+  assert.equal(b.transport.getOpenCalls(), 0);
+  assert.deepEqual(await focusRings(page), []);
+  await checkSurface(page);
+  await tap("Compare modes");
+  await tap("Draft");
+  await page.getByText("Notes held for review").waitFor();
+  assert.equal(await button("Draft").getAttribute("aria-pressed"), "true");
+  await tap("Start voice");
+  await tap("Resume audio");
+  const cb = b.transport.getCallbacks();
+  cb.onTranscriptDone("user", "Run tests");
+  cb.onDelegation({ delegationId: "d", prompt: "Run tests" });
+  await button("Unsent drafts · Review").waitFor();
+  await tap("Hang up");
+  await button("Start voice").waitFor();
+  await page.getByText("1 draft", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Latest delivery · held").count(), 0);
+  assert.ok((await button("Review transcript").boundingBox()).y < (await button("Draft").boundingBox()).y);
+  await checkSurface(page);
+  await page.setViewportSize({ width: 390, height: 820 });
+  await screen("held");
+  await tap("Review transcript");
+  await page.getByText("Latest delivery · held").waitFor();
+  await button("Review request").waitFor();
+  assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
   assert.deepEqual(errors, []);
 });
 

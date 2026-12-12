@@ -43,6 +43,71 @@ import { CallReview, Summary } from "./review";
 
 type Page = "Transcript" | "Agent activity" | "Call options" | "Review" | "Decisions";
 
+type Mode = "ordinary" | "brainstorm" | "draft";
+function ConversationMode({
+  theme,
+  value,
+  holding,
+  onChange,
+}: {
+  theme: Theme;
+  value: Mode;
+  holding?: boolean;
+  onChange: (mode: Mode) => void;
+}) {
+  return (
+    <Choices
+      theme={theme}
+      label="Conversation mode"
+      items={[
+        [
+          "ordinary",
+          "Voice",
+          holding && value === "ordinary"
+            ? "Sending is paused. Resume Voice for new requests."
+            : "Simple requests can go straight to your agent.",
+        ],
+        ["brainstorm", "Brainstorm", "Talk it through. Sending to your agent is off."],
+        ["draft", "Draft", "Requests wait for you to review and send."],
+      ]}
+      value={value}
+      onChange={onChange}
+      helpLabel="Compare modes"
+      help={
+        <>
+          <Label theme={theme} bold>
+            What reaches your agent?
+          </Label>
+          <Label theme={theme} small>
+            <ModeName theme={theme}>Voice</ModeName> can send a direct request like “Run tests” immediately.
+            Check Review transcript for anything held back.
+          </Label>
+          <Label theme={theme} small>
+            <ModeName theme={theme}>Brainstorm</ModeName> blocks new requests and manual sends. Switch modes
+            or end the call to share selected notes.
+          </Label>
+          <Label theme={theme} small>
+            <ModeName theme={theme}>Draft</ModeName> saves proposed requests. Open Review transcript to edit,
+            preview and send them yourself.
+          </Label>
+          <Label theme={theme} muted small>
+            All three use the same voice instructions and save transcripts in this chat. Switching modes
+            leaves existing work running and drafts unsent.
+          </Label>
+        </>
+      }
+    />
+  );
+}
+
+function ModeName({ theme, children }: { theme: Theme; children: string }) {
+  return (
+    <Label theme={theme} small bold accent>
+      {children}
+    </Label>
+  );
+}
+
 // Each visited page owns a scroll container for this call. In particular, switching
 // modes must not destroy the review editor or its selection and preview.
 const CallPage = memo(
@@ -85,7 +150,7 @@ function Sharing({
   repeat: boolean;
   auto: boolean;
   ready: boolean;
-  mode: "ordinary" | "brainstorm" | "draft";
+  mode: Mode;
 }) {
   const details = (
     <>
@@ -103,14 +168,16 @@ function Sharing({
         <Label theme={theme} small>
           {!ready
             ? "Check settings before starting."
-            : !auto
-              ? "Automatic sync is off."
-              : "Eligible notes go to your agent on hang-up. Ending in Brainstorm or with draft capture on holds all unsent notes for review."}
+            : mode !== "ordinary"
+              ? "End in this mode and all unsent notes stay here for review."
+              : !auto
+                ? "Automatic sync is off."
+                : "Eligible notes go to your agent on hang-up unless draft capture is active."}
         </Label>
       </Pair>
-      {auto && (
+      {auto && mode === "ordinary" && (
         <Label theme={theme} muted small>
-          Brainstorm notes always need review. Change sync in Settings.
+          Brainstorm and Draft notes always need review. Change sync in Settings.
         </Label>
       )}
       {!ready && (
@@ -167,9 +234,7 @@ function VoiceSurface({
   const [preparing, setPreparing] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [mode, setMode] = useState<"ordinary" | "brainstorm" | "draft">(
-    state.replacement?.mode ?? "ordinary",
-  );
+  const [mode, setMode] = useState<Mode>(state.replacement?.mode ?? "ordinary");
   const active = state.remoteSession;
   const ref = store.credentials();
   const own = !!active && ref?.sessionId === active.sessionId;
@@ -201,7 +266,7 @@ function VoiceSurface({
     navigation
       ? navigation.openAgent({ agentId: id })
       : openScreen({ screenId: "voice-home", params: { go: id } });
-  const change = (input: { mode?: "ordinary" | "draft" | "brainstorm"; concise?: boolean }) => {
+  const change = (input: { mode?: Mode; concise?: boolean }) => {
     if (ref)
       void control({ ...ref, ...input })
         .then((s) => {
@@ -209,30 +274,6 @@ function VoiceSurface({
         })
         .catch(() => store.setRemoteError("Could not change mode. Use the window that started this call."));
   };
-  const modes = (value: typeof mode, live: boolean) => (
-    <View style={{ gap: 9 }}>
-      <Choices
-        theme={theme}
-        label="Conversation mode"
-        items={
-          [
-            ["ordinary", "Voice"],
-            ["brainstorm", "Brainstorm"],
-            ["draft", "Draft"],
-          ] as const
-        }
-        value={value}
-        onChange={(m) => (live ? change({ mode: m }) : setMode(m))}
-      />
-      <Label theme={theme} small muted>
-        {value === "brainstorm"
-          ? "Talk freely. Requests and notes stay here for review."
-          : value === "draft"
-            ? "Prepare one instruction. You decide when to send it."
-            : "Ask questions or give your agent a task by voice."}
-      </Label>
-    </View>
-  );
   useEffect(() => {
     setShowHistory(false);
     setPreparing(false);
@@ -264,9 +305,11 @@ function VoiceSurface({
     const modeNote =
       active.mode === "brainstorm"
         ? "Brainstorm · No delegation or automatic sync"
-        : active.mode === "draft" || active.holding
+        : active.mode === "draft"
           ? "Draft · Holding notes and requests for review"
-          : null;
+          : active.holding
+            ? "Voice · Holding notes and requests for review"
+            : null;
     const review = receipt?.unavailable
       ? "Recovery unavailable. Copy unsent text now."
       : receipt?.uncertain
@@ -379,6 +422,19 @@ function VoiceSurface({
           </View>
           <CallPage name="Call options" current={page}>
             {heading}
+            <ConversationMode
+              theme={theme}
+              value={active.mode}
+              holding={active.holding}
+              onChange={(mode) => change({ mode })}
+            />
+            {active.holding && active.mode === "ordinary" && (
+              <Button
+                theme={theme}
+                label="Resume ordinary voice"
+                onPress={() => change({ mode: "ordinary" })}
+              />
+            )}
             <View>
               <Entry
                 theme={theme}
@@ -402,15 +458,7 @@ function VoiceSurface({
                 onPress={() => go(active.agentId)}
               />
             </View>
-            <Section theme={theme} title="Conversation">
-              {modes(active.mode, true)}
-              {active.holding && active.mode === "ordinary" && (
-                <Button
-                  theme={theme}
-                  label="Resume ordinary voice"
-                  onPress={() => change({ mode: "ordinary" })}
-                />
-              )}
+            <Section theme={theme}>
               <Row>
                 <Button
                   theme={theme}
@@ -489,6 +537,20 @@ function VoiceSurface({
   const replacing = !!agentId && state.replacement?.agentId === agentId;
   const startable = !active && !connecting && !switching && state.supported && !!agentId;
   const history = !!receipt && !active && !connecting && showHistory;
+  const last = receipt?.operations.at(-1);
+  // Keep warnings ahead of setup during recovery and deliberate switches.
+  // An ordinary completed call only needs a compact link back to its details.
+  const reviewFirst =
+    !startable ||
+    replacing ||
+    !receipt?.call.ended ||
+    receipt.call.interrupted ||
+    receipt.call.incomplete ||
+    receipt.unavailable ||
+    receipt.pending > 0 ||
+    receipt.drafts > 0 ||
+    receipt.uncertain > 0 ||
+    receipt.call.work === "unknown";
   const c = theme.colors;
   const status = connecting
     ? "Connecting…"
@@ -647,10 +709,10 @@ function VoiceSurface({
               )}
             </Section>
           )}
-          {receipt && !active && !connecting && (
+          {receipt && !active && !connecting && reviewFirst && (
             <View style={{ gap: 10 }}>
               <Heading theme={theme}>{previousTitle}</Heading>
-              <Summary theme={theme} r={receipt} />
+              <Summary theme={theme} r={receipt} compact />
               <Entry
                 theme={theme}
                 icon="TextQuote"
@@ -692,14 +754,19 @@ function VoiceSurface({
               </Label>
             ) : (
               <>
-                {receipt ? (
+                {receipt && reviewFirst ? (
                   <Section theme={theme} title={replacing ? "Replacement call" : "New call"}>
-                    {modes(mode, false)}
+                    <ConversationMode theme={theme} value={mode} onChange={setMode} />
                   </Section>
                 ) : (
-                  <View style={{ gap: 18 }}>
+                  <View style={{ gap: 12 }}>
                     <Heading theme={theme}>{targetTitle}</Heading>
-                    {modes(mode, false)}
+                    {!!receipt && (
+                      <Label theme={theme} bold>
+                        New call
+                      </Label>
+                    )}
+                    <ConversationMode theme={theme} value={mode} onChange={setMode} />
                   </View>
                 )}
                 {replacing && state.replacement?.muted && (
@@ -714,6 +781,26 @@ function VoiceSurface({
                   ready={ready}
                   mode={mode}
                 />
+                {receipt && !reviewFirst && (
+                  <Section theme={theme} title="Previous call">
+                    <Entry
+                      theme={theme}
+                      icon="TextQuote"
+                      label="Review transcript"
+                      detail={[
+                        receipt.total === 1 ? "1 turn" : receipt.total + " turns",
+                        last?.status === "accepted" &&
+                          (last.purpose === "sync"
+                            ? "Paseo accepted the notes"
+                            : "Paseo accepted the request"),
+                        receipt.call.work === "active" && "Work left running",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      onPress={() => setShowHistory(true)}
+                    />
+                  </Section>
+                )}
               </>
             ))}
         </ScrollView>

@@ -264,11 +264,16 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               theme={theme}
               label="Voice instructions"
               icon="TextQuote"
+              detail="Voice, Brainstorm and Draft"
               value={draft.customInstructions.trim() ? "Custom" : "Built-in"}
             >
-              <Label theme={theme} muted>
-                Set tone, language and pacing. Leave blank for the built-in prompt. Call safeguards always
-                apply.
+              <Label theme={theme}>
+                Saved instructions apply to new calls in all conversations on this host. Your coding agent’s
+                instructions and permissions stay the same.
+              </Label>
+              <Label theme={theme} muted small>
+                Custom text replaces the built-in voice prompt. Start with the built-in text to keep its
+                guidance and add your own tone, language or pacing.
               </Label>
               <Field
                 theme={theme}
@@ -303,6 +308,9 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                   {draft.customInstructions.length} / {MAX_CUSTOM_INSTRUCTIONS_CHARS}
                 </Label>
               </Row>
+              <Label theme={theme} muted small>
+                Leave blank for the built-in prompt. Mode restrictions and Paseo approvals always apply.
+              </Label>
             </Fold>
           </View>
         </Section>

@@ -1,7 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
-import { Platform, Pressable, Text, View } from "react-native";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { Platform, Pressable, Text, View, type PressableProps, type ViewStyle } from "react-native";
+import { useId, useLayoutEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { showFocusRing } from "./web";
 
 export type Theme = PluginTheme;
 type Content = { theme: Theme; children: ReactNode };
@@ -112,6 +113,78 @@ export function Section({ theme, title, children }: Content & { title?: string }
   );
 }
 
+// A click and a keystroke on the same target need to change the ring even
+// when focus doesn't move. Round controls keep their full press target.
+export function Control({
+  theme,
+  children,
+  style,
+  disabled,
+  accessibilityHint,
+  onPreview,
+  ...props
+}: Omit<PressableProps, "children"> & {
+  theme: Theme;
+  children: ReactNode | ((ring: ViewStyle | undefined) => ReactNode);
+  onPreview?: (active: boolean) => void;
+}) {
+  const [keyboard, setKeyboard] = useState<boolean>();
+  const description = useId();
+  // Disabling a pending action can move focus without delivering onBlur.
+  useLayoutEffect(() => {
+    if (disabled) setKeyboard(undefined);
+  }, [disabled]);
+  const inner = typeof children === "function";
+  const ring: ViewStyle | undefined =
+    keyboard && !disabled
+      ? {
+          outlineColor: theme.colors.accent,
+          outlineWidth: 2,
+          outlineOffset: inner ? 3 : 1,
+          outlineStyle: "solid",
+        }
+      : undefined;
+  const describe = Platform.OS === "web" && !!accessibilityHint;
+  return (
+    <Pressable
+      {...props}
+      accessibilityRole="button"
+      accessibilityHint={accessibilityHint}
+      {...(describe ? { "aria-describedby": description } : {})}
+      disabled={disabled}
+      {...(Platform.OS === "web"
+        ? {
+            onPointerDown: () => setKeyboard(false),
+            onKeyDown: () => setKeyboard(true),
+          }
+        : {})}
+      onFocus={(event) => {
+        const visible = showFocusRing(event.currentTarget);
+        setKeyboard(visible);
+        if (visible) onPreview?.(true);
+      }}
+      onBlur={() => {
+        setKeyboard(undefined);
+        onPreview?.(false);
+      }}
+      onHoverIn={() => onPreview?.(true)}
+      onHoverOut={() => onPreview?.(false)}
+      style={(state) => [
+        typeof style === "function" ? style(state) : style,
+        // Chromium can still paint its automatic outline at zero width.
+        keyboard === false || (ring && inner) ? { outlineStyle: "solid", outlineWidth: 0 } : ring,
+      ]}
+    >
+      {inner ? children(ring) : children}
+      {describe && (
+        <Text nativeID={description} style={{ display: "none" }}>
+          {accessibilityHint}
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
 type Action = {
   theme: Theme;
   label: string;
@@ -136,7 +209,6 @@ export function Button({
   quiet?: boolean;
 }) {
   const c = theme.colors;
-  const [focus, setFocus] = useState(false);
   const color = primary
     ? c.accentForeground
     : danger
@@ -145,14 +217,12 @@ export function Button({
         ? c.accent
         : c.foreground;
   return (
-    <Pressable
-      accessibilityRole="button"
+    <Control
+      theme={theme}
       accessibilityLabel={label}
       aria-pressed={selected}
       accessibilityState={{ disabled: !!disabled, selected }}
       disabled={disabled}
-      onFocus={() => setFocus(true)}
-      onBlur={() => setFocus(false)}
       onPress={onPress}
       style={({ pressed }) => ({
         flexDirection: "row",
@@ -160,12 +230,12 @@ export function Button({
         alignItems: "center",
         justifyContent: "center",
         borderRadius: primary ? 24 : quiet ? 8 : 18,
-        paddingHorizontal: quiet ? 3 : 12,
-        paddingVertical: primary ? 11 : 7,
+        paddingHorizontal: (quiet ? 4 : 13) - (selected ? 1 : 0),
+        paddingVertical: (primary ? 12 : 8) - (selected ? 1 : 0),
         minHeight: primary ? 46 : 38,
         maxWidth: "100%",
-        borderWidth: 1.5,
-        borderColor: focus ? c.foreground : selected ? c.accent : "transparent",
+        borderWidth: selected ? 1 : 0,
+        borderColor: c.accent,
         backgroundColor: primary
           ? c.accent
           : pressed
@@ -189,7 +259,7 @@ export function Button({
       >
         {label}
       </Text>
-    </Pressable>
+    </Control>
   );
 }
 
@@ -211,10 +281,9 @@ export function Entry({
   warn?: boolean;
 }) {
   const c = theme.colors;
-  const [focus, setFocus] = useState(false);
   return (
-    <Pressable
-      accessibilityRole="button"
+    <Control
+      theme={theme}
       accessibilityLabel={label}
       accessibilityHint={detail}
       accessibilityValue={value ? { text: value } : undefined}
@@ -222,17 +291,13 @@ export function Entry({
       accessibilityState={{ expanded, disabled }}
       disabled={disabled}
       onPress={onPress}
-      onFocus={() => setFocus(true)}
-      onBlur={() => setFocus(false)}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
         gap: 12,
-        paddingVertical: 9,
-        paddingHorizontal: 4,
+        paddingVertical: 10,
+        paddingHorizontal: 5,
         minHeight: 48,
-        borderWidth: 1.5,
-        borderColor: focus ? c.foreground : "transparent",
         backgroundColor: pressed ? c.surface2 : "transparent",
         borderRadius: 9,
         opacity: disabled ? 0.55 : 1,
@@ -280,7 +345,7 @@ export function Entry({
         size={17}
         color={c.foregroundMuted}
       />
-    </Pressable>
+    </Control>
   );
 }
 
@@ -297,6 +362,43 @@ export function Fold({
   );
 }
 
+// Keep hints in the layout so a narrow panel never clips a floating tooltip.
+// The same details can be opened by touch without changing the selected value.
+export function ChoiceHint({ theme, label, children, help }: Content & { label?: string; help?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <View style={{ flex: 1 }}>
+          <Label theme={theme} muted small>
+            {children}
+          </Label>
+        </View>
+        {help && (
+          <Control
+            theme={theme}
+            accessibilityLabel={label}
+            aria-expanded={open}
+            accessibilityState={{ expanded: open }}
+            onPress={() => setOpen(!open)}
+            style={({ pressed }) => ({
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: open || pressed ? theme.colors.surface2 : "transparent",
+            })}
+          >
+            <Icon name={open ? "ChevronUp" : "Info"} color={theme.colors.accent} size={size(theme) + 4} />
+          </Control>
+        )}
+      </View>
+      {open && <View style={{ gap: 10, paddingVertical: 6 }}>{help}</View>}
+    </View>
+  );
+}
+
 export function Choices<T extends string>({
   theme,
   label,
@@ -304,67 +406,81 @@ export function Choices<T extends string>({
   value,
   onChange,
   disabled,
+  help,
+  helpLabel,
 }: {
   theme: Theme;
   label: string;
-  items: readonly (readonly [T, string])[];
+  items: readonly (readonly [T, string, string?])[];
   value: T;
   onChange: (choice: T) => void;
   disabled?: boolean;
+  help?: ReactNode;
+  helpLabel?: string;
 }) {
-  const [focus, setFocus] = useState<T>();
+  const [preview, setPreview] = useState<T>();
+  const hint = items.find(([id]) => id === (preview ?? value));
   const c = theme.colors;
   return (
-    <View
-      accessibilityLabel={label}
-      style={{
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: 3,
-        padding: 4,
-        backgroundColor: c.surface1,
-        borderRadius: 15,
-      }}
-    >
-      {items.map(([id, text]) => (
-        <Pressable
-          key={id}
-          accessibilityRole="button"
-          accessibilityLabel={text}
-          aria-pressed={value === id}
-          accessibilityState={{ selected: value === id, disabled }}
-          disabled={disabled}
-          onFocus={() => setFocus(id)}
-          onBlur={() => setFocus(undefined)}
-          onPress={() => onChange(id)}
-          style={({ pressed }) => ({
-            flexGrow: 1,
-            flexBasis: "auto",
-            maxWidth: "100%",
-            minHeight: 38,
-            paddingVertical: 7,
-            paddingHorizontal: 8,
-            justifyContent: "center",
-            borderRadius: 11,
-            borderWidth: 1.5,
-            borderColor: focus === id ? c.foreground : "transparent",
-            backgroundColor: value === id || pressed ? c.surface2 : "transparent",
-            opacity: disabled ? 0.55 : 1,
-          })}
-        >
-          <Text
-            style={{
-              textAlign: "center",
-              fontFamily: callFont,
-              fontSize: size(theme) - 1,
-              fontWeight: value === id ? "700" : "500",
-              color: value === id ? c.accent : c.foregroundMuted,
+    <View style={{ gap: 6 }}>
+      <View
+        accessibilityLabel={label}
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 3,
+          padding: 4,
+          backgroundColor: c.surface1,
+          borderRadius: 15,
+        }}
+      >
+        {items.map(([id, text, tip]) => (
+          <Control
+            theme={theme}
+            key={id}
+            accessibilityLabel={text}
+            accessibilityHint={tip}
+            aria-pressed={value === id}
+            accessibilityState={{ selected: value === id, disabled }}
+            disabled={disabled}
+            onPreview={(active) => setPreview((old) => (active ? id : old === id ? undefined : old))}
+            onPress={() => {
+              setPreview(undefined);
+              onChange(id);
             }}
+            style={({ pressed }) => ({
+              flexGrow: 1,
+              flexBasis: "auto",
+              maxWidth: "100%",
+              minHeight: 38,
+              paddingVertical: 8,
+              paddingHorizontal: 9,
+              justifyContent: "center",
+              borderRadius: 11,
+              backgroundColor: value === id || pressed ? c.surface2 : "transparent",
+              opacity: disabled ? 0.55 : 1,
+            })}
           >
-            {text}
-          </Text>
-        </Pressable>
-      ))}
+            <Text
+              style={{
+                textAlign: "center",
+                fontFamily: callFont,
+                fontSize: size(theme) - 1,
+                fontWeight: value === id ? "700" : "500",
+                color: value === id ? c.accent : c.foregroundMuted,
+              }}
+            >
+              {text}
+            </Text>
+          </Control>
+        ))}
+      </View>
+      {!!hint?.[2] && (
+        <ChoiceHint theme={theme} help={help} label={helpLabel}>
+          {preview && preview !== value ? hint[1] + " · " : ""}
+          {hint[2]}
+        </ChoiceHint>
+      )}
     </View>
   );
 }

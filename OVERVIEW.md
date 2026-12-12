@@ -8,11 +8,13 @@ Use desktop or secure web with microphone permission. The daemon requires Paseo 
 
 Select the account voice or a preset, Explorer auto-follow, queue or steer behavior, optional instructions and recent history budget of 1,500, 2,500 or 3,500 estimated tokens. Open **Sharing and history** and use **Sync discussion notes on hang-up** to control automatic notes. Microphone, supported speaker, test audio, optional startup cue and concise start preferences are device-local.
 
+**Voice instructions** apply to new calls in all conversations and all three modes on this host. Custom instructions replace the built-in voice prompt. The coding agent retains its own instructions and permissions.
+
 ## During a call
 
 Use the sidebar footer or type `/voice` in the bound chat for **Call options**. Choose **Transcript** to return to the conversation. After hang-up the footer opens **Last voice call**.
 
-- **Voice** can delegate a direct single action. **Brainstorm** holds work and keeps those turns out of automatic delivery. **Draft** lets you prepare one multi-step message, edit and review it before sending.
+- Hover or tab to preview a mode. Tap the information icon to compare all three. **Voice** can send a direct single action. **Brainstorm** blocks new requests and manual sends until you leave the mode or end the call. **Draft** saves requests for review before you send them. Existing work keeps running.
 - **Agent activity** separates confirmed edits from public explanations and reports missing evidence. Use the four stops under **Spoken updates** to set how often you hear progress. Choose **Concise updates** in Call options for shorter updates. Watch for an explicit review handoff while this call remains open. Check pending approvals in the bound Paseo conversation.
 - In **Review transcript**, open the timestamp below a turn to bookmark, pin, copy, quote or select it. **Search** filters loaded pages. You can preview and send selected notes. **Decisions** shows excerpts you pin. The call card groups transcript and delivery history.
 - **Interrupt** stops speech. **Cancel work** is in Agent activity and requires confirmation. Closing voice leaves accepted work with Paseo. For a missed connection, check the call summary before starting a replacement.
