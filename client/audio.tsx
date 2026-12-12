@@ -47,7 +47,7 @@ export function elapsed(started: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000));
   return Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
 }
-export function Wave({ meterColor, strength = 1 }: { meterColor: string; strength?: number }) {
+function Wave({ meterColor, strength }: { meterColor: string; strength: number }) {
   return (
     <>
       {[8, 15, 23, 11, 19, 7].map((peak) => (
@@ -256,27 +256,33 @@ export function AudioOptions({ theme, visible }: { theme: Theme; visible: boolea
 }
 export function Setup({ theme }: { theme: Theme }) {
   const check = useRpc(setupRpc);
-  const [results, setResults] = useState<string[]>([]);
+  const [results, setResults] = useState<[string, string][]>([]);
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
-    try {
-      const [local, host] = await Promise.all([inspectBrowser(), check({})]);
-      setResults([
-        local,
-        host.codex ? "Codex CLI found." : "Add Codex to the daemon PATH.",
-        host.paseo ? "Paseo CLI found." : "Add Paseo CLI to the daemon PATH.",
-        host.login === "present"
-          ? "Sign-in found. Voice access untested."
-          : host.login === "expired"
-            ? "Expired login. Reauthenticate with Codex."
-            : "Sign in to ChatGPT through Codex on this host.",
-      ]);
-    } catch {
-      setResults(["Setup check unavailable. Confirm the daemon is connected."]);
-    } finally {
-      setBusy(false);
+    const [local, remote] = await Promise.allSettled([inspectBrowser(), check({})]);
+    const rows: [string, string][] = [
+      ["Device", local.status === "fulfilled" ? local.value : "Device check unavailable."],
+    ];
+    if (remote.status === "fulfilled") {
+      const host = remote.value;
+      rows.push(
+        ["Codex", host.codex ? "Codex CLI found." : "Add Codex to the daemon PATH."],
+        ["Paseo", host.paseo ? "Paseo CLI found." : "Add Paseo CLI to the daemon PATH."],
+        [
+          "Login",
+          host.login === "present"
+            ? "Sign-in found. Voice access untested."
+            : host.login === "expired"
+              ? "Expired login. Reauthenticate with Codex."
+              : "Sign in to ChatGPT through Codex on this host.",
+        ],
+      );
+    } else {
+      rows.push(["Host", "Setup check unavailable. Confirm the daemon is connected."]);
     }
+    setResults(rows);
+    setBusy(false);
   };
   return (
     <View style={{ gap: 10 }}>
@@ -297,8 +303,8 @@ export function Setup({ theme }: { theme: Theme }) {
         </Label>
       )}
       <View accessibilityLiveRegion="polite" style={{ gap: 8 }}>
-        {results.map((msg, i) => (
-          <Pair theme={theme} key={msg} label={["Device", "Codex", "Paseo", "Login"][i]}>
+        {results.map(([label, msg]) => (
+          <Pair theme={theme} key={label} label={label}>
             <Label theme={theme} small>
               {msg}
             </Label>

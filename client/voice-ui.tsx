@@ -1,6 +1,6 @@
 import { AgentActivity } from "./activity";
 import { Transcript, CallControls } from "./live-call";
-import { AudioOptions, CallHeader, Setup, Wave } from "./audio";
+import { AudioOptions, CallHeader, Setup } from "./audio";
 import {
   useRpc,
   useSettings,
@@ -14,7 +14,7 @@ import {
   type PluginWorkspacePanelProps,
   type PluginScreenProps,
 } from "@getpaseo/plugin/client";
-import { ComposerPill, ScrollView, SidebarRow, Shortcut } from "@getpaseo/plugin/client/ui";
+import { Icon, ComposerPill, ScrollView, SidebarRow, Shortcut } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import {
@@ -242,12 +242,15 @@ function VoiceSurface({
   // on hydration so starting another call here opens the live transcript.
   const handled = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
+    // An observer command must never carry into a future owner session.
+    // Keep an owner's request alive while its first snapshot is in flight.
+    if (!ref) handled.current = requestId;
     if (!own || other) return;
     const requested = !requestId || requestId !== handled.current;
     setPage(requested && initialView ? initialView : "Transcript");
     handled.current = requestId;
     setSteer(false);
-  }, [active?.sessionId, own, other, agentId, initialView, requestId]);
+  }, [active?.sessionId, ref?.sessionId, own, other, initialView, requestId]);
   useEffect(() => {
     if (state.replacement?.agentId === agentId && state.replacement) setMode(state.replacement.mode);
   }, [state.replacement, agentId]);
@@ -530,9 +533,7 @@ function VoiceSurface({
                 />
               ) : (
                 <View style={{ flexDirection: "row", gap: 11, alignItems: "center", flexShrink: 1 }}>
-                  <View style={{ flexDirection: "row", gap: 2.5, alignItems: "center" }}>
-                    <Wave meterColor={c.accent} />
-                  </View>
+                  <Icon name="Headphones" size={20} color={c.accent} />
                   <View style={{ flexShrink: 1 }}>
                     <Label theme={theme} bold accent>
                       {status}
@@ -850,7 +851,7 @@ export function VoiceComposerPill({
 export function VoiceTranscriptTimelineItem({ theme, item }: PluginTimelineItemProps<VoiceTranscriptEntry>) {
   return (
     <View style={{ paddingVertical: 8 }}>
-      <Pair theme={theme} label={item.data.role === "user" ? "You" : "Voice"}>
+      <Pair theme={theme} label={item.data.role === "user" ? "You (voice)" : "Voice"}>
         <Label theme={theme}>{item.data.text}</Label>
       </Pair>
     </View>

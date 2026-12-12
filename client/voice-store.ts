@@ -219,8 +219,23 @@ export class VoiceClientStore {
           })
           .catch(() => undefined)
       )?.receipt;
-    if (current() && result?.call.sessionId === ref.sessionId && result.call.agentId === ref.agentId)
-      this.update({ receipt: result });
+    if (
+      !current() ||
+      !result ||
+      result.call.sessionId !== ref.sessionId ||
+      result.call.agentId !== ref.agentId
+    )
+      return;
+    // A close can finalize metadata at the same revision as the last live
+    // snapshot. A newer reviewed receipt must still win a late refresh.
+    const prior = this.state.receipt;
+    if (
+      prior?.call.sessionId === ref.sessionId &&
+      prior.call.agentId === ref.agentId &&
+      (prior.revision > result.revision || (prior.revision === result.revision && prior.call.ended))
+    )
+      return;
+    this.update({ receipt: result });
   }
   private loseOwner(ref: Owner) {
     if (this.owner !== ref) return;

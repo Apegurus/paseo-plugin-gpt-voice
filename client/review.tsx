@@ -1,6 +1,6 @@
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   historyRpc,
@@ -141,6 +141,7 @@ function Turn({
         accessibilityHint={
           time + ", " + status + (t.pinned ? ", pinned" : "") + (t.bookmarked ? ", bookmarked" : "")
         }
+        aria-expanded={expanded}
         accessibilityState={{ expanded, selected }}
         onPress={toggle}
         onFocus={() => setFocus(true)}
@@ -220,8 +221,19 @@ export function CallReview({
   const [editing, setEditing] = useState(steerInitially);
   const [discard, setDiscard] = useState<Extract<ReviewInput["action"], { type: "discard" }>>();
   const [retrying, setRetrying] = useState(false);
-  useEffect(() => {
+  // An explicit Steer command or a failed verification invalidates even a
+  // preview which hasn't returned yet. Keep the underlying instruction draft.
+  const intent = useRef(0);
+  const cancelConfirmation = () => {
+    intent.current++;
+    setPreview(undefined);
+    setDiscard(undefined);
+    setRetrying(false);
+    setRisk(false);
+  };
+  useLayoutEffect(() => {
     if (steerInitially) {
+      cancelConfirmation();
       setSteer(true);
       setEditing(true);
     }
@@ -246,12 +258,29 @@ export function CallReview({
         result.more = page.more;
       }
       if (serial === seq.current) {
+        const selectable = new Set(
+          result.turns.filter((t) => !t.held && t.offset < t.text.length).map((t) => t.id),
+        );
+        // A live turn can push an earlier selection beyond the loaded page.
+        // Keep it selected but require loading it again before acting on it.
+        const loaded = new Set(result.turns.map((t) => t.id));
+        setSelected((old) => old.filter((id) => selectable.has(id) || (result.more && !loaded.has(id))));
+        setDiscard((old) => {
+          if (!old) return;
+          const valid = old.deliveryId
+            ? result.receipt.operations.some(
+                (op) => op.id === old.deliveryId && (op.status === "held" || op.status === "rejected"),
+              )
+            : old.ids.every((id) => selectable.has(id));
+          return valid ? old : undefined;
+        });
         setFailed(false);
         setData(result);
         voiceClientStore.updateLastCall(result.receipt);
       }
     } catch (e) {
       if (serial === seq.current) {
+        cancelConfirmation();
         setData(undefined);
         setFailed(true);
       }
@@ -266,12 +295,14 @@ export function CallReview({
   }, [revision, pages, call.sessionId, visible]);
   async function act(action: ReviewInput["action"]) {
     if (busy || !data) return;
+    const requested = intent.current;
     setBusy(true);
     setNote("");
     try {
       const result = await review({ ...ref(), revision: data.receipt.revision, action });
       voiceClientStore.updateLastCall(result.receipt);
       if (result.preview) {
+        if (requested !== intent.current) return;
         setRetrying(action.type === "preview" && !!action.retryOf);
         setPreview(result.preview);
         setDraft(result.preview.text);
@@ -282,8 +313,10 @@ export function CallReview({
           if (!retrying) {
             setSelected([]);
             setPrompt("");
-            setSteer(false);
-            setEditing(false);
+            if (requested === intent.current) {
+              setSteer(false);
+              setEditing(false);
+            }
           }
         }
         if (action.type === "discard") {
@@ -345,6 +378,8 @@ export function CallReview({
       </View>
     );
   const { receipt, turns } = data;
+  const selectedTurns = turns.filter((t) => selected.includes(t.id));
+  const missingSelection = selectedTurns.length < selected.length;
   const pending = receipt.operations.filter((op) => !["accepted", "discarded"].includes(op.status));
   const resolved = receipt.operations.filter((op) => ["accepted", "discarded"].includes(op.status));
   const operation = (op: Delivery) => (
@@ -498,7 +533,7 @@ export function CallReview({
         {actionButton(
           prompt.trim() ? "Review instruction" : "Review notes · " + selected.length,
           { type: "preview", ids: selected, request: prompt, mode: steer ? "steer" : "queue" },
-          disabled || (!prompt.trim() && !selected.length),
+          disabled || missingSelection || (!prompt.trim() && !selected.length),
           true,
         )}
         <Row spread>
@@ -508,18 +543,36 @@ export function CallReview({
             icon="ChevronLeft"
             label="Back to turns"
             disabled={busy}
-            onPress={() => setEditing(false)}
+            onPress={() => {
+              setSteer(false);
+              setEditing(false);
+            }}
           />
           {!!prompt && <Button theme={theme} quiet label="Copy draft" onPress={() => copy(prompt)} />}
         </Row>
         {!!selected.length && (
           <Section theme={theme} title={"Selected turns · " + selected.length}>
-            {turns
-              .filter((t) => selected.includes(t.id))
-              .map((t) => (
-                <Line key={t.id} theme={theme} compact narrow large={false} role={t.role} text={t.text} />
-              ))}
-            {actionButton("Discard selected", { type: "discard", ids: selected })}
+            {missingSelection && (
+              <>
+                <Label theme={theme} muted>
+                  Load earlier turns to check the full selection before continuing.
+                </Label>
+                <Button theme={theme} label="Load earlier turns" onPress={() => setPages((n) => n + 1)} />
+              </>
+            )}
+            {selectedTurns.map((t) => (
+              <Line key={t.id} theme={theme} compact narrow large={false} role={t.role} text={t.text} />
+            ))}
+            <Row spread>
+              <Button
+                theme={theme}
+                quiet
+                label="Clear selection"
+                disabled={busy}
+                onPress={() => setSelected([])}
+              />
+              {actionButton("Discard selected", { type: "discard", ids: selected }, missingSelection)}
+            </Row>
           </Section>
         )}
       </View>
@@ -576,7 +629,10 @@ export function CallReview({
                       ? "Review selection · " + selected.length
                       : "Prepare instruction"
                 }
-                onPress={() => setEditing(true)}
+                onPress={() => {
+                  setSteer(false);
+                  setEditing(true);
+                }}
               />
             </Row>
             {search && (
@@ -676,6 +732,7 @@ export function CallReview({
                 theme={theme}
                 label="Draft quote"
                 onPress={() => {
+                  setSteer(false);
                   setPrompt((p) => [p, t.text].filter(Boolean).join("\n"));
                   setEditing(true);
                 }}
@@ -687,7 +744,10 @@ export function CallReview({
               theme={theme}
               quiet
               label={"Review selected · " + selected.length}
-              onPress={() => setEditing(true)}
+              onPress={() => {
+                setSteer(false);
+                setEditing(true);
+              }}
             />
           )}
         </Turn>

@@ -148,6 +148,7 @@ export function Button({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      aria-pressed={selected}
       accessibilityState={{ disabled: !!disabled, selected }}
       disabled={disabled}
       onFocus={() => setFocus(true)}
@@ -217,6 +218,7 @@ export function Entry({
       accessibilityLabel={label}
       accessibilityHint={detail}
       accessibilityValue={value ? { text: value } : undefined}
+      aria-expanded={expanded}
       accessibilityState={{ expanded, disabled }}
       disabled={disabled}
       onPress={onPress}
@@ -329,6 +331,7 @@ export function Choices<T extends string>({
           key={id}
           accessibilityRole="button"
           accessibilityLabel={text}
+          aria-pressed={value === id}
           accessibilityState={{ selected: value === id, disabled }}
           disabled={disabled}
           onFocus={() => setFocus(id)}

@@ -933,3 +933,183 @@ test("closed call review preserves drafts on collapse and refreshes the matching
   assert.equal(await input.inputValue(), "Retain my changes");
   assert.deepEqual(errors, []);
 });
+
+test("observer shortcuts expire with the other call and setup distinguishes device from host", async (t) => {
+  const { page, render, click, button, b, errors } = await browserFixture(t);
+  await page.evaluate(() => {
+    const rpc = window.bridge;
+    window.bridge = (name, input) =>
+      name === "voice.check-setup" ? Promise.reject(Error("offline")) : rpc(name, input);
+  });
+  await render("addSettingsScreen:gpt-voice");
+  await click("Check setup");
+  await page.getByText("Host", { exact: true }).waitFor();
+  await page.getByText("Device", { exact: true }).waitFor();
+  await page.getByText(/Setup check unavailable/).waitFor();
+  await page.getByText(/Microphone (permission|allowed)/).waitFor();
+  const active = await b.rpc("voice.start", { agentId: "agent_test_1", offerSdp: "v=0", protocol: 2 });
+  await render("addWorkspacePanel:voice");
+  await page.getByText("Voice in another window").waitFor();
+  await page.evaluate(() => window.action("show-work"));
+  await page.getByText("Voice in another window").waitFor();
+  assert.equal(await page.getByRole("progressbar").count(), 0);
+  assert.equal(await button("Hang up").count(), 0);
+  await b.rpc("voice.stop", { sessionId: active.sessionId, owner: active.owner, agentId: active.agentId });
+  await click("Start voice");
+  await click("Resume audio");
+  await page.getByLabel("Live transcript").waitFor();
+  await b.host.update({ status: "running", activeTurn: { turnId: "job" } });
+  await page.evaluate(() => window.action("show-work"));
+  await click("Watch for review");
+  await button("Clear watch").waitFor();
+  await click("Cancel work");
+  await page.getByText("Watching this turn during this call only.").waitFor();
+  await click("Keep running");
+  await b.hooks.get("agent.turn.after")({
+    agent: { id: "agent_test_1" },
+    outcome: { kind: "completed" },
+    turnId: "job",
+  });
+  await button("Cancel work").waitFor({ state: "hidden" });
+  await page.getByText("Watching this turn during this call only.").waitFor();
+  await click("Hang up");
+  assert.deepEqual(errors, []);
+});
+
+test("Steer overrides confirmations, and a failed reload drops confirmations but keeps the instruction", async (t) => {
+  const { page, render, click, button, b, errors } = await browserFixture(t);
+  await page.evaluate(() => {
+    const rpc = window.bridge;
+    window.bridge = async (name, input) => {
+      if (name === "voice.history" && window.offline) throw Error("offline");
+      const result = await rpc(name, input);
+      if (name === "voice.history") {
+        const op = result.receipt.operations.find((item) => item.status === "held");
+        if (op)
+          window.discardElsewhere = () =>
+            rpc("voice.review", {
+              ...input,
+              revision: result.receipt.revision,
+              action: { type: "discard", ids: [], deliveryId: op.id },
+            });
+      }
+      return result;
+    };
+  });
+  await render("addWorkspacePanel:voice");
+  await click("Start voice");
+  await click("Resume audio");
+  const cb = b.transport.getCallbacks();
+  cb.onTranscriptDone("user", "A detail to review.");
+  await b.host.update({ status: "running", activeTurn: { turnId: "work" } });
+  const steer = async () => {
+    await page.evaluate(() => window.action("show-work"));
+    await click("Steer");
+    await page.getByText("Steer active work", { exact: true }).waitFor();
+    assert.equal(await button("Confirm discard").count(), 0);
+    assert.equal(await button("Send to Paseo").count(), 0);
+  };
+  const failedReload = async () => {
+    await click("Call options");
+    await page.evaluate(() => (window.offline = true));
+    await click("Review transcript");
+    await button("Reload call").waitFor();
+    await page.evaluate(() => (window.offline = false));
+    await click("Reload call");
+    await button("Back to turns").waitFor();
+    assert.equal(await button("Confirm discard").count(), 0);
+    assert.equal(await button("Send to Paseo").count(), 0);
+  };
+  await page.evaluate(() => window.slash());
+  await click("Review transcript");
+  await click("Actions for turn 1");
+  await click("Select");
+  await click("Review selection · 1");
+  await click("Discard selected");
+  await button("Confirm discard").waitFor();
+  await steer();
+  await click("Back to turns");
+  await click("Draft quote");
+  assert.equal(await button("Queue").getAttribute("aria-pressed"), "true");
+  await click("Review instruction");
+  await button("Send to Paseo").waitFor();
+  await steer();
+  const field = page.getByLabel("Instruction draft");
+  assert.equal(await field.inputValue(), "A detail to review.");
+  await click("Back to turns");
+  await click("Continue draft");
+  assert.equal(await button("Queue").getAttribute("aria-pressed"), "true");
+  await click("Review instruction");
+  await button("Send to Paseo").waitFor();
+  await failedReload();
+  assert.equal(await field.inputValue(), "A detail to review.");
+  await click("Discard selected");
+  await button("Confirm discard").waitFor();
+  await failedReload();
+  await click("Clear selection");
+  assert.equal(await button("Discard selected").count(), 0);
+  await click("Back to turns");
+  await click("Select");
+  await click("Review selected · 1");
+  await click("Discard selected");
+  await button("Confirm discard").waitFor();
+  cb.onDelegation({ delegationId: "consume", prompt: "A detail to review." });
+  await button("Confirm discard").waitFor({ state: "hidden" });
+  assert.equal(await button("Discard selected").count(), 0);
+  await field.fill("A new independent instruction");
+  await click("Review instruction");
+  await button("Send to Paseo").waitFor();
+  // An ambiguous utterance is held with its source. Resolve it in another view.
+  assert.equal(b.host.runCalls.length, 0);
+  await click("Back to selection");
+  await click("Back to turns");
+  await click("Discard draft");
+  await button("Confirm discard").waitFor();
+  await page.evaluate(async () => {
+    await window.discardElsewhere();
+  });
+  await button("Confirm discard").waitFor({ state: "hidden" });
+  await button("Discard draft").waitFor({ state: "hidden" });
+  cb.onTranscriptDone("user", "Run checks");
+  await click("Actions for turn 2");
+  await click("Select");
+  await click("Review selected · 1");
+  cb.onDelegation({ delegationId: "direct", prompt: "Run checks" });
+  await button("Discard selected").waitFor({ state: "hidden" });
+  await click("Back to turns");
+  await page
+    .getByText(/Paseo accepted/)
+    .filter({ visible: true })
+    .waitFor();
+  assert.equal(b.host.runCalls.length, 1);
+  assert.equal(b.host.sentMessages.length, 0);
+  await click("Hang up");
+  assert.deepEqual(errors, []);
+});
+
+test("a live selection that rolls off the loaded page survives until it can be checked", async (t) => {
+  const { page, render, click, button, b, errors } = await browserFixture(t);
+  await render("addWorkspacePanel:voice");
+  await click("Start voice");
+  await click("Resume audio");
+  const cb = b.transport.getCallbacks();
+  cb.onTranscriptDone("user", "Important earlier context");
+  await page.evaluate(() => window.slash());
+  await click("Review transcript");
+  await click("Actions for turn 1");
+  await click("Select");
+  await click("Review selection · 1");
+  await click("Call options");
+  for (let i = 0; i < 100; i++) cb.onTranscriptDone("assistant", "Note " + i);
+  await click("Review transcript");
+  await button("Load earlier turns").waitFor();
+  assert.ok(await button("Review notes · 1").isDisabled());
+  assert.ok(await button("Discard selected").isDisabled());
+  await click("Load earlier turns");
+  await page.getByText("Important earlier context", { exact: true }).filter({ visible: true }).waitFor();
+  await click("Review notes · 1");
+  assert.match(await page.getByLabel("Outgoing message").inputValue(), /Important earlier context/);
+  assert.equal(b.host.sentMessages.length, 0);
+  await click("Hang up");
+  assert.deepEqual(errors, []);
+});

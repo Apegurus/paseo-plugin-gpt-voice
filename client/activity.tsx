@@ -55,6 +55,7 @@ function SpokenUpdates({
                 accessibilityRole="button"
                 accessibilityLabel={label}
                 accessibilityHint={hint}
+                aria-pressed={level === value}
                 accessibilityState={{ selected: level === value, disabled }}
                 disabled={disabled}
                 onFocus={() => setFocus(level)}
@@ -293,13 +294,13 @@ export function AgentActivity({
                   onPress={() => void request({ watch: !a.watching })}
                 />
               </Row>
-              {a.watching && (
-                <Label theme={theme} muted small>
-                  Watching this turn during this call only.
-                </Label>
-              )}
             </>
           ))}
+        {a.watching && (
+          <Label theme={theme} muted small>
+            Watching this turn during this call only.
+          </Label>
+        )}
         <Row spread>
           <Button
             quiet

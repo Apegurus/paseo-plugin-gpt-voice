@@ -175,3 +175,33 @@ test("a heartbeat repairs a lost recovery signal and ownership loss clears the l
   assert.equal(store.getSnapshot().replacement.muted, true);
   store.dispose();
 });
+
+test("a late call refresh cannot replace a newer reviewed summary or cross calls", async () => {
+  const { VoiceClientStore } = await import("../client/voice-store.ts");
+  const store = new VoiceClientStore({ isSupported: () => true });
+  const ref = { agentId: "agent_test_1", sessionId: "vs_old" };
+  const live = { call: ref, revision: 1 };
+  const closed = { call: { ...ref, ended: "2026-12-12T12:00:00Z" }, revision: 1 };
+  const next = { ...closed, revision: 2 };
+  const last = () => store.getSnapshot().receipt;
+  store.setRemoteSession({ ...ref, receipt: live });
+  store.updateLastCall(next);
+  assert.equal(last(), live);
+  store.setRemoteSession(null);
+  await store.refreshInterrupted(ref, Promise.resolve({ receipt: closed }));
+  assert.equal(last(), closed, "a terminal receipt may finalize a live revision");
+  const pending = store.refreshInterrupted(ref, Promise.resolve({ receipt: closed }));
+  store.updateLastCall(next);
+  await pending;
+  assert.equal(last(), next);
+  for (const stale of [
+    live,
+    { ...next },
+    { ...next, revision: 3, call: { ...ref, agentId: "other" } },
+    { ...next, revision: 3, call: { ...ref, sessionId: "other" } },
+  ]) {
+    store.updateLastCall(stale);
+    assert.equal(last(), next);
+  }
+  store.dispose();
+});
