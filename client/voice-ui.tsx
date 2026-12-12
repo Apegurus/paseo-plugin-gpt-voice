@@ -102,7 +102,7 @@ function VoiceSurface({ work, theme, workspaceId, agentId, compact, openScreen, 
         .then((s) => {
           if (store.credentials() === ref) store.setRemoteSession(s);
         })
-        .catch(() => store.setRemoteError("Could not change mode. Check the owning window."));
+        .catch(() => store.setRemoteError("Could not change mode. Use the window that started this call."));
   };
   const modes = (value: typeof mode, live: boolean) => (
     <Row>
