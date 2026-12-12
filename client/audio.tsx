@@ -122,7 +122,9 @@ export function LiveAudio({
         <Button theme={theme} label="Devices" selected={devices} onPress={() => setDevices(!devices)} />
         {children}
       </Row>
-      {(devices || audio.deviceLost) && <DevicePanel theme={theme} live lost={audio.deviceLost} />}
+      {(devices || audio.deviceLost) && (
+        <DevicePanel theme={theme} live lost={audio.deviceLost} fallback={audio.outputFallback} />
+      )}
     </View>
   );
 }
@@ -162,10 +164,12 @@ export function DevicePanel({
   theme,
   live = false,
   lost = false,
+  fallback = false,
 }: {
   theme: Theme;
   live?: boolean;
   lost?: boolean;
+  fallback?: boolean;
 }) {
   const [list, setList] = useState<Awaited<ReturnType<typeof audioDevices>>>();
   const [prefs, setPrefs] = useState(readDevices);
@@ -216,7 +220,7 @@ export function DevicePanel({
           {list.sink ? (
             <SettingsSelect
               label="Speaker"
-              value={prefs.speaker}
+              value={fallback ? "" : prefs.speaker}
               options={list.outputs}
               onValueChange={(speaker) => void change({ speaker })}
             />
@@ -252,7 +256,9 @@ export function DevicePanel({
             theme={theme}
             label="Test playback"
             onPress={() =>
-              void playCue().catch(() => setMessage("Playback unavailable. Check your selected output."))
+              void playCue(fallback ? "" : prefs.speaker).catch(() =>
+                setMessage("Playback unavailable. Check your selected output."),
+              )
             }
           />
         </Row>

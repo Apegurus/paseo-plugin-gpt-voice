@@ -740,6 +740,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       offerSdp: "v=0\r\noffer",
     });
     await permManager.onAgentPermissionRequested("agent_perm", "req_1", "shell");
+    // A distinct request during a pending approval needs a matching user transcript.
+    permTransport.getCallbacks().onTranscriptDone("user", "Deploy build");
     permTransport.getCallbacks().onDelegation({ delegationId: "del_perm", prompt: "Deploy build" });
     await new Promise((r) => setTimeout(r, 40));
 

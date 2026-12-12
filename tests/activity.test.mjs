@@ -272,3 +272,43 @@ test("cancel correlates one delivery and leaves the queued follow-up alone", asy
   );
   await x.manager.stop(x.ref);
 });
+
+test("one spoken yes cannot send a second, reworded action while a native decision is pending", async () => {
+  for (const transcriptFirst of [true, false]) {
+    const x = await setup();
+    await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+    if (transcriptFirst) {
+      x.cb.onTranscriptDone("user", "Yes, go ahead");
+      x.ask("Approve this permission");
+      x.ask("Continue the edit");
+    } else {
+      x.ask("Continue the edit");
+      x.ask("Approve this permission");
+      x.cb.onTranscriptDone("user", "Yes, go ahead");
+    }
+    await settle();
+    assert.equal(x.sent.length, 0);
+    assert.equal(x.state().approvals.length, 1);
+    const history = await x.manager.history(x.host.api, x.ref);
+    assert.equal(history.receipt.drafts, 1);
+    assert.equal(history.receipt.operations[0].request, "Continue the edit");
+    await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
+    await x.manager.stop(x.ref);
+    assert.equal(x.sent.length, 0);
+  }
+});
+test("targeted cancel clears a correlated delivery observed before the active turn switched", async () => {
+  const x = await setup();
+  await x.start("earlier-work");
+  x.ask("Run checks");
+  await settle();
+  const workId = "turn-" + x.sent[0].opts.messageId;
+  assert.equal(x.state().activeDelegations, 1);
+  assert.equal(x.state().receipt.operations[0].turnId, workId);
+  assert.equal(x.state().receipt.operations[0].execution, "unknown");
+  await x.start(workId);
+  assert.equal((await x.manager.cancelWork(x.ref.sessionId, x.ref, workId)).canceled, true);
+  assert.equal(x.state().activeDelegations, 0);
+  assert.equal(x.state().receipt.operations[0].execution, "canceled");
+  assert.equal((await x.manager.stop(x.ref)).receipt.call.work, "idle");
+});

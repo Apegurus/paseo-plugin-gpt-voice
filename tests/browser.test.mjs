@@ -171,14 +171,15 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
     window.deny = false;
     localStorage.setItem("gpt-voice.devices.v1", JSON.stringify({ speaker: "removed" }));
     HTMLMediaElement.prototype.setSinkId = async (id) => {
-      if (id === "removed") throw Error("Device not present");
+      if (id === "removed" && !window.replugged) throw Error("Device not present");
+      window.selectedOutput = id;
     };
   });
   await click("Start voice");
   await page.getByText(/Saved speaker unavailable/).waitFor();
   assert.equal(
     await page.evaluate(() => JSON.parse(localStorage.getItem("gpt-voice.devices.v1")).speaker),
-    "",
+    "removed",
   );
   await click("Resume audio");
   await button("Resume audio").waitFor({ state: "hidden" });
@@ -306,8 +307,13 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await render("addComposerPillItem:gpt-voice-pill");
   await page.getByText("Voice", { exact: true }).click();
   await button("Start voice").waitFor();
+  await page.evaluate(() => {
+    window.replugged = true;
+  });
   await click("Start voice");
   await button("Hang up").waitFor();
+  assert.equal(await page.evaluate(() => window.selectedOutput), "removed");
+  await page.getByText(/Saved speaker unavailable/).waitFor({ state: "hidden" });
   await page.evaluate(() => window.render("voice-home", { agentId: "second", workspaceId: "wks_test_1" }));
   await click("Switch voice here");
   await click("Keep current call");

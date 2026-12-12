@@ -510,11 +510,10 @@ export async function createWebVoicePeer(options: {
       } catch {
         if (closed) throw new Error("Voice start canceled.");
         outputFallback = true;
-        saveDevices({ ...prefs, speaker: "" });
       }
     }
     await changeDevice({ mic: prefs.mic });
-    if (prefs.cues) void playCue().catch(() => {});
+    if (prefs.cues) void playCue(outputFallback ? "" : prefs.speaker).catch(() => {});
     await peer.setLocalDescription(await peer.createOffer());
     await new Promise<void>((resolve, reject) => {
       if (closed) return reject(new Error("Start cancelled."));

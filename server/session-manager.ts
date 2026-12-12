@@ -434,8 +434,7 @@ export class VoiceSessionManager {
       );
       return;
     }
-    if (s.approvalPending || isPermissionResponse(d.prompt, s.pendingPermissions.size)) {
-      s.approvalPending = false;
+    if (isPermissionResponse(d.prompt, s.pendingPermissions.size)) {
       s.transport?.sendDelegationContext(
         d.delegationId,
         "speakable",
@@ -466,7 +465,10 @@ export class VoiceSessionManager {
       !this.live(s) ||
       s.mode === "draft" ||
       s.holdCapture ||
-      (s.modeChanged && !op.source) ||
+      // One spoken answer can yield multiple model requests, in either transcript order.
+      // Require fresh matching speech for a direct action while a permission is pending.
+      s.approvalPending ||
+      ((s.modeChanged || s.pendingPermissions.size > 0) && !op.source) ||
       s.canceling ||
       scrubVoiceText(d.prompt) !== d.prompt ||
       needsReview(d.prompt);
@@ -792,7 +794,12 @@ export class VoiceSessionManager {
       if (result.canceled) {
         s.generation++;
         for (const op of s.journal.deliveries.values()) {
-          if (!workId || op.turnId !== workId || op.status !== "accepted" || op.execution !== "running")
+          if (
+            !workId ||
+            op.turnId !== workId ||
+            op.status !== "accepted" ||
+            (op.execution !== "running" && !s.active.has(op.id))
+          )
             continue;
           op.execution = "canceled";
           s.active.delete(op.id);
