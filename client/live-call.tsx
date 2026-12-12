@@ -170,7 +170,6 @@ const Line = memo(function Line({
       </Text>
       <Text
         selectable
-        accessibilityLiveRegion={interim ? "none" : "polite"}
         style={{
           flex: 1,
           minWidth: 0,
@@ -192,6 +191,8 @@ const Line = memo(function Line({
               height: fontSize * 0.9,
               borderRadius: 2,
               marginLeft: 3,
+              borderColor: c.accent,
+              borderWidth: 1,
               backgroundColor: c.accent,
             }}
           />
@@ -210,6 +211,7 @@ export function Transcript({
   large,
 }: Layout & { session: Captions; narrow: boolean; large: boolean }) {
   const scroll = useRef<ScrollRef>(null);
+  const spacing = compact ? 15 : 22;
   // Snapshots only contain the latest 20 turns. Hold the visible page while reading
   // so an incoming final caption cannot evict the row under the reader.
   const [paused, setPaused] = useState<Captions>();
@@ -228,7 +230,7 @@ export function Transcript({
         accessibilityLabel="Live transcript"
         style={{ flex: 1, minHeight: 0 }}
         contentContainerStyle={{
-          gap: compact ? 15 : 22,
+          gap: recentTranscript.length && liveCaptionText ? spacing : 0,
           paddingTop: compact ? 15 : 22,
           paddingBottom: compact ? 13 : 19,
           paddingHorizontal: narrow ? 15 : 20,
@@ -251,17 +253,19 @@ export function Transcript({
             Your conversation will appear here.
           </Text>
         )}
-        {recentTranscript.map(({ id, role, text }) => (
-          <Line
-            key={id}
-            theme={theme}
-            compact={compact}
-            narrow={narrow}
-            large={large}
-            role={role}
-            text={text}
-          />
-        ))}
+        <View accessibilityLiveRegion="polite" style={{ gap: spacing }}>
+          {recentTranscript.map(({ id, role, text }) => (
+            <Line
+              key={id}
+              theme={theme}
+              compact={compact}
+              narrow={narrow}
+              large={large}
+              role={role}
+              text={text}
+            />
+          ))}
+        </View>
         {!!liveCaptionText && liveCaptionRole && (
           <Line
             theme={theme}

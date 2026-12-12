@@ -63,21 +63,45 @@ export function CallHeader({
   const c = theme.colors;
   const connected = audio?.state === "connected" && !audio.reconnectUntil;
   const speaking = connected && !audio.blocked && (audio.output ?? 0) > 1;
+  const status = audio?.reconnectUntil
+    ? "Reconnecting"
+    : audio?.state === "unavailable"
+      ? "Connection status unavailable"
+      : !connected
+        ? "Connecting"
+        : audio.blocked
+          ? "Playback blocked"
+          : speaking
+            ? "Speaking"
+            : audio.thinking
+              ? "Thinking"
+              : muted || audio.deviceLost
+                ? "Muted"
+                : "Listening";
   const label = audio?.reconnectUntil
-    ? "Reconnecting · " + Math.max(0, Math.ceil((audio.reconnectUntil - Date.now()) / 1000)) + "s"
-    : !connected
-      ? "Connecting"
-      : audio.blocked
-        ? "Playback blocked"
-        : speaking
-          ? "Speaking"
-          : audio.thinking
-            ? "Thinking"
-            : muted || audio.deviceLost
-              ? "Muted"
-              : "Listening";
+    ? status + " · " + Math.max(0, Math.ceil((audio.reconnectUntil - Date.now()) / 1000)) + "s"
+    : status;
+  // The meter samples every 150 ms. Announce sustained speech changes and urgent
+  // transitions, never a pause between words or the seconds of a countdown.
+  const [announcement, setAnnouncement] = useState("");
+  const announce = connected && !audio.blocked && muted ? "Muted" : status;
+  useEffect(() => {
+    const delay = ["Speaking", "Listening", "Thinking"].includes(announce) ? 1000 : 0;
+    const timer = setTimeout(() => setAnnouncement(announce), delay);
+    return () => clearTimeout(timer);
+  }, [announce]);
   const channel = speaking ? "Playback" : "Mic";
-  const level = speaking ? audio.output : connected && !muted && !audio.deviceLost ? audio.input : 0;
+  const level = !connected ? null : speaking ? audio.output : muted || audio.deviceLost ? 0 : audio.input;
+  const meterColor = level === null || (!speaking && muted) ? c.foregroundMuted : c.accent;
+  const missing = !connected
+    ? "Audio levels unavailable"
+    : audio.input === null && audio.output === null
+      ? "Audio levels unavailable"
+      : audio.input === null
+        ? "Mic level unavailable"
+        : audio.output === null
+          ? "Playback level unavailable"
+          : null;
   // One measured peak, displayed across six bars. Silence and unavailable data stay flat.
   const strength = Math.sqrt((level ?? 0) / 100);
   const seconds = started ? Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000)) : 0;
@@ -109,13 +133,14 @@ export function CallHeader({
                 width: 3,
                 borderRadius: 2,
                 height: 3 + (peak - 3) * strength,
-                backgroundColor: level === null || (!speaking && muted) ? c.foregroundMuted : c.accent,
+                backgroundColor: meterColor,
+                borderColor: meterColor,
+                borderWidth: 1,
               }}
             />
           ))}
         </View>
         <Text
-          accessibilityLiveRegion="polite"
           style={{
             flex: 1,
             fontFamily: callFont,
@@ -140,6 +165,23 @@ export function CallHeader({
           </Text>
         )}
       </View>
+      <View style={{ position: "absolute", width: 1, height: 1, overflow: "hidden" }}>
+        <Text accessibilityLiveRegion="polite" style={{ color: c.foreground }}>
+          {announcement && "Voice · " + announcement}
+        </Text>
+      </View>
+      {missing && (
+        <Text
+          style={{
+            fontSize: size(theme) - 1,
+            color: c.foregroundMuted,
+            paddingHorizontal: 21,
+            paddingBottom: 6,
+          }}
+        >
+          {missing}
+        </Text>
+      )}
       {alert && (
         <ScrollView
           style={{ flexGrow: 0, maxHeight: compact ? 100 : 170 }}
@@ -176,15 +218,16 @@ export function CallHeader({
   );
 }
 
-export function AudioOptions({ theme }: { theme: Theme }) {
-  const audio = useMedia();
+export function AudioOptions({ theme, visible }: { theme: Theme; visible: boolean }) {
+  const audio = useMedia(visible);
   const [devices, setDevices] = useState(false);
   if (!audio) return null;
+  const connected = audio.state === "connected" && !audio.reconnectUntil;
   return (
     <View style={{ gap: 8 }}>
       <Row>
-        <Level name="Mic" theme={theme} value={audio.input} />
-        <Level name="Output" theme={theme} value={audio.output} />
+        <Level name="Mic" theme={theme} value={connected ? audio.input : null} />
+        <Level name="Output" theme={theme} value={connected ? audio.output : null} />
       </Row>
       <Label theme={theme} muted>
         Audio · {audio.state}

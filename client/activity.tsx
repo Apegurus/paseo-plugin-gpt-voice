@@ -17,11 +17,13 @@ function Duration({ started }: { started: string }) {
 export function AgentActivity({
   theme,
   session,
+  visible,
   go,
   steer,
 }: {
   theme: Theme;
   session: VoiceSessionSnapshot;
+  visible: boolean;
   go: (id: string) => void;
   steer: () => void;
 }) {
@@ -40,7 +42,7 @@ export function AgentActivity({
   useEffect(() => {
     setConfirm(undefined);
     setNote("");
-  }, [session.sessionId, id]);
+  }, [session.sessionId, id, visible]);
   if (!a || !ref || ref.sessionId !== session.sessionId) return null;
   const request = async (input: {
     watch?: boolean;
@@ -97,7 +99,7 @@ export function AgentActivity({
         style={{ color: a.blocked || count ? c.statusWarning : c.accent, fontSize: 14, fontWeight: "700" }}
       >
         {status}
-        {running && a.started && <Duration started={a.started} />}
+        {visible && running && a.started && <Duration started={a.started} />}
       </Text>
       {a.id && (
         <Label theme={theme} bold>

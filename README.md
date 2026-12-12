@@ -40,7 +40,7 @@ The host owns the queue. Voice never schedules an independent task list. A note 
 The first start opens the disclosure. Recheck shortcuts in Paseo Settings for conflicts. Use `/voice` to open controls or `/voice stop` to end the call in that conversation. Switch chats by ending the original call, reviewing its receipt and then starting the next one.
 
 - **No sound** — choose **Resume audio**, check the speaker and run **Test playback**. Browsers without output selection use the system output.
-- **Missing input** — reconnect or select a microphone, then unmute deliberately. Run **Test mic** for up to four seconds. Device choices, concise updates at panel start and optional startup cues are local to the device.
+- **Missing input** — reconnect or select a microphone, then unmute deliberately. Run **Test mic** for up to four seconds. Device choices, concise updates at call start and optional startup cues are local to the device.
 - **Connection loss** — the original peer can recover for ten seconds. A broken data channel or lost call identity ends voice. A replacement needs a click. A healthy silent owner has no idle cutoff. A crashed window loses its lease after 45 seconds.
 - **Access denied** — check local sign-in and the account's voice entitlement. An empty voice catalog falls back to labeled presets. This plugin uses a private upstream service that may change independently of Paseo.
 - **Recovery unavailable** — copy unsent text while available and compare with the bound chat. Avoid submitting until the record is verified.

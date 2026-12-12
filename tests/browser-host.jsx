@@ -27,7 +27,11 @@ const client = new Proxy(
   {
     openSettings: (id) => render("addSettingsScreen:" + id),
     openScreen: ({ screenId, params }) => render(screenId, params),
-    rpc: (def, input) => window.bridge(def.name, input),
+    rpc: (def, input) => {
+      if (def.name === "settings.gpt-voice.read") return Promise.resolve(settings);
+      if (def.name === "voice.start") window.conciseAtStart = input.concise;
+      return window.bridge(def.name, input);
+    },
     subscribe(_def, input, f) {
       const id = ++serial;
       listeners.set(id, f);
@@ -114,7 +118,7 @@ function Icon({ name, size, color }) {
 const sdkClient = {
   useRpc: (def) => (input) => client.rpc(def, input),
   useSettings: () => settings,
-  useAgents: () => [agent],
+  useAgents: () => (window.multiple ? [agent, { ...agent, id: "second" }] : [agent]),
   useAgent: (id) => (id === "second" ? { id, title: "Another project" } : id ? agent : null),
 };
 function Click({ label, onPress }) {
@@ -190,8 +194,9 @@ function render(name, params = {}) {
         <Content
           theme={selectedTheme}
           layout={{ compact: false, platform: "web" }}
-          agentId={agent.id}
-          workspaceId={agent.workspaceId}
+          {...(key.startsWith("addComposerPillItem:")
+            ? { agentId: agent.id, workspaceId: agent.workspaceId }
+            : {})}
           openScreen={client.openScreen}
           close={() => {}}
         />

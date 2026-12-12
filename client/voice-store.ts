@@ -10,6 +10,7 @@ import {
   type VoiceSessionSnapshot,
 } from "../shared/contracts";
 import {
+  readDevices,
   onConnectionChange,
   onPageExit,
   type MediaStatus,
@@ -548,7 +549,7 @@ export class VoiceClientStore {
         agentId,
         offerSdp: localPeer.offerSdp,
         protocol: 2,
-        concise: options?.concise,
+        concise: options?.concise ?? readDevices().quiet,
         mode: options?.mode ?? replacement?.mode,
       });
       sessionId = started.sessionId;
@@ -693,6 +694,10 @@ export const voiceClientStore = new VoiceClientStore();
 export function useLocalVoiceState(): LocalVoiceClientState {
   return useSyncExternalStore(voiceClientStore.subscribe, voiceClientStore.getSnapshot);
 }
-export function useMedia() {
-  return useSyncExternalStore(voiceClientStore.subscribeMedia, voiceClientStore.getMedia);
+const pauseMeter = () => () => {};
+export function useMedia(visible = true) {
+  return useSyncExternalStore(
+    visible ? voiceClientStore.subscribeMedia : pauseMeter,
+    voiceClientStore.getMedia,
+  );
 }

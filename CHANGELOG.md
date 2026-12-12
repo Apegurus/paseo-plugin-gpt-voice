@@ -25,10 +25,19 @@ Start with a disposable conversation and synthetic phrases. Try Brainstorm, pinn
 
 ### Rollback
 
-End the call, check pending submissions in Paseo, and record the current revision. To undo the Margin update on the managed Git installation, restore the previous phases 1–3 candidate.
+End the call, check pending submissions in Paseo and record the installed revision before updating. Choose the recovery target that matches the change you want to undo. Verify that the Git source can still supply that commit before proceeding.
+
+**Undo Margin only.** The previous phases 1–3 candidate uses the same settings and call record formats. This branch commit may become unavailable after a squash merge and branch removal.
 
 ```sh
 paseo plugin update gpt-voice --ref f94651f00be7cff429929881bc92c751fd77d1d0
+paseo plugin ls gpt-voice
+```
+
+**Undo all of phases 1–3.** The original installation used the main branch baseline below. Check compatibility before downgrading.
+
+```sh
+paseo plugin update gpt-voice --ref 5a0a0c20e14de373af94f0ec3ac169693e0fbcde
 paseo plugin ls gpt-voice
 ```
 

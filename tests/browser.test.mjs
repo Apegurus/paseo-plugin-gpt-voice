@@ -203,6 +203,17 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   assert.equal(await page.evaluate(() => window.packet.type), "response.cancel");
   assert.equal(await page.evaluate(() => window.speaker.enabled), false);
   await page.evaluate(() => window.pc.state("disconnected"));
+  const connection = page.getByText(/^Reconnecting · /);
+  await connection.waitFor();
+  const status = page.locator('[aria-live="polite"]').filter({ hasText: "Voice · Reconnecting" });
+  await status.waitFor();
+  const previous = await connection.innerText();
+  await page.getByText(previous, { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await status.innerText(), "Voice · Reconnecting");
+  await page
+    .locator('[role="progressbar"][aria-valuetext="Unavailable"]:visible:not([aria-valuenow])')
+    .waitFor();
+  await page.getByText("Audio levels unavailable", { exact: true }).waitFor();
   await page
     .getByText(/Reconnecting/)
     .first()
@@ -253,6 +264,9 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   });
   await page.evaluate(() => window.action("show-work"));
   await page.getByText("Testing microphone recovery").waitFor();
+  await click("Call options");
+  await button("Devices").waitFor();
+  await page.evaluate(() => window.action("show-work"));
   await click("Watch for review");
   await button("Clear watch").waitFor();
   await click("Cancel work");
@@ -271,6 +285,15 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await click("Transcript");
   await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
   await page.setViewportSize({ width: 320, height: 670 });
+  assert.ok(
+    await page
+      .getByRole("progressbar")
+      .evaluate(
+        (el) =>
+          el.children.length === 6 &&
+          [...el.children].every((bar) => getComputedStyle(bar).borderWidth === "1px"),
+      ),
+  );
   await button("Mute").focus();
   await page.keyboard.press("Enter");
   await button("Unmute").waitFor();
@@ -397,6 +420,8 @@ test("live call keeps a two-column transcript and three controls in both panel s
     AudioContext.prototype.createAnalyser = function () {
       const node = analyser.call(this);
       const input = channel++ === 0;
+      if (input)
+        Object.defineProperty(this, "state", { get: () => (window.missing ? "suspended" : "running") });
       node.getByteTimeDomainData = (values) => values.fill(input ? 156 : 128 + window.peak);
       return node;
     };
@@ -417,12 +442,14 @@ test("live call keeps a two-column transcript and three controls in both panel s
       return (
         area.height > innerHeight * 0.62 &&
         document.documentElement.scrollWidth <= innerWidth &&
-        [...document.querySelectorAll('[role="button"]')].every((control) => {
-          const rect = control.getBoundingClientRect();
-          return (
-            rect.top >= area.bottom && rect.bottom <= innerHeight && rect.height >= 44 && rect.width >= 44
-          );
-        })
+        [...document.querySelectorAll('[role="button"]')]
+          .filter((control) => control.getClientRects().length)
+          .every((control) => {
+            const rect = control.getBoundingClientRect();
+            return (
+              rect.top >= area.bottom && rect.bottom <= innerHeight && rect.height >= 44 && rect.width >= 44
+            );
+          })
       );
     });
     assert.ok(result, "Transcript gets most of the panel and controls stay within reach");
@@ -430,6 +457,17 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await render("addWorkspacePanel:voice");
   await click("Start voice");
   await page.getByText("Listening", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.conciseAtStart), true);
+  await page.evaluate(() => window.pc.state("unavailable"));
+  await page.getByText("Connection status unavailable", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("progressbar").getAttribute("aria-valuenow"), null);
+  await page.evaluate(() => {
+    window.missing = true;
+    window.pc.state("connected");
+  });
+  await page.getByText("Mic level unavailable", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("progressbar").getAttribute("aria-valuetext"), "Unavailable");
+  await page.evaluate(() => (window.missing = false));
   await page.locator('[aria-label="Mic"][aria-valuenow="22"]').waitFor();
   await healthy();
   const cb = b.transport.getCallbacks();
@@ -459,6 +497,16 @@ test("live call keeps a two-column transcript and three controls in both panel s
   assert.ok((await x(question)) >= 65);
   await healthy();
   await screen("voice-panel");
+  const spoken = page.locator('[aria-live="polite"]').filter({ hasText: "Voice · Speaking" });
+  await spoken.waitFor();
+  const finals = page.getByLabel("Live transcript").locator('[aria-live="polite"]');
+  assert.match(await finals.innerText(), /How’s the sign-in fix/);
+  assert.ok(!(await finals.innerText()).includes(last));
+  for (const peak of [0, 113, 0, 113]) {
+    await page.evaluate((peak) => (window.peak = peak), peak);
+    await page.getByText(peak ? "Speaking" : "Listening", { exact: true }).waitFor();
+    assert.equal(await spoken.count(), 1, "a short pause must not change the live announcement");
+  }
   await page.evaluate(() => {
     window.light = false;
   });
@@ -484,11 +532,21 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await render("addSidebarFooterItem:voice-live");
   await page.getByText("Voice live · Options").click();
   await click("Large captions");
+  await click("Transcript");
+  await page.getByText("Bound to Existing Test Chat").waitFor();
+  await page.evaluate(() => (window.multiple = true));
   await render("addWorkspacePanel:voice");
+  await page.getByText("Bound to Existing Test Chat").waitFor();
+  await page.evaluate(() => (window.multiple = false));
+  await render("addWorkspacePanel:voice");
+  await page.getByText("Bound to Existing Test Chat").waitFor({ state: "hidden" });
   await page.getByText(last).waitFor();
   assert.equal(await page.getByText(last).evaluate((el) => getComputedStyle(el).fontSize), "21px");
   await healthy();
   cb.onTranscriptDone("assistant", last);
+  await page.evaluate(() => window.slash());
+  await click("Agent activity");
+  await button("Cancel work").waitFor();
   await page.evaluate(() => window.slash());
   await click("Brainstorm");
   await page
@@ -497,6 +555,35 @@ test("live call keeps a two-column transcript and three controls in both panel s
     .waitFor();
   await click("Transcript");
   await click("Brainstorm · No delegation or automatic sync");
+  await click("Review transcript and sync");
+  await button("Select").first().click();
+  const draft = page.getByLabel("Instruction draft");
+  await draft.fill("Keep this draft when I leave Brainstorm");
+  assert.ok(await button("Review instruction").isDisabled());
+  const review = page.getByLabel("Review", { exact: true });
+  const scrollY = await review.evaluate((el) => (el.scrollTop = 180));
+  assert.equal(scrollY, 180);
+  await click("Call options");
+  await click("Voice");
+  await page
+    .getByText(/Brainstorm · No delegation/)
+    .first()
+    .waitFor({ state: "hidden" });
+  await click("Transcript");
+  await page.evaluate(() => window.slash());
+  await click("Decisions");
+  await click("Call options");
+  await click("Review transcript and sync");
+  await button("Selected").waitFor();
+  assert.equal(await review.evaluate((el) => el.scrollTop), scrollY);
+  assert.equal(await draft.inputValue(), "Keep this draft when I leave Brainstorm");
+  await click("Review instruction");
+  await page.getByLabel("Outgoing message").fill("An edited preview");
+  await click("Call options");
+  await click("Review transcript and sync");
+  assert.equal(await page.getByLabel("Outgoing message").inputValue(), "An edited preview");
+  await click("Back to selection");
+  await click("Call options");
   await click("Draft");
   await page
     .getByText(/Draft · Holding/)
@@ -510,6 +597,19 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await click("Hang up");
   await button("Start voice").waitFor();
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
+  await page.evaluate(() => {
+    window.conciseAtStart = null;
+    return window.action("toggle-voice");
+  });
+  await button("Hang up").waitFor();
+  assert.equal(await page.evaluate(() => window.conciseAtStart), true);
+  await page.evaluate(() => window.slash());
+  await click("Review transcript and sync");
+  await draft.waitFor();
+  assert.equal(await draft.inputValue(), "");
+  assert.equal(await button("Selected").count(), 0);
+  await click("Hang up");
+  await button("Start voice").waitFor();
   assert.equal(await page.evaluate(() => window.uninstall()), 0);
   assert.deepEqual(errors, []);
 });

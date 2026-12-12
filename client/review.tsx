@@ -79,8 +79,10 @@ export function CallReview({
   revision,
   decisions = false,
   disabled = false,
+  visible = true,
   steerInitially = false,
 }: {
+  visible?: boolean;
   steerInitially?: boolean;
   theme: Theme;
   call: Pick<CallInfo, "agentId" | "sessionId" | "started">;
@@ -136,11 +138,12 @@ export function CallReview({
     }
   };
   useEffect(() => {
+    if (!visible) return;
     void load();
     return () => {
       seq.current++;
     };
-  }, [revision, pages, call.sessionId]);
+  }, [revision, pages, call.sessionId, visible]);
   async function act(action: ReviewInput["action"]) {
     if (busy || !data) return;
     setBusy(true);

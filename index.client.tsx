@@ -133,13 +133,14 @@ export default function contribute(client: PluginClientContext) {
     schema: partSchema,
     Component: RecordFallback,
   });
+  let viewRequest = 0;
   const open = (agentId?: string, workspaceId?: string, view?: "work" | "options") =>
     client.openScreen({
       screenId: "voice-home",
       params: {
         ...(agentId ? { agentId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
-        ...(view ? { [view]: "1" } : {}),
+        ...(view ? { [view]: "1", requestId: String(++viewRequest) } : {}),
       },
     });
   const stop = () => voiceClientStore.stopActive((input) => client.rpc(voiceStopRpc, input));

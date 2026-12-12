@@ -1,6 +1,5 @@
 import { AgentActivity } from "./activity";
 import { Transcript, CallControls } from "./live-call";
-import { readDevices } from "./web";
 import { AudioOptions, CallHeader, Setup } from "./audio";
 import {
   useRpc,
@@ -16,7 +15,7 @@ import {
   type PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import { ComposerPill, ScrollView, SidebarRow, Shortcut } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import {
   voiceStartRpc,
@@ -30,7 +29,35 @@ import { useLocalVoiceState, voiceClientStore as store } from "./voice-store";
 import { Button, Label, Row, type Theme } from "./controls";
 import { CallReview, Summary } from "./review";
 
+type Page = "Transcript" | "Agent activity" | "Call options" | "Review" | "Decisions";
+
+// Each visited page owns a scroll container for this call. In particular, switching
+// modes must not destroy the review editor or its selection and preview.
+const CallPage = memo(
+  function CallPage({ name, current, children }: { name: Page; current: Page; children: ReactNode }) {
+    const visible = name === current;
+    const [visited, setVisited] = useState(false);
+    useEffect(() => {
+      if (visible) setVisited(true);
+    }, [visible]);
+    if (!visible && !visited) return null;
+    return (
+      <ScrollView
+        accessibilityLabel={name}
+        style={{ display: visible ? "flex" : "none", flex: 1, minHeight: 0 }}
+        contentContainerStyle={{ gap: 12, padding: 12 }}
+      >
+        {children}
+      </ScrollView>
+    );
+  },
+  (previous, next) =>
+    // Update on entry and exit, skip caption-driven rerenders of hidden review lists.
+    previous.name === next.name && previous.name !== previous.current && next.name !== next.current,
+);
+
 type Place = {
+  requestId?: string;
   initialView?: "Agent activity" | "Call options";
   theme: Theme;
   workspaceId?: string;
@@ -39,13 +66,21 @@ type Place = {
   openScreen: PluginPopoverProps["openScreen"];
   navigation?: PluginScreenProps["navigation"];
 };
-function VoiceSurface({ initialView, theme, workspaceId, agentId, compact, openScreen, navigation }: Place) {
+function VoiceSurface({
+  initialView,
+  requestId,
+  theme,
+  workspaceId,
+  agentId,
+  compact,
+  openScreen,
+  navigation,
+}: Place) {
   const state = useLocalVoiceState();
   const settings = useSettings(gptVoiceSettings);
   const start = useRpc(voiceStartRpc),
     stop = useRpc(voiceStopRpc),
     control = useRpc(voiceControlRpc);
-  type Page = "Transcript" | "Agent activity" | "Call options" | "Review" | "Decisions";
   const [page, setPage] = useState<Page>(initialView ?? "Transcript");
   const [short, setShort] = useState(!!compact);
   const [narrow, setNarrow] = useState(!!compact);
@@ -76,7 +111,6 @@ function VoiceSurface({ initialView, theme, workspaceId, agentId, compact, openS
       .startForAgent(agentId, start, stop, {
         workspaceId,
         mode,
-        concise: readDevices().quiet,
         autoOpenExplorer: !compact && settings.values.autoOpenExplorer,
       })
       .then((ok) => {
@@ -109,15 +143,14 @@ function VoiceSurface({ initialView, theme, workspaceId, agentId, compact, openS
     </Row>
   );
   useEffect(() => {
-    setPage("Transcript");
     setShowHistory(false);
-    setSteer(false);
     setPreparing(false);
     if (active) setSwitching(false);
   }, [active?.sessionId, agentId]);
   useEffect(() => {
-    if (initialView) setPage(initialView);
-  }, [initialView]);
+    setPage(initialView ?? "Transcript");
+    setSteer(false);
+  }, [active?.sessionId, agentId, initialView, requestId]);
   useEffect(() => {
     if (state.replacement?.agentId === agentId && state.replacement) setMode(state.replacement.mode);
   }, [state.replacement, agentId]);
@@ -127,10 +160,6 @@ function VoiceSurface({ initialView, theme, workspaceId, agentId, compact, openS
     const open = (next: Page, steering = false) => {
       setSteer(steering);
       setPage(next);
-      // Leave the options/work route so repeating the same command opens it again.
-      if (next === "Transcript" && initialView && navigation && agentId) {
-        openScreen({ screenId: "voice-home", params: { agentId, ...(workspaceId ? { workspaceId } : {}) } });
-      }
     };
     const modeNote =
       active.mode === "brainstorm"
@@ -146,6 +175,26 @@ function VoiceSurface({ initialView, theme, workspaceId, agentId, compact, openS
           ? "Unsent drafts"
           : null;
     const problem = state.error || active.lastError;
+    const heading = (
+      <View style={{ gap: 4 }}>
+        <Label theme={theme} bold>
+          {currentTitle}
+        </Label>
+        <Label theme={theme} muted>
+          {[active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")}
+        </Label>
+        {problem && (
+          <Label theme={theme} warn>
+            {problem}
+          </Label>
+        )}
+        {modeNote && (
+          <Label theme={theme} warn>
+            {modeNote}
+          </Label>
+        )}
+      </View>
+    );
     return (
       <View
         style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}
@@ -197,110 +246,101 @@ function VoiceSurface({ initialView, theme, workspaceId, agentId, compact, openS
             large={state.largeCaptions}
           />
         </View>
-        {!live && (
-          <ScrollView key={page} style={{ flex: 1 }} contentContainerStyle={{ gap: 12, padding: 12 }}>
+        <View key={active.sessionId} style={{ display: live ? "none" : "flex", flex: 1, minHeight: 0 }}>
+          <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
             <Row>
               <Button theme={theme} label="Transcript" onPress={() => open("Transcript")} />
               {!options && <Button theme={theme} label="Call options" onPress={() => open("Call options")} />}
             </Row>
-            <View style={{ gap: 4 }}>
-              <Label theme={theme} bold>
-                {currentTitle}
-              </Label>
-              <Label theme={theme} muted>
-                {[active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")}
-              </Label>
-              {problem && (
-                <Label theme={theme} warn>
-                  {problem}
-                </Label>
+          </View>
+          <CallPage name="Call options" current={page}>
+            {heading}
+            <Row>
+              <Button theme={theme} label="Open bound chat" onPress={() => go(active.agentId)} />
+              {state.pinnedToExplorer && (
+                <Button
+                  theme={theme}
+                  label="Unpin"
+                  onPress={() => store.unpinExplorer(workspaceId ?? active.workspaceId)}
+                />
               )}
-              {modeNote && (
-                <Label theme={theme} warn>
-                  {modeNote}
-                </Label>
-              )}
-            </View>
-            {options && (
-              <>
-                <Row>
-                  <Button theme={theme} label="Open bound chat" onPress={() => go(active.agentId)} />
-                  {state.pinnedToExplorer && (
-                    <Button
-                      theme={theme}
-                      label="Unpin"
-                      onPress={() => store.unpinExplorer(workspaceId ?? active.workspaceId)}
-                    />
-                  )}
-                </Row>
-                <Row>
-                  <Button
-                    theme={theme}
-                    label={
-                      active.pendingPermissionCount ? "Agent activity · Approval needed" : "Agent activity"
-                    }
-                    onPress={() => open("Agent activity")}
-                  />
-                  <Button theme={theme} label="Decisions" onPress={() => open("Decisions")} />
-                  <Button theme={theme} label="Review transcript and sync" onPress={() => open("Review")} />
-                </Row>
-                <AudioOptions theme={theme} />
-                {modes(active.mode, true)}
-                {active.holding && active.mode === "ordinary" && (
-                  <Button
-                    theme={theme}
-                    label="Resume ordinary voice"
-                    onPress={() => change({ mode: "ordinary" })}
-                  />
-                )}
-                <Row>
-                  <Button
-                    theme={theme}
-                    label="Concise updates"
-                    selected={active.concise}
-                    onPress={() => change({ concise: !active.concise })}
-                  />
-                  <Button
-                    theme={theme}
-                    label="Large captions"
-                    selected={state.largeCaptions}
-                    onPress={() => store.toggleCaptions()}
-                  />
-                </Row>
-                <Row>
-                  {[
-                    ["toggle-voice", "Voice"],
-                    ["mute-voice", "Mute"],
-                    ["interrupt-voice", "Interrupt"],
-                    ["show-work", "Work"],
-                  ].map(([id, label]) => (
-                    <Row key={id}>
-                      <Label theme={theme} muted>
-                        {label}
-                      </Label>
-                      <Shortcut action={id} />
-                    </Row>
-                  ))}
-                </Row>
-              </>
-            )}
-            {page === "Agent activity" && (
-              <AgentActivity theme={theme} session={active} go={go} steer={() => open("Review", true)} />
-            )}
-            {receipt && (page === "Review" || page === "Decisions") && (
-              <CallReview
-                key={active.sessionId}
+            </Row>
+            <Row>
+              <Button
                 theme={theme}
-                call={receipt.call}
-                revision={receipt.revision}
-                steerInitially={steer}
-                disabled={active.mode === "brainstorm"}
-                decisions={page === "Decisions"}
+                label={active.pendingPermissionCount ? "Agent activity · Approval needed" : "Agent activity"}
+                onPress={() => open("Agent activity")}
+              />
+              <Button theme={theme} label="Decisions" onPress={() => open("Decisions")} />
+              <Button theme={theme} label="Review transcript and sync" onPress={() => open("Review")} />
+            </Row>
+            <AudioOptions theme={theme} visible={options} />
+            {modes(active.mode, true)}
+            {active.holding && active.mode === "ordinary" && (
+              <Button
+                theme={theme}
+                label="Resume ordinary voice"
+                onPress={() => change({ mode: "ordinary" })}
               />
             )}
-            {receipt && (options || page === "Agent activity") && <Summary theme={theme} r={receipt} />}
-          </ScrollView>
-        )}
+            <Row>
+              <Button
+                theme={theme}
+                label="Concise updates"
+                selected={active.concise}
+                onPress={() => change({ concise: !active.concise })}
+              />
+              <Button
+                theme={theme}
+                label="Large captions"
+                selected={state.largeCaptions}
+                onPress={() => store.toggleCaptions()}
+              />
+            </Row>
+            <Row>
+              {[
+                ["toggle-voice", "Voice"],
+                ["mute-voice", "Mute"],
+                ["interrupt-voice", "Interrupt"],
+                ["show-work", "Work"],
+              ].map(([id, label]) => (
+                <Row key={id}>
+                  <Label theme={theme} muted>
+                    {label}
+                  </Label>
+                  <Shortcut action={id} />
+                </Row>
+              ))}
+            </Row>
+            {receipt && <Summary theme={theme} r={receipt} />}
+          </CallPage>
+          <CallPage name="Agent activity" current={page}>
+            {heading}
+            <AgentActivity
+              theme={theme}
+              session={active}
+              visible={page === "Agent activity"}
+              go={go}
+              steer={() => open("Review", true)}
+            />
+            {receipt && <Summary theme={theme} r={receipt} />}
+          </CallPage>
+          {receipt &&
+            (["Review", "Decisions"] as const).map((name) => (
+              <CallPage key={name} name={name} current={page}>
+                {heading}
+                <CallReview
+                  theme={theme}
+                  call={receipt.call}
+                  revision={receipt.revision}
+                  visible={page === name}
+                  steerInitially={name === "Review" && steer}
+                  disabled={active.mode === "brainstorm"}
+                  decisions={name === "Decisions"}
+                />
+              </CallPage>
+            ))}
+        </View>
         <CallControls theme={theme} compact={short} muted={state.muted} />
       </View>
     );
@@ -480,6 +520,7 @@ export function VoiceScreen(props: PluginScreenProps) {
   return (
     <VoiceSurface
       {...props}
+      requestId={props.params.requestId}
       initialView={
         props.params.work === "1"
           ? "Agent activity"
