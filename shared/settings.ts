@@ -24,11 +24,7 @@ export const DEFAULT_VOICE_BEHAVIOR_PROMPT = [
   "Keep talking naturally while delegated work runs, alert clearly if Paseo permission approval is needed, and summarize results concisely.",
 ].join(" ");
 
-export const RecentTokenBudgetSchema = z.union([
-  z.literal(1500),
-  z.literal(2500),
-  z.literal(3500),
-]);
+export const RecentTokenBudgetSchema = z.union([z.literal(1500), z.literal(2500), z.literal(3500)]);
 
 export const ActiveTurnBehaviorSchema = z.enum(["queue", "steer"]);
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
@@ -51,7 +47,7 @@ export const gptVoiceSettings = defineSettings({
   scope: "host",
   version: 2,
   migrate(values, fromVersion) {
-    if(fromVersion!==1)throw new Error("Unsupported settings version");
+    if (fromVersion !== 1) throw new Error("Unsupported settings version");
     return GptVoiceSettingsSchema.parse(values);
   },
   schema: GptVoiceSettingsSchema,

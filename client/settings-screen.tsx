@@ -1,4 +1,4 @@
-import {Setup,DevicePanel} from "./audio";
+import { Setup, DevicePanel } from "./audio";
 import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   ScrollView,
@@ -155,16 +155,26 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
       contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 16 }}
     >
       <SettingsSection title="Setup">
-        <SettingsCard><Setup theme={theme}/></SettingsCard>
+        <SettingsCard>
+          <Setup theme={theme} />
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title="Audio on this device">
-        <SettingsCard><DevicePanel theme={theme}/></SettingsCard>
+        <SettingsCard>
+          <DevicePanel theme={theme} />
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title="Voice service">
         <SettingsCard>
           <SettingsSelect
             label="Voice"
-            hint={voicesQuery.data?.source==="account"?"Account catalog":voicesQuery.data?.source==="cached"?"Cached account catalog":"Preset fallback. Account choices unavailable."}
+            hint={
+              voicesQuery.data?.source === "account"
+                ? "Account catalog"
+                : voicesQuery.data?.source === "cached"
+                  ? "Cached account catalog"
+                  : "Preset fallback. Account choices unavailable."
+            }
             value={draft.voice}
             options={voiceOptions}
             onValueChange={(value) => update("voice", value)}
@@ -231,9 +241,9 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               </Text>
             </View>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
-              Leave empty to track the built-in default instructions. Customize tone, pacing,
-              language, or delegation preferences here—runtime agent binding, truncation safety,
-              and silent background-briefing rules are always appended automatically.
+              Leave empty to track the built-in default instructions. Customize tone, pacing, language, or
+              delegation preferences here—runtime agent binding, truncation safety, and silent
+              background-briefing rules are always appended automatically.
             </Text>
             <TextInput
               multiline

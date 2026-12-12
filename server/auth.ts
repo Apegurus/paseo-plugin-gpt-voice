@@ -1,4 +1,4 @@
-import manifest from "../package.json" with {type:"json"};
+import { manifest } from "../shared/version";
 import { spawnProcess, terminateProcess, execCommand } from "@getpaseo/plugin/server";
 import { scrubVoiceText } from "./context";
 import { readFile } from "node:fs/promises";
@@ -17,7 +17,7 @@ export interface AuthProvider {
 }
 
 export interface VoiceCatalogResult {
-  source:"account"|"presets"|"cached";
+  source: "account" | "presets" | "cached";
   accountSelected: string | null;
   voices: Array<{ value: string; label: string }>;
 }
@@ -44,12 +44,10 @@ export function decodeJwtExpMs(token: string): number | null {
   try {
     const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padLen = (4 - (padded.length % 4)) % 4;
-    const payload = JSON.parse(
-      Buffer.from(padded + "=".repeat(padLen), "base64").toString("utf8"),
-    ) as { exp?: unknown };
-    return typeof payload.exp === "number" && Number.isFinite(payload.exp)
-      ? payload.exp * 1000
-      : null;
+    const payload = JSON.parse(Buffer.from(padded + "=".repeat(padLen), "base64").toString("utf8")) as {
+      exp?: unknown;
+    };
+    return typeof payload.exp === "number" && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
   } catch {
     return null;
   }
@@ -224,10 +222,10 @@ export async function refreshViaCodexAppServer(
   timeoutMs = 15_000,
   options?: { codexBin?: string },
 ): Promise<void> {
-  const [res] = await runCodexAppServerCalls(
-    [{ method: "account/read", params: { refreshToken: true } }],
-    { timeoutMs, codexBin: options?.codexBin },
-  );
+  const [res] = await runCodexAppServerCalls([{ method: "account/read", params: { refreshToken: true } }], {
+    timeoutMs,
+    codexBin: options?.codexBin,
+  });
   if (!res || !res.ok) {
     throw res?.error ?? new Error("Codex token refresh failed.");
   }
@@ -235,7 +233,8 @@ export async function refreshViaCodexAppServer(
 
 export async function listAvailableVoices(options?: { codexBin?: string }): Promise<VoiceCatalogResult> {
   const fallback: VoiceCatalogResult = {
-    source:"presets",accountSelected: null,
+    source: "presets",
+    accountSelected: null,
     voices: VOICE_PRESET_OPTIONS.map((v) => ({ value: v.value, label: v.label })),
   };
   try {
@@ -253,9 +252,7 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
           voices?: Array<{ voice?: string; name?: string }>;
         } | null)
       : null;
-    const listRes = listOutcome?.ok
-      ? (listOutcome.value as { voices?: { v3?: string[] } } | null)
-      : null;
+    const listRes = listOutcome?.ok ? (listOutcome.value as { voices?: { v3?: string[] } } | null) : null;
 
     const nameMap = new Map<string, string>();
     for (const v of settingsRes?.voices ?? []) {
@@ -274,9 +271,7 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
     const voices: Array<{ value: string; label: string }> = [
       {
         value: "account-default",
-        label: selectedLabel
-          ? `Account default (${selectedLabel})`
-          : "Account default (ChatGPT setting)",
+        label: selectedLabel ? `Account default (${selectedLabel})` : "Account default (ChatGPT setting)",
       },
     ];
     const seen = new Set<string>(["account-default"]);
@@ -284,11 +279,10 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
       const normalized = id.trim().toLowerCase();
       if (!normalized || seen.has(normalized)) continue;
       seen.add(normalized);
-      const display =
-        nameMap.get(normalized) ?? normalized.charAt(0).toUpperCase() + normalized.slice(1);
+      const display = nameMap.get(normalized) ?? normalized.charAt(0).toUpperCase() + normalized.slice(1);
       voices.push({ value: normalized, label: display });
     }
-    return { source:"account",accountSelected: selectedLabel, voices };
+    return { source: "account", accountSelected: selectedLabel, voices };
   } catch {
     return fallback;
   }
@@ -303,7 +297,7 @@ export function createCodexAuthProvider(options?: {
   const refresh = options?.refresh ?? refreshViaCodexAppServer;
   const now = options?.now ?? Date.now;
 
-  let refreshing:Promise<void>|undefined;
+  let refreshing: Promise<void> | undefined;
   return {
     async getCredentials(req) {
       let creds = await readCodexAuthFile(authPath);
@@ -311,11 +305,13 @@ export function createCodexAuthProvider(options?: {
         req?.forceRefresh === true ||
         (creds.expiresAtMs !== null && creds.expiresAtMs - now() < REFRESH_MARGIN_MS);
       if (needsRefresh) {
-        refreshing??=refresh().finally(()=>{refreshing=undefined});
-        const account=creds.accountId;
+        refreshing ??= refresh().finally(() => {
+          refreshing = undefined;
+        });
+        const account = creds.accountId;
         await refreshing;
         creds = await readCodexAuthFile(authPath);
-        if(creds.accountId!==account)throw new Error("Codex account changed. Start again.");
+        if (creds.accountId !== account) throw new Error("Codex account changed. Start again.");
       }
       if (creds.expiresAtMs !== null && creds.expiresAtMs <= now()) {
         throw new Error("Codex ChatGPT sign-in has expired. Run `codex login` on the daemon host.");
@@ -325,31 +321,48 @@ export function createCodexAuthProvider(options?: {
   };
 }
 
-export async function checkSetup(){
- async function has(name:string,override?:string){
-   try{await execCommand(resolveCliBinary(name,override),["--version"],{timeout:3000});return true}catch{return false}
- }
- const [codex,paseo,auth]=await Promise.all([
-   has("codex",process.env.PASEO_VOICE_CODEX_BIN),has("paseo",process.env.PASEO_VOICE_CLI_BIN),
-   readCodexAuthFile(resolveCodexAuthPath()).catch(()=>null)
- ]);
- const login: "missing"|"expired"|"present"=!auth?"missing":auth.expiresAtMs!==null && auth.expiresAtMs<=Date.now()?"expired":"present";
- return {codex,paseo,login};
+export async function checkSetup() {
+  async function has(name: string, override?: string) {
+    try {
+      await execCommand(resolveCliBinary(name, override), ["--version"], { timeout: 3000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const [codex, paseo, auth] = await Promise.all([
+    has("codex", process.env.PASEO_VOICE_CODEX_BIN),
+    has("paseo", process.env.PASEO_VOICE_CLI_BIN),
+    readCodexAuthFile(resolveCodexAuthPath()).catch(() => null),
+  ]);
+  const login: "missing" | "expired" | "present" = !auth
+    ? "missing"
+    : auth.expiresAtMs !== null && auth.expiresAtMs <= Date.now()
+      ? "expired"
+      : "present";
+  return { codex, paseo, login };
 }
 
-export function voiceCatalog(){
- let cache:{account:string;until:number;value:Promise<VoiceCatalogResult>}|undefined;
- return async ():Promise<VoiceCatalogResult>=>{
-   const auth=await readCodexAuthFile(resolveCodexAuthPath()).catch(()=>null);
-   if(!auth){
-     cache=undefined;
-     return {source:"presets",accountSelected:null,voices:VOICE_PRESET_OPTIONS.map(v=>({...v}))};
-   }
-   if(cache && cache.account===auth.accountId && cache.until>Date.now()){
-     const result=await cache.value;
-     return {...result,source:result.source==="account"?"cached":result.source};
-   }
-   cache={account:auth.accountId,until:Date.now()+60000,value:listAvailableVoices()};
-   return cache.value;
- };
+export function voiceCatalog(
+  account = async () => (await readCodexAuthFile(resolveCodexAuthPath()).catch(() => null))?.accountId,
+  list: () => Promise<VoiceCatalogResult> = listAvailableVoices,
+) {
+  let cache: { account: string; until: number; value: Promise<VoiceCatalogResult> } | undefined;
+  return async (): Promise<VoiceCatalogResult> => {
+    const accountId = await account();
+    if (!accountId) {
+      cache = undefined;
+      return {
+        source: "presets",
+        accountSelected: null,
+        voices: VOICE_PRESET_OPTIONS.map((v) => ({ ...v })),
+      };
+    }
+    if (cache && cache.account === accountId && cache.until > Date.now()) {
+      const result = await cache.value;
+      return { ...result, source: result.source === "account" ? "cached" : result.source };
+    }
+    cache = { account: accountId, until: Date.now() + 60000, value: list() };
+    return cache.value;
+  };
 }

@@ -1,14 +1,27 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { Receipt } from "../shared/delivery";
-type Owner={agentId:string;sessionId:string;owner:string};
-type Stop=(input:Owner&{syncContext?:false})=>Promise<{stopped:boolean;receipt?:Receipt}>;
+type Owner = { agentId: string; sessionId: string; owner: string };
+type Stop = (input: Owner & { syncContext?: false }) => Promise<{ stopped: boolean; receipt?: Receipt }>;
 import { useSyncExternalStore } from "react";
-import {voiceControlRpc,voiceEventsSubscription,voiceStopRpc, type VoiceSessionSnapshot } from "../shared/contracts";
-import {onConnectionChange,onPageExit, type MediaStatus,type Devices,createWebVoicePeer, isWebVoiceSupported, type WebVoicePeer } from "./web";
+import {
+  voiceControlRpc,
+  voiceEventsSubscription,
+  voiceStopRpc,
+  type VoiceSessionSnapshot,
+} from "../shared/contracts";
+import {
+  onConnectionChange,
+  onPageExit,
+  type MediaStatus,
+  type Devices,
+  createWebVoicePeer,
+  isWebVoiceSupported,
+  type WebVoicePeer,
+} from "./web";
 
 export interface LocalVoiceClientState {
-  replacement:{agentId:string;muted:boolean;mode:VoiceSessionSnapshot["mode"]}|null;
-  receipt:Receipt|null;
+  replacement: { agentId: string; muted: boolean; mode: VoiceSessionSnapshot["mode"] } | null;
+  receipt: Receipt | null;
   supported: boolean;
   connectingAgentId: string | null;
   localSessionId: string | null;
@@ -24,12 +37,7 @@ export interface ExplorerBridge {
     workspaceId: string,
     intent: "reveal" | "background",
   ): { tabId: string; wasHidden: boolean; priorTabIds?: readonly string[] } | null;
-  close(
-    workspaceId: string,
-    tabId: string,
-    hideIfWasHidden: boolean,
-    priorTabIds?: readonly string[],
-  ): void;
+  close(workspaceId: string, tabId: string, hideIfWasHidden: boolean, priorTabIds?: readonly string[]): void;
 }
 
 export interface VoiceClientStoreDeps {
@@ -38,108 +46,190 @@ export interface VoiceClientStoreDeps {
 }
 
 export class VoiceClientStore {
-  private client?:PluginClientContext;
-  private owner:Owner|null=null;
-  private release?:()=>void;
-  private heartbeat?:ReturnType<typeof setInterval>;
-  private expires=0;
-  private captionTimer?:ReturnType<typeof setTimeout>;
-  private pendingCaption?:{sessionId:string;role:"user"|"assistant";text:string};
-  private pageExit?:()=>void;
-  private media:MediaStatus|null=null;
-  private listenersMedia=new Set<()=>void>();
-  private retryTimers: ReturnType<typeof setTimeout>[]=[];
-  private deadline?:ReturnType<typeof setTimeout>;
-  private bootTimer?:ReturnType<typeof setTimeout>;
-  attach(client:PluginClientContext){
-    this.client=client;
-    this.pageExit=onPageExit(()=>void this.stopActive(i=>client.rpc(voiceStopRpc,i),{syncContext:false}));
+  private client?: PluginClientContext;
+  private owner: Owner | null = null;
+  private release?: () => void;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  private expires = 0;
+  private captionTimer?: ReturnType<typeof setTimeout>;
+  private pendingCaption?: { sessionId: string; role: "user" | "assistant"; text: string };
+  private approved?: { agentId: string; revision: string };
+  rememberDisclosure(agentId: string, revision: string) {
+    this.approved = { agentId, revision };
   }
-  subscribeMedia=(f:()=>void)=>{this.listenersMedia.add(f);return ()=>{this.listenersMedia.delete(f)}}
-  getMedia=()=>this.media;
-  resumeAudio(){void this.peer?.resume()}
-  async changeDevice(patch:Partial<Devices>){await this.peer?.changeDevice(patch)}
-  private sendSignal(update:{speaking?:boolean;degraded?:boolean}){
-    if(this.owner&&this.client)void this.client.rpc(voiceControlRpc,{...this.owner,...update}).catch(()=>{});
+  canStartDirect(agentId: string, revision: string) {
+    return (
+      !this.state.remoteSession &&
+      !this.state.replacement &&
+      !this.state.connectingAgentId &&
+      this.approved?.agentId === agentId &&
+      this.approved.revision === revision
+    );
   }
-  private setMedia(status:MediaStatus|null){
-    const was=this.media;
-    this.media=status;
-    if(status){
-      if(!!was?.reconnectUntil!==!!status.reconnectUntil)this.sendSignal({degraded:!!status.reconnectUntil});
-      if(status.deviceLost&&!was?.deviceLost)this.update({muted:true});
+  private pageExit?: () => void;
+  private media: MediaStatus | null = null;
+  private listenersMedia = new Set<() => void>();
+  private retryTimers: ReturnType<typeof setTimeout>[] = [];
+  private deadline?: ReturnType<typeof setTimeout>;
+  private bootTimer?: ReturnType<typeof setTimeout>;
+  attach(client: PluginClientContext) {
+    this.client = client;
+    this.pageExit = onPageExit(
+      () => void this.stopActive((i) => client.rpc(voiceStopRpc, i), { syncContext: false }),
+    );
+  }
+  subscribeMedia = (f: () => void) => {
+    this.listenersMedia.add(f);
+    return () => {
+      this.listenersMedia.delete(f);
+    };
+  };
+  getMedia = () => this.media;
+  resumeAudio() {
+    void this.peer?.resume();
+  }
+  async changeDevice(patch: Partial<Devices>) {
+    await this.peer?.changeDevice(patch);
+  }
+  private sendSignal(update: { interrupt?: boolean; speaking?: boolean; degraded?: boolean }) {
+    if (this.owner && this.client)
+      void this.client.rpc(voiceControlRpc, { ...this.owner, ...update }).catch(() => {});
+  }
+  private setMedia(status: MediaStatus | null) {
+    const was = this.media;
+    this.media = status;
+    if (status) {
+      if (!!was?.reconnectUntil !== !!status.reconnectUntil)
+        this.sendSignal({ degraded: !!status.reconnectUntil });
+      if (status.deviceLost && !was?.deviceLost) this.update({ muted: true });
     }
-    for(const f of this.listenersMedia)f();
+    for (const f of this.listenersMedia) f();
   }
-  private replacement(){
-    return this.state.localAgentId?{agentId:this.state.localAgentId,muted:this.state.muted,mode:this.state.remoteSession?.mode??"ordinary" as const}:null;
+  private replacement() {
+    return this.state.localAgentId
+      ? {
+          agentId: this.state.localAgentId,
+          muted: this.state.muted,
+          mode: this.state.remoteSession?.mode ?? ("ordinary" as const),
+        }
+      : null;
   }
-  credentials(){return this.owner}
-  private clearRetries(){
-    this.retryTimers.forEach(t=>clearTimeout(t));
-    this.retryTimers=[];
+  openSettings() {
+    this.client?.openSettings("gpt-voice");
   }
-  private takeOwnership(ref:Owner){
-    this.owner=ref;
-    const client=this.client;
-    if(!client)return;
-    const sub=client.subscribe(voiceEventsSubscription,{owner:ref.owner,agentId:ref.agentId},event=>{
-      if(this.owner!==ref)return;
-      if(event.type==="snapshot"&&event.activeSession?.sessionId===ref.sessionId)this.setRemoteSession(event.activeSession);
-      if(event.type==="transcript_delta")this.caption(ref.sessionId,event.role,event.fullText);
-      if(event.type==="transcript_done")this.clearCaption();
-      if(event.type==="closed")this.handleRemoteClosed(event.sessionId);
-    },{onClosed:()=>this.loseOwner(ref)});
-    void sub.ready.catch(()=>this.loseOwner(ref));
-    this.expires=Date.now()+42000;
-    const scheduleExpiry=()=>{
+  credentials() {
+    return this.owner;
+  }
+  private clearRetries() {
+    this.retryTimers.forEach((t) => clearTimeout(t));
+    this.retryTimers = [];
+  }
+  private takeOwnership(ref: Owner) {
+    this.owner = ref;
+    const client = this.client;
+    if (!client) return;
+    const sub = client.subscribe(
+      voiceEventsSubscription,
+      { owner: ref.owner, agentId: ref.agentId },
+      (event) => {
+        if (this.owner !== ref) return;
+        if (event.type === "snapshot" && event.activeSession?.sessionId === ref.sessionId)
+          this.setRemoteSession(event.activeSession);
+        if (event.type === "transcript_delta") this.caption(ref.sessionId, event.role, event.fullText);
+        if (event.type === "transcript_done") this.clearCaption();
+        if (event.type === "closed") this.handleRemoteClosed(event.sessionId);
+      },
+      { onClosed: () => this.loseOwner(ref) },
+    );
+    void sub.ready.catch(() => this.loseOwner(ref));
+    this.expires = Date.now() + 42000;
+    const scheduleExpiry = () => {
       clearTimeout(this.deadline);
-      this.deadline=setTimeout(()=>this.loseOwner(ref),Math.max(0,this.expires-Date.now()));
+      this.deadline = setTimeout(() => this.loseOwner(ref), Math.max(0, this.expires - Date.now()));
     };
     scheduleExpiry();
-    let attempt=0;
-    const recover=()=>{
-      if(this.owner!==ref||this.retryTimers.length)return;
+    let attempt = 0;
+    const recover = () => {
+      if (this.owner !== ref || this.retryTimers.length) return;
       ++attempt;
-      this.retryTimers=[1000,3000,7000].map(delay=>setTimeout(beat,delay));
-      this.retryTimers.push(setTimeout(()=>this.loseOwner(ref),10000));
-      this.peer?.suspend(Date.now()+10000);
+      this.retryTimers = [1000, 3000, 7000].map((delay) => setTimeout(beat, delay));
+      this.retryTimers.push(setTimeout(() => this.loseOwner(ref), 10000));
+      this.peer?.suspend(Date.now() + 10000);
     };
-    const beat=()=>{
-      if(this.owner!==ref)return;
-      const started=Date.now(),id=++attempt;
-      if(started>=this.expires){this.loseOwner(ref);return;}
-      const lag=setTimeout(()=>{if(id===attempt)recover()},3000);
-      void client.rpc(voiceControlRpc,{...ref,renew:true}).then(snapshot=>{
-        if(this.owner!==ref||id!==attempt)return;
-        if(Date.now()>=this.expires||snapshot.sessionId!==ref.sessionId||!snapshot.receipt){this.loseOwner(ref);return;}
-        if(this.retryTimers.length){this.clearRetries();this.peer?.suspend(0)}
-        this.expires=Math.max(this.expires,started+42000);scheduleExpiry();
-        this.setRemoteSession(snapshot);
-      }).catch(()=>{if(id===attempt)recover()}).finally(()=>clearTimeout(lag));
+    const beat = () => {
+      if (this.owner !== ref) return;
+      const started = Date.now(),
+        id = ++attempt;
+      if (started >= this.expires) {
+        this.loseOwner(ref);
+        return;
+      }
+      const lag = setTimeout(() => {
+        if (id === attempt) recover();
+      }, 3000);
+      void client
+        .rpc(voiceControlRpc, { ...ref, renew: true })
+        .then((snapshot) => {
+          if (this.owner !== ref || id !== attempt) return;
+          if (Date.now() >= this.expires || snapshot.sessionId !== ref.sessionId || !snapshot.receipt) {
+            this.loseOwner(ref);
+            return;
+          }
+          if (this.retryTimers.length) {
+            this.clearRetries();
+            this.peer?.suspend(0);
+          }
+          this.expires = Math.max(this.expires, started + 42000);
+          scheduleExpiry();
+          this.setRemoteSession(snapshot);
+        })
+        .catch(() => {
+          if (id === attempt) recover();
+        })
+        .finally(() => clearTimeout(lag));
     };
-    const detach=onConnectionChange(recover,()=>{recover();beat()});
-    this.release=()=>{detach();void sub.release().catch(()=>{})};
-    this.heartbeat=setInterval(()=>{if(!this.retryTimers.length)beat()},10000);
+    const detach = onConnectionChange(recover, () => {
+      recover();
+      beat();
+    });
+    this.release = () => {
+      detach();
+      void sub.release().catch(() => {});
+    };
+    this.heartbeat = setInterval(() => {
+      if (!this.retryTimers.length) beat();
+    }, 10000);
     beat();
   }
-  private loseOwner(ref:Owner){
-    if(this.owner!==ref)return;
-    const replacement=this.replacement();this.teardownPeerOnly();
-    if(this.client)void this.client.rpc(voiceStopRpc,{...ref,syncContext:false}).catch(()=>{});
+  private loseOwner(ref: Owner) {
+    if (this.owner !== ref) return;
+    const replacement = this.replacement();
+    this.teardownPeerOnly();
+    if (this.client) void this.client.rpc(voiceStopRpc, { ...ref, syncContext: false }).catch(() => {});
     this.closeAutoOpenedTabs();
-    this.update({replacement,pinnedToExplorer:false,connectingAgentId:null,localSessionId:null,localAgentId:null,remoteSession:null,error:"Voice connection lost. Review the call before starting a replacement."});
+    this.update({
+      replacement,
+      pinnedToExplorer: false,
+      connectingAgentId: null,
+      localSessionId: null,
+      localAgentId: null,
+      remoteSession: null,
+      error: "Voice connection lost. Review the call before starting a replacement.",
+    });
   }
-  private clearCaption(){
-    clearTimeout(this.captionTimer);this.captionTimer=undefined;this.pendingCaption=undefined;
+  private clearCaption() {
+    clearTimeout(this.captionTimer);
+    this.captionTimer = undefined;
+    this.pendingCaption = undefined;
   }
-  private caption(sessionId:string,role:"user"|"assistant",text:string){
-    this.pendingCaption={sessionId,role,text};
-    if(!this.captionTimer)this.captionTimer=setTimeout(()=>{
-      const latest=this.pendingCaption;
-      this.clearCaption();
-      if(latest)this.applyLiveCaption(latest.sessionId,latest.role,latest.text);
-    },50);
+  private caption(sessionId: string, role: "user" | "assistant", text: string) {
+    this.pendingCaption = { sessionId, role, text };
+    if (!this.captionTimer)
+      this.captionTimer = setTimeout(() => {
+        const latest = this.pendingCaption;
+        this.clearCaption();
+        if (latest) this.applyLiveCaption(latest.sessionId, latest.role, latest.text);
+      }, 50);
   }
   private readonly createPeer: typeof createWebVoicePeer;
   private readonly checkSupported: () => boolean;
@@ -163,7 +253,9 @@ export class VoiceClientStore {
 
   private createInitialState(): LocalVoiceClientState {
     return {
-      replacement:null,receipt:null,supported: this.checkSupported(),
+      replacement: null,
+      receipt: null,
+      supported: this.checkSupported(),
       connectingAgentId: null,
       localSessionId: null,
       localAgentId: null,
@@ -187,10 +279,7 @@ export class VoiceClientStore {
     this.explorerBridge = bridge;
   }
 
-  openInExplorer(
-    workspaceId: string | null | undefined,
-    intent: "reveal" | "background" = "reveal",
-  ): void {
+  openInExplorer(workspaceId: string | null | undefined, intent: "reveal" | "background" = "reveal"): void {
     if (!workspaceId || !this.explorerBridge) return;
     try {
       const opened = this.explorerBridge.open(workspaceId, intent);
@@ -208,9 +297,8 @@ export class VoiceClientStore {
     if (this.pinnedTabs.has(workspaceId)) return;
     const isLiveOrConnecting = Boolean(
       this.state.connectingAgentId ||
-        (this.state.remoteSession &&
-          (this.state.remoteSession.status === "live" ||
-            this.state.remoteSession.status === "connecting")),
+      (this.state.remoteSession &&
+        (this.state.remoteSession.status === "live" || this.state.remoteSession.status === "connecting")),
     );
     if (!isLiveOrConnecting) return;
     try {
@@ -230,7 +318,10 @@ export class VoiceClientStore {
       return;
     }
     for (const [wsId, entry] of [...this.pinnedTabs.entries()]) {
-      if (keepWorkspaces?.has(wsId)){ this.pinnedTabs.delete(wsId);continue;}
+      if (keepWorkspaces?.has(wsId)) {
+        this.pinnedTabs.delete(wsId);
+        continue;
+      }
       try {
         this.explorerBridge.close(wsId, entry.tabId, entry.wasHidden, entry.priorTabIds);
       } catch {}
@@ -244,10 +335,15 @@ export class VoiceClientStore {
   }
 
   setRemoteSession(session: VoiceSessionSnapshot | null): void {
-    if(session && this.owner && (session.sessionId!==this.owner.sessionId || !session.receipt))return;
-    if(session && session.sessionId===this.state.remoteSession?.sessionId && session.revision<this.state.remoteSession.revision)return;
+    if (session && this.owner && (session.sessionId !== this.owner.sessionId || !session.receipt)) return;
+    if (
+      session &&
+      session.sessionId === this.state.remoteSession?.sessionId &&
+      session.revision < this.state.remoteSession.revision
+    )
+      return;
     const patch: Partial<LocalVoiceClientState> = { remoteSession: session };
-    if(session?.receipt)patch.receipt=session.receipt;
+    if (session?.receipt) patch.receipt = session.receipt;
     if (!session) {
       if (this.state.localSessionId) {
         this.activeAttemptId = ++this.attemptCounter;
@@ -275,9 +371,13 @@ export class VoiceClientStore {
       return;
     }
     if (!currentRemoteId && !currentLocalId) return;
-    const replacement=this.replacement();
+    const replacement = this.replacement();
     this.setRemoteSession(null);
-    if(replacement)this.update({replacement,error:"Call interrupted. Review the receipt before starting a replacement."});
+    if (replacement)
+      this.update({
+        replacement,
+        error: "Call interrupted. Review the receipt before starting a replacement.",
+      });
   }
 
   handleRemoteError(sessionId: string, message: string): void {
@@ -310,23 +410,33 @@ export class VoiceClientStore {
 
   async startForAgent(
     agentId: string,
-    rpcStart: (input: { agentId: string; offerSdp: string;protocol:2; mode?:"ordinary"|"brainstorm"|"draft" }) => Promise<{
-      owner:string;
+    rpcStart: (input: {
+      agentId: string;
+      offerSdp: string;
+      protocol: 2;
+      concise?: boolean;
+      mode?: "ordinary" | "brainstorm" | "draft";
+    }) => Promise<{
+      owner: string;
       sessionId: string;
       agentId: string;
       workspaceId: string | null;
       answerSdp: string;
     }>,
     rpcStop: Stop,
-    options?: { autoOpenExplorer?: boolean; workspaceId?: string | null; mode?:"ordinary"|"brainstorm"|"draft" },
+    options?: {
+      autoOpenExplorer?: boolean;
+      workspaceId?: string | null;
+      concise?: boolean;
+      mode?: "ordinary" | "brainstorm" | "draft";
+    },
   ): Promise<boolean> {
     if (this.state.connectingAgentId) return false;
     if (
       this.state.localAgentId === agentId ||
       (this.state.remoteSession &&
         this.state.remoteSession.agentId === agentId &&
-        (this.state.remoteSession.status === "live" ||
-          this.state.remoteSession.status === "connecting"))
+        (this.state.remoteSession.status === "live" || this.state.remoteSession.status === "connecting"))
     ) {
       return false;
     }
@@ -337,7 +447,7 @@ export class VoiceClientStore {
       return false;
     }
 
-    const replacement=this.state.replacement?.agentId===agentId?this.state.replacement:null;
+    const replacement = this.state.replacement?.agentId === agentId ? this.state.replacement : null;
     const myAttempt = ++this.attemptCounter;
     this.activeAttemptId = myAttempt;
     const abort = new AbortController();
@@ -345,7 +455,7 @@ export class VoiceClientStore {
     const isCurrentAttempt = () => this.activeAttemptId === myAttempt && !abort.signal.aborted;
 
     this.update({
-      receipt:null,connectingAgentId: agentId,
+      connectingAgentId: agentId,
       error: null,
       pinnedToExplorer: options?.autoOpenExplorer ? true : this.state.pinnedToExplorer,
     });
@@ -356,19 +466,28 @@ export class VoiceClientStore {
 
     let localPeer: WebVoicePeer | null = null;
     let sessionId: string | null = null;
-    let ref:Owner|null=null;
+    let ref: Owner | null = null;
     let failedDuringSetup = false;
 
     try {
-      this.bootTimer=setTimeout(()=>{
-        if(!isCurrentAttempt())return;
+      this.bootTimer = setTimeout(() => {
+        if (!isCurrentAttempt()) return;
         this.teardownPeerOnly();
-        this.update({connectingAgentId:null,localAgentId:null,localSessionId:null,error:"Voice start timed out. Check setup before retrying."});
-      },75000);
+        this.update({
+          connectingAgentId: null,
+          localAgentId: null,
+          localSessionId: null,
+          error: "Voice start timed out. Check setup before retrying.",
+        });
+      }, 75000);
       localPeer = await this.createPeer({
-        initialMuted:replacement?.muted,
-        onMedia:status=>{if(isCurrentAttempt())this.setMedia(status)},
-        onSpeech:speaking=>{if(isCurrentAttempt())this.sendSignal({speaking})},
+        initialMuted: replacement?.muted,
+        onMedia: (status) => {
+          if (isCurrentAttempt()) this.setMedia(status);
+        },
+        onSpeech: (speaking) => {
+          if (isCurrentAttempt()) this.sendSignal({ speaking });
+        },
         signal: abort.signal,
         onFailure: (message) => {
           if (this.activeAttemptId !== myAttempt) return;
@@ -383,10 +502,14 @@ export class VoiceClientStore {
             localAgentId: null,
             muted: false,
             pinnedToExplorer: false,
-            replacement:ref?{agentId,muted:this.state.muted,mode:this.state.remoteSession?.mode??"ordinary"}:null,remoteSession:null,error: message,
+            replacement: ref
+              ? { agentId, muted: this.state.muted, mode: this.state.remoteSession?.mode ?? "ordinary" }
+              : null,
+            remoteSession: null,
+            error: message,
           });
-          if (activeId&&ref) {
-            void rpcStop({ ...ref,syncContext:false }).catch(() => {});
+          if (activeId && ref) {
+            void rpcStop({ ...ref, syncContext: false }).catch(() => {});
           }
         },
       });
@@ -397,9 +520,15 @@ export class VoiceClientStore {
       }
 
       this.peer = localPeer;
-      const started = await rpcStart({ agentId, offerSdp: localPeer.offerSdp,protocol:2,mode:replacement?.mode??options?.mode });
+      const started = await rpcStart({
+        agentId,
+        offerSdp: localPeer.offerSdp,
+        protocol: 2,
+        concise: options?.concise,
+        mode: options?.mode ?? replacement?.mode,
+      });
       sessionId = started.sessionId;
-      ref={sessionId,agentId,owner:started.owner};
+      ref = { sessionId, agentId, owner: started.owner };
 
       if (!isCurrentAttempt()) {
         localPeer.close();
@@ -426,7 +555,8 @@ export class VoiceClientStore {
 
       clearTimeout(this.bootTimer);
       this.update({
-        replacement:null,connectingAgentId: null,
+        replacement: null,
+        connectingAgentId: null,
         localSessionId: started.sessionId,
         localAgentId: started.agentId,
         muted: localPeer.isMuted(),
@@ -458,25 +588,36 @@ export class VoiceClientStore {
     }
   }
 
-  async stopActive(rpcStop:Stop,options?:{syncContext?:false}):Promise<void>{
-    const ref=this.owner;
-    const attempt=this.activeAttemptId=++this.attemptCounter;
-    const result=ref?rpcStop({...ref,...options}):null;
+  async stopActive(rpcStop: Stop, options?: { syncContext?: false }): Promise<void> {
+    const ref = this.owner;
+    const attempt = (this.activeAttemptId = ++this.attemptCounter);
+    const result = ref ? rpcStop({ ...ref, ...options }) : null;
     this.teardownPeerOnly();
     this.closeAutoOpenedTabs();
-    this.update({connectingAgentId:null,localSessionId:null,localAgentId:null,muted:false,pinnedToExplorer:false});
-    if(!result)return;
-    try{
-      const response=await result;
-      if(this.activeAttemptId===attempt)this.update({remoteSession:null,receipt:response.receipt??null});
-    }catch{
-      if(this.activeAttemptId===attempt)this.update({remoteSession:null,error:"Stop unconfirmed. Check the conversation receipt."});
+    this.update({
+      connectingAgentId: null,
+      localSessionId: null,
+      localAgentId: null,
+      muted: false,
+      pinnedToExplorer: false,
+    });
+    if (!result) return;
+    try {
+      const response = await result;
+      if (this.activeAttemptId === attempt)
+        this.update({ remoteSession: null, receipt: response.receipt ?? null, error: null });
+    } catch {
+      if (this.activeAttemptId === attempt)
+        this.update({ remoteSession: null, error: "Stop unconfirmed. Check the conversation receipt." });
     }
   }
 
   toggleMute(): void {
     if (!this.peer) return;
-    if(this.owner && this.client && Date.now()>=this.expires){this.loseOwner(this.owner);return;}
+    if (this.owner && this.client && Date.now() >= this.expires) {
+      this.loseOwner(this.owner);
+      return;
+    }
     const nextMuted = !this.peer.isMuted();
     this.peer.setMuted(nextMuted);
     this.update({ muted: this.peer.isMuted() });
@@ -484,22 +625,34 @@ export class VoiceClientStore {
 
   interruptSpeech(): void {
     this.peer?.interruptSpeech();
+    this.sendSignal({ interrupt: true });
   }
 
   dispose(): void {
     this.activeAttemptId = ++this.attemptCounter;
-    if(this.owner&&this.client)void this.client.rpc(voiceStopRpc,{...this.owner,syncContext:false}).catch(()=>{});
-    this.pageExit?.();this.pageExit=undefined;
+    if (this.owner && this.client)
+      void this.client.rpc(voiceStopRpc, { ...this.owner, syncContext: false }).catch(() => {});
+    this.pageExit?.();
+    this.pageExit = undefined;
     this.closeAutoOpenedTabs();
-    this.explorerBridge = null;this.client=undefined;
+    this.explorerBridge = null;
+    this.client = undefined;
+    this.approved = undefined;
     this.teardownPeerOnly();
     this.state = this.createInitialState();
     for (const listener of this.listeners) listener();
   }
 
   private teardownPeerOnly(): void {
-    this.clearRetries();clearTimeout(this.bootTimer);clearTimeout(this.deadline);this.setMedia(null);
-    this.owner=null;this.release?.();this.release=undefined;clearInterval(this.heartbeat);this.clearCaption();
+    this.clearRetries();
+    clearTimeout(this.bootTimer);
+    clearTimeout(this.deadline);
+    this.setMedia(null);
+    this.owner = null;
+    this.release?.();
+    this.release = undefined;
+    clearInterval(this.heartbeat);
+    this.clearCaption();
     this.abort?.abort();
     this.abort = null;
     this.peer?.close();
@@ -512,4 +665,6 @@ export const voiceClientStore = new VoiceClientStore();
 export function useLocalVoiceState(): LocalVoiceClientState {
   return useSyncExternalStore(voiceClientStore.subscribe, voiceClientStore.getSnapshot);
 }
-export function useMedia(){return useSyncExternalStore(voiceClientStore.subscribeMedia,voiceClientStore.getMedia)}
+export function useMedia() {
+  return useSyncExternalStore(voiceClientStore.subscribeMedia, voiceClientStore.getMedia);
+}

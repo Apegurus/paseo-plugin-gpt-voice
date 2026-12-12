@@ -4,12 +4,25 @@ export function createFakePaseo(options = {}) {
   let epoch = "ep_1";
   let retirements = [];
   let status = "idle";
+  const timelineListeners = new Set(),
+    agentListeners = new Set(),
+    queueListeners = new Set();
+  let activeTurn = null;
+  let queue = [];
+  let pending = [];
+  function sub(set, listener) {
+    set.add(listener);
+    const remove = () => set.delete(listener);
+    remove.ready = Promise.resolve();
+    return remove;
+  }
   const sentMessages = [];
   const runCalls = [];
   const waitCalls = [];
   const appendedItems = [];
   const metadataPatches = [];
-  const turns=new Map();let latest;
+  const turns = new Map();
+  let latest;
   let reloadCalls = 0;
 
   const nextSeq = () => (rows.length === 0 ? 1 : rows[rows.length - 1].seq + 1);
@@ -31,15 +44,14 @@ export function createFakePaseo(options = {}) {
                 model: options.model ?? "gpt-5.4",
                 title: "Existing Test Chat",
                 status,
+                activeTurn,
                 currentModeId: "auto",
                 availableModes: [{ id: "auto", label: "Default Permissions" }],
                 capabilities: {
                   supportsToolInvocations: true,
                   supportsMcpServers: true,
                 },
-                pendingPermissions: options.getPendingPermissions
-                  ? options.getPendingPermissions()
-                  : [],
+                pendingPermissions: options.getPendingPermissions ? options.getPendingPermissions() : pending,
                 runtimeInfo: {
                   provider: options.provider ?? "codex",
                   model: options.model ?? "gpt-5.4",
@@ -62,24 +74,36 @@ export function createFakePaseo(options = {}) {
             return null;
           },
           async send(text, sendOpts) {
-            const id=sendOpts.messageId;
-            const work=text.includes("Requested task:") && !sendOpts.activeTurnBehavior?.includes("steer") || text.includes("Requested task:") && !runCalls.length;
-            if(work)runCalls.push({text,options:sendOpts});
-            else sentMessages.push({text,options:sendOpts});
-            const turnId="turn-"+id;
-            await options.send?.(text,sendOpts);
-            rows.push({seq:nextSeq(),turnId,item:{type:"user_message",text,messageId:id}});
-            if(work){
-              status="running";latest=turnId;
-              turns.set(turnId,Promise.resolve(options.runHandler?.(text,sendOpts,rows,nextSeq)??{status:"idle",reply:"Done."}));
+            const id = sendOpts.messageId;
+            const work =
+              (text.includes("Requested task:") && !sendOpts.activeTurnBehavior?.includes("steer")) ||
+              (text.includes("Requested task:") && !runCalls.length);
+            if (work) runCalls.push({ text, options: sendOpts });
+            else sentMessages.push({ text, options: sendOpts });
+            const turnId = "turn-" + id;
+            await options.send?.(text, sendOpts);
+            rows.push({ seq: nextSeq(), turnId, item: { type: "user_message", text, messageId: id } });
+            if (work) {
+              status = "running";
+              latest = turnId;
+              turns.set(
+                turnId,
+                Promise.resolve(
+                  options.runHandler?.(text, sendOpts, rows, nextSeq) ?? { status: "idle", reply: "Done." },
+                ),
+              );
             }
           },
           async waitForFinish(timeoutMs) {
-            const turnId=latest;
-            const started=await turns.get(turnId);
+            const turnId = latest;
+            const started = await turns.get(turnId);
             turns.delete(turnId);
-            if(started && started.status==="idle"){
-              rows.push({seq:nextSeq(),turnId,item:{type:"assistant_message",text:started.lastMessage||started.reply}});
+            if (started && started.status === "idle") {
+              rows.push({
+                seq: nextSeq(),
+                turnId,
+                item: { type: "assistant_message", text: started.lastMessage || started.reply },
+              });
               return started;
             }
             waitCalls.push({ timeoutMs });
@@ -87,7 +111,11 @@ export function createFakePaseo(options = {}) {
               ? await options.waitHandler(waitCalls.length, rows, nextSeq)
               : { status: "idle", reply: "Finished after wait." };
             if (outcome.reply || outcome.lastMessage) {
-              rows.push({ seq: nextSeq(), turnId, item: { type: "assistant_message", text: outcome.lastMessage||outcome.reply } });
+              rows.push({
+                seq: nextSeq(),
+                turnId,
+                item: { type: "assistant_message", text: outcome.lastMessage || outcome.reply },
+              });
             }
             status = outcome.status === "error" ? "error" : outcome.status === "idle" ? "idle" : "running";
             return {
@@ -100,8 +128,16 @@ export function createFakePaseo(options = {}) {
           async setMetadata(patch) {
             metadataPatches.push(patch);
           },
-          subscribe() {
-            return () => {};
+          subscribe(f) {
+            return sub(agentListeners, f);
+          },
+          queue: {
+            async list() {
+              return { items: queue };
+            },
+            subscribe(f) {
+              return sub(queueListeners, f);
+            },
           },
           timeline: {
             async refetch(opts) {
@@ -118,7 +154,12 @@ export function createFakePaseo(options = {}) {
               const maxSeq = rows.length === 0 ? 0 : rows[rows.length - 1].seq;
               return {
                 epoch,
-                entries: pageRows.map((r) => ({ seqStart: r.seq, seqEnd: r.seq, item: r.item,turnId:r.turnId })),
+                entries: pageRows.map((r) => ({
+                  seqStart: r.seq,
+                  seqEnd: r.seq,
+                  item: r.item,
+                  turnId: r.turnId,
+                })),
                 retirements,
                 hasOlder,
                 startCursor: hasOlder ? String(firstSeq) : null,
@@ -127,16 +168,16 @@ export function createFakePaseo(options = {}) {
               };
             },
             async append(item) {
-              item={...item,pluginId:"gpt-voice"};
-            appendedItems.push(item);
-            const index=rows.findIndex(r=>r.item.type==="plugin"&&r.item.id===item.id);
-            if(index>=0)rows.splice(index,1);
+              item = { ...item, pluginId: "gpt-voice" };
+              appendedItems.push(item);
+              const index = rows.findIndex((r) => r.item.type === "plugin" && r.item.id === item.id);
+              if (index >= 0) rows.splice(index, 1);
               const seq = nextSeq();
               rows.push({ seq, item });
               return { seq, epoch };
             },
-            subscribe() {
-              return () => {};
+            subscribe(f) {
+              return sub(timelineListeners, f);
             },
           },
         };
@@ -146,6 +187,21 @@ export function createFakePaseo(options = {}) {
 
   return {
     api,
+    event(event) {
+      if (event.type === "timeline") rows.push({ seq: nextSeq(), turnId: event.turnId, item: event.item });
+      for (const listener of timelineListeners) listener({ agentId, event });
+    },
+    setQueue(items) {
+      queue = items;
+      for (const listener of queueListeners) listener({ items });
+    },
+    async update(patch) {
+      if ("activeTurn" in patch) activeTurn = patch.activeTurn;
+      if (patch.status) status = patch.status;
+      if (patch.pendingPermissions) pending = patch.pendingPermissions;
+      const { agent } = await api.agents.ref(agentId).refresh();
+      for (const listener of agentListeners) listener({ kind: "upsert", agent: { ...agent, ...patch } });
+    },
     rows,
     sentMessages,
     runCalls,

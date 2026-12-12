@@ -1,26 +1,16 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { receiptSchema, callRef } from "./delivery";
+import { activitySchema, approvalSchema } from "./activity";
 import { z } from "zod";
 
 export const VOICE_CONTEXT_SYNC_PREFIX = "[Voice Context Sync]";
 export const VOICE_TRANSCRIPT_KIND = "voice-transcript";
 export const VOICE_CONTEXT_SYNC_KIND = "voice-context-sync";
 
-export const voiceWorkStateSchema = z.enum([
-  "idle",
-  "working",
-  "awaiting_permission",
-  "failed",
-]);
+export const voiceWorkStateSchema = z.enum(["idle", "working", "awaiting_permission", "failed"]);
 export type VoiceWorkState = z.infer<typeof voiceWorkStateSchema>;
 
-export const voiceSessionStatusSchema = z.enum([
-  "connecting",
-  "live",
-  "closing",
-  "closed",
-  "error",
-]);
+export const voiceSessionStatusSchema = z.enum(["connecting", "live", "closing", "closed", "error"]);
 export type VoiceSessionStatus = z.infer<typeof voiceSessionStatusSchema>;
 
 export const voiceTranscriptEntrySchema = z.object({
@@ -59,10 +49,14 @@ export const voiceSessionSnapshotSchema = z.object({
   liveCaptionText: z.string(),
   lastError: z.string().nullable(),
   recentTranscript: z.array(voiceTranscriptEntrySchema),
-  receipt:receiptSchema.optional(),
-  revision:z.number().default(0),
-  mode:z.enum(["ordinary","brainstorm","draft"]).default("ordinary"),
-  concise:z.boolean().default(false),
+  holding: z.boolean().optional(),
+  activity: activitySchema.optional(),
+  approvals: z.array(approvalSchema).optional(),
+  updates: z.enum(["on-demand", "important", "milestones", "detailed"]).optional(),
+  receipt: receiptSchema.optional(),
+  revision: z.number().default(0),
+  mode: z.enum(["ordinary", "brainstorm", "draft"]).default("ordinary"),
+  concise: z.boolean().default(false),
 });
 export type VoiceSessionSnapshot = z.infer<typeof voiceSessionSnapshotSchema>;
 
@@ -71,9 +65,9 @@ export const voiceStartRpc = defineRpc({
   input: z.object({
     agentId: z.string().min(1),
     offerSdp: z.string().min(1),
-    protocol:z.literal(2),
-    mode:z.enum(["ordinary","brainstorm","draft"]).optional(),
-    concise:z.boolean().optional(),
+    protocol: z.literal(2),
+    mode: z.enum(["ordinary", "brainstorm", "draft"]).optional(),
+    concise: z.boolean().optional(),
     voice: z.string().min(1).optional(),
   }),
   output: z.object({
@@ -85,7 +79,7 @@ export const voiceStartRpc = defineRpc({
     providerSessionId: z.string().nullable(),
     callId: z.string(),
     answerSdp: z.string(),
-    owner:z.string(),
+    owner: z.string(),
     seededItems: z.number().int().nonnegative(),
     estimatedSeedTokens: z.number().int().nonnegative(),
     earlierTurnsOmitted: z.number().int().nonnegative(),
@@ -95,12 +89,12 @@ export const voiceStartRpc = defineRpc({
 export const voiceStopRpc = defineRpc({
   name: "voice.stop",
   input: callRef.extend({
-    owner:z.string().min(1),
+    owner: z.string().min(1),
     syncContext: z.literal(false).optional(),
   }),
   output: z.object({
     stopped: z.boolean(),
-    receipt:receiptSchema.optional(),
+    receipt: receiptSchema.optional(),
     contextSynced: z.boolean(),
     unsyncedTurns: z.number().int().nonnegative(),
     runningWorkLeftActive: z.boolean(),
@@ -109,7 +103,7 @@ export const voiceStopRpc = defineRpc({
 
 export const voiceCancelWorkRpc = defineRpc({
   name: "voice.cancel-work",
-  input: callRef.extend({owner:z.string().min(1),workId:z.string().optional()}),
+  input: callRef.extend({ owner: z.string().min(1), workId: z.string().optional() }),
   output: z.object({
     canceled: z.boolean(),
     message: z.string(),
@@ -119,7 +113,7 @@ export const voiceCancelWorkRpc = defineRpc({
 export const voiceStatusRpc = defineRpc({
   name: "voice.status",
   input: z.object({
-    owner:z.string().optional(),
+    owner: z.string().optional(),
     agentId: z.string().min(1).optional(),
   }),
   output: z.object({
@@ -132,7 +126,8 @@ export const voiceListVoicesRpc = defineRpc({
   name: "voice.list-voices",
   input: z.object({}),
   output: z.object({
-    source:z.enum(["account","presets","cached"]),accountSelected: z.string().nullable(),
+    source: z.enum(["account", "presets", "cached"]),
+    accountSelected: z.string().nullable(),
     voices: z.array(z.object({ value: z.string(), label: z.string() })),
   }),
 });
@@ -181,16 +176,35 @@ export type VoiceEvent = z.infer<typeof voiceEventSchema>;
 export const voiceEventsSubscription = defineSubscription({
   name: "voice.events",
   input: z.object({
-    owner:z.string().optional(),
+    owner: z.string().optional(),
     agentId: z.string().min(1).optional(),
   }),
   event: voiceEventSchema,
 });
 
-
-export const voiceControlRpc=defineRpc({
- name:"voice.control",
- input:callRef.extend({owner:z.string().min(1),mode:z.enum(["ordinary","brainstorm","draft"]).optional(),concise:z.boolean().optional(),renew:z.boolean().optional(),watch:z.boolean().optional(),speaking:z.boolean().optional(),degraded:z.boolean().optional(),permissionId:z.string().optional()}),
- output:voiceSessionSnapshotSchema,
+export const voiceControlRpc = defineRpc({
+  name: "voice.control",
+  input: callRef.extend({
+    owner: z.string().min(1),
+    mode: z.enum(["ordinary", "brainstorm", "draft"]).optional(),
+    concise: z.boolean().optional(),
+    interrupt: z.boolean().optional(),
+    workId: z.string().optional(),
+    renew: z.boolean().optional(),
+    watch: z.boolean().optional(),
+    speaking: z.boolean().optional(),
+    degraded: z.boolean().optional(),
+    updates: z.enum(["on-demand", "important", "milestones", "detailed"]).optional(),
+    permissionId: z.string().optional(),
+  }),
+  output: voiceSessionSnapshotSchema,
 });
-export const setupRpc=defineRpc({name:"voice.check-setup",input:z.object({}),output:z.object({codex:z.boolean(),paseo:z.boolean(),login:z.enum(["missing","expired","present"])})});
+export const setupRpc = defineRpc({
+  name: "voice.check-setup",
+  input: z.object({}),
+  output: z.object({
+    codex: z.boolean(),
+    paseo: z.boolean(),
+    login: z.enum(["missing", "expired", "present"]),
+  }),
+});

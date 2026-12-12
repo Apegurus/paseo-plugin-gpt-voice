@@ -553,6 +553,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(refreshCount, 1);
     assert.equal(bodyCanceled, 2);
     assert.equal(session.callId, "rtc_ok_99");
+    assert.equal(session.seed.count,1);assert.equal(session.seed.trimmed,1);
     session.close();
 
     // Verify CONNECTING abort/error does NOT emit unhandled error event.
