@@ -411,7 +411,7 @@ export async function createWebVoicePeer(options: {
     }
     status();
   };
-  channel.onclose = () => fail("Voice channel closed. Review the receipt before starting a replacement.");
+  channel.onclose = () => fail("The voice connection closed.");
   channel.onmessage = ({ data }) => {
     if (closed || typeof data !== "string") return;
     try {

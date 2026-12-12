@@ -8,6 +8,13 @@
 - Follow agent steps, confirmed edits, retries, public proposals and permission requests. Open the native approval conversation. Voice does not respond to approvals. Reworded requests during a pending permission wait for review. Use Brainstorm, concise updates, large captions and compact controls.
 - Keep the existing Codex voice route and bound Paseo agent. This candidate adds no independent task queue, paid adapter, new account integration or native phone capture.
 
+### Margin across the plugin
+
+- Setup, settings, call options, agent activity, decisions, recovery and conversation history now share the live transcript’s layout. Return to the live transcript by starting a new call, even if a previous command opened options or activity.
+- Open a turn’s timestamp for its actions. Review one draft at a time and confirm a discard before removing it. Review keeps edits while switching views in the same mounted call. The last-call summary reflects reviewed sends.
+- Choose one of four stops in **Agent activity → Spoken updates**. This changes the frequency of spoken progress for this call. Delegation and permissions are unchanged.
+- Under **Audio on this device**, changes save locally as you make them. Other preferences have a save action while you edit. Reset asks for confirmation.
+
 ### Compatibility evidence
 
 The automated scenarios run on Linux with Node 24, plugin SDK 0.20.3, a representative host and synthetic Chromium media. Screenshots use that host. Provider names in the tests identify fixtures. Actual provider behavior, live audio, account eligibility, physical devices, keyboard conflicts and a desktop soak require separate owner verification.
@@ -26,6 +33,13 @@ Start with a disposable conversation and synthetic phrases. Try Brainstorm, pinn
 ### Rollback
 
 End the call, check pending submissions in Paseo and record the installed revision before updating. Choose the recovery target that matches the change you want to undo. Verify that the Git source can still supply that commit before proceeding.
+
+**Keep the original Margin call screen.** To undo the wider interface changes, restore the previously reviewed build. Settings and call data are compatible.
+
+```sh
+paseo plugin update gpt-voice --ref 681c9e49fa48c6024387e3f96b112071777476f6
+paseo plugin ls gpt-voice
+```
 
 **Undo Margin only.** The previous phases 1–3 candidate uses the same settings and call record formats. This branch commit may become unavailable after a squash merge and branch removal.
 

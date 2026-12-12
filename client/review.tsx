@@ -1,7 +1,7 @@
 import { useAgent, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { TextInput } from "@getpaseo/plugin/client/ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
-import { View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import {
   historyRpc,
   anchorRpc,
@@ -11,37 +11,62 @@ import {
   type History,
   type Receipt,
   type Preview,
+  type Delivery,
 } from "../shared/delivery";
-import { Button, Label, Row, type Theme } from "./controls";
+import { Line } from "./live-call";
+import {
+  Button,
+  Choices,
+  Entry,
+  Field,
+  Fold,
+  Label,
+  Row,
+  Section,
+  callFont,
+  size,
+  type Theme,
+} from "./controls";
 import { voiceClientStore, useLocalVoiceState } from "./voice-store";
 import { copyText } from "./web";
+
+function counts(op: Delivery) {
+  return op.edited
+    ? "Edited text only. Review original turns separately."
+    : op.included.length + " included · " + op.partial + " shortened · " + op.omitted.length + " omitted";
+}
 
 export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
   const last = r.operations.at(-1);
   return (
-    <View style={{ gap: 4 }}>
+    <View style={{ gap: 5 }}>
       <Label theme={theme} bold>
-        {r.total} turns · {r.pending} unsent or partial
+        {r.total ? r.total + (r.total === 1 ? " turn" : " turns") : "No completed turns"}
+        {r.pending ? " · " + r.pending + " unsent or partial" : ""}
       </Label>
       {last && (
-        <Label theme={theme}>
-          {last.status === "accepted" ? "Paseo accepted" : "Latest · " + last.status} ·{" "}
-          {last.edited
-            ? "edited text · review original turns"
-            : last.included.length +
-              " context turns · " +
-              last.partial +
-              " shortened · " +
-              last.omitted.length +
-              " omitted"}
-        </Label>
+        <>
+          <Label theme={theme} small accent={last.status === "accepted"}>
+            {last.status === "accepted"
+              ? "Paseo accepted the " + (last.purpose === "sync" ? "notes" : "request")
+              : "Latest delivery · " + last.status}
+          </Label>
+          <Label theme={theme} small muted>
+            {counts(last)}
+          </Label>
+        </>
       )}
       {!!(r.drafts + r.uncertain) && (
         <Label theme={theme} warn>
-          {r.drafts} drafts · {r.uncertain} awaiting confirmation
+          {[
+            r.drafts ? r.drafts + (r.drafts === 1 ? " draft" : " drafts") : "",
+            r.uncertain ? r.uncertain + " awaiting confirmation" : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </Label>
       )}
-      {r.call.interrupted && (
+      {r.call.interrupted && !!(r.pending || r.uncertain || r.drafts) && (
         <Label theme={theme} warn>
           Call interrupted. Review unsent notes before sharing.
         </Label>
@@ -57,7 +82,7 @@ export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
         </Label>
       )}
       {r.call.ended && (
-        <Label theme={theme} muted>
+        <Label theme={theme} muted small>
           {r.call.work === "active"
             ? "Work left running"
             : r.call.work === "unknown"
@@ -73,6 +98,87 @@ export function Summary({ theme, r }: { theme: Theme; r: Receipt }) {
     </View>
   );
 }
+
+type ReviewTurn = History["turns"][number];
+
+function Turn({
+  theme,
+  t,
+  expanded,
+  toggle,
+  selected,
+  decisions,
+  children,
+}: {
+  theme: Theme;
+  t: ReviewTurn;
+  expanded: boolean;
+  toggle: () => void;
+  selected: boolean;
+  decisions: boolean;
+  children: React.ReactNode;
+}) {
+  const [focus, setFocus] = useState(false);
+  const c = theme.colors;
+  const status = t.delegated
+    ? "Delegated"
+    : t.held
+      ? "Held"
+      : t.offset === t.text.length
+        ? "Accounted for"
+        : t.offset
+          ? "Partial"
+          : t.private
+            ? "Review only"
+            : "Unsent";
+  const time = new Date(t.observedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return (
+    <View style={{ gap: 4 }}>
+      <Line theme={theme} compact narrow large={false} role={t.role} text={t.text} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={(decisions ? "Source and actions for turn " : "Actions for turn ") + t.seq}
+        accessibilityHint={
+          time + ", " + status + (t.pinned ? ", pinned" : "") + (t.bookmarked ? ", bookmarked" : "")
+        }
+        accessibilityState={{ expanded, selected }}
+        onPress={toggle}
+        onFocus={() => setFocus(true)}
+        onBlur={() => setFocus(false)}
+        style={({ pressed }) => ({
+          paddingLeft: Math.ceil(size(theme) * 2.9) + 6,
+          paddingRight: 4,
+          minHeight: 36,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          borderRadius: 8,
+          borderWidth: 1.5,
+          borderColor: focus ? c.foreground : "transparent",
+          backgroundColor: pressed || selected ? c.surface2 : "transparent",
+        })}
+      >
+        <Text
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontFamily: callFont,
+            fontSize: size(theme) - 2,
+            color: selected ? c.accent : c.foregroundMuted,
+          }}
+        >
+          {time} · {decisions ? "Source" : status}
+          {selected ? " · Selected" : ""}
+        </Text>
+        {t.pinned && <Icon name="Pin" size={14} color={c.accent} />}
+        {t.bookmarked && <Icon name="Bookmark" size={14} color={c.accent} />}
+        <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={16} color={c.foregroundMuted} />
+      </Pressable>
+      {expanded && children}
+    </View>
+  );
+}
+
 export function CallReview({
   theme,
   call,
@@ -81,8 +187,10 @@ export function CallReview({
   disabled = false,
   visible = true,
   steerInitially = false,
+  openReview,
 }: {
   visible?: boolean;
+  openReview?: () => void;
   steerInitially?: boolean;
   theme: Theme;
   call: Pick<CallInfo, "agentId" | "sessionId" | "started">;
@@ -102,12 +210,21 @@ export function CallReview({
   const [risk, setRisk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [failed, setFailed] = useState(false);
   const [pendingOnly, setPendingOnly] = useState(false);
+  const [search, setSearch] = useState(false);
   const [bookmarks, setBookmarks] = useState(false);
   const [pages, setPages] = useState(1);
   const [steer, setSteer] = useState(steerInitially);
+  const [expanded, setExpanded] = useState<string>();
+  const [editing, setEditing] = useState(steerInitially);
+  const [discard, setDiscard] = useState<Extract<ReviewInput["action"], { type: "discard" }>>();
+  const [retrying, setRetrying] = useState(false);
   useEffect(() => {
-    if (steerInitially) setSteer(true);
+    if (steerInitially) {
+      setSteer(true);
+      setEditing(true);
+    }
   }, [steerInitially]);
   const seq = useRef(0);
   const ref = () => ({
@@ -128,12 +245,15 @@ export function CallReview({
         result.turns.unshift(...page.turns);
         result.more = page.more;
       }
-      if (serial === seq.current) setData(result);
+      if (serial === seq.current) {
+        setFailed(false);
+        setData(result);
+        voiceClientStore.updateLastCall(result.receipt);
+      }
     } catch (e) {
       if (serial === seq.current) {
         setData(undefined);
-        setPreview(undefined);
-        setNote("Could not verify this transcript. Reopen the call in Paseo.");
+        setFailed(true);
       }
     }
   };
@@ -150,15 +270,25 @@ export function CallReview({
     setNote("");
     try {
       const result = await review({ ...ref(), revision: data.receipt.revision, action });
+      voiceClientStore.updateLastCall(result.receipt);
       if (result.preview) {
+        setRetrying(action.type === "preview" && !!action.retryOf);
         setPreview(result.preview);
         setDraft(result.preview.text);
         setRisk(false);
       } else {
-        if (action.type === "send" || action.type === "discard") {
+        if (action.type === "send") {
           setPreview(undefined);
-          setSelected([]);
-          setPrompt("");
+          if (!retrying) {
+            setSelected([]);
+            setPrompt("");
+            setSteer(false);
+            setEditing(false);
+          }
+        }
+        if (action.type === "discard") {
+          setDiscard(undefined);
+          if (!action.deliveryId) setSelected([]);
         }
         await load();
       }
@@ -174,7 +304,8 @@ export function CallReview({
       theme={theme}
       label={label}
       disabled={busy || locked || data?.receipt.unavailable}
-      onPress={() => void act(action)}
+      onPress={() => (action.type === "discard" ? setDiscard(action) : void act(action))}
+      danger={action.type === "discard"}
       primary={primary}
     />
   );
@@ -186,113 +317,335 @@ export function CallReview({
         (!pendingOnly || t.offset < t.text.length) &&
         t.text.toLowerCase().includes(filter.toLowerCase()),
     ) ?? [];
-  return (
-    <View style={{ gap: 10 }}>
-      {note !== "" && (
-        <Label theme={theme} warn>
-          {note}
-        </Label>
-      )}
-      {!!note && !data && <Button theme={theme} label="Reload call" onPress={() => void load()} />}
-      {data && <Summary theme={theme} r={data.receipt} />}
-      <Row>
-        <Button theme={theme} label="Refresh" onPress={() => void load()} />
-        {data?.more && (
-          <Button theme={theme} label="Load earlier turns" onPress={() => setPages((n) => n + 1)} />
+  const copy = (text: string) =>
+    void copyText(text)
+      .then(() => setNote("Copied."))
+      .catch(() => setNote("Select the text to copy manually."));
+  const target = agent?.title || call.agentId;
+  const message = note ? (
+    <Label theme={theme} warn={note !== "Copied."}>
+      {note}
+    </Label>
+  ) : null;
+  if (!data)
+    return (
+      <View style={{ gap: 10 }}>
+        {failed ? (
+          <>
+            <Label theme={theme} warn>
+              Could not verify this transcript. Reopen the call in Paseo.
+            </Label>
+            <Button theme={theme} label="Reload call" onPress={() => void load()} />
+          </>
+        ) : (
+          <Label theme={theme} muted>
+            Loading transcript…
+          </Label>
         )}
+      </View>
+    );
+  const { receipt, turns } = data;
+  const pending = receipt.operations.filter((op) => !["accepted", "discarded"].includes(op.status));
+  const resolved = receipt.operations.filter((op) => ["accepted", "discarded"].includes(op.status));
+  const operation = (op: Delivery) => (
+    <View key={op.id} style={{ gap: 6 }}>
+      <Label theme={theme} bold>
+        {op.purpose === "sync" ? "Notes" : "Instruction"} · {op.status}
+        {op.execution !== "unknown" ? " · " + op.execution : ""}
+      </Label>
+      <Label theme={theme} small>
+        {op.reason}
+      </Label>
+      <Label theme={theme} small muted>
+        {counts(op)}
+      </Label>
+      {!!op.preview && <Label theme={theme}>{op.preview}</Label>}
+      {!!op.request && <Label theme={theme}>{op.request}</Label>}
+      <Row>
+        {op.status === "unknown" && actionButton("Check Paseo", { type: "reconcile", deliveryId: op.id })}
+        {((op.checked && op.status === "unknown") || ["rejected", "held"].includes(op.status)) &&
+          actionButton("Review request", { type: "preview", ids: [], retryOf: op.id }, disabled)}
+        {["held", "rejected"].includes(op.status) &&
+          actionButton("Discard draft", { type: "discard", ids: [], deliveryId: op.id })}
       </Row>
-      {data?.more && (
-        <Label theme={theme} muted>
-          Showing and searching loaded turns only.
+    </View>
+  );
+  const held = disabled && (
+    <Label theme={theme} warn small>
+      Sharing is unavailable here. You can still copy text.
+    </Label>
+  );
+
+  if (discard) {
+    const op = receipt.operations.find((o) => o.id === discard.deliveryId);
+    return (
+      <View style={{ gap: 12 }}>
+        <Label theme={theme} bold>
+          {discard.deliveryId
+            ? "Discard this draft?"
+            : "Exclude " + discard.ids.length + " selected turns from delivery?"}
         </Label>
-      )}
-      {!decisions &&
-        data?.receipt.operations.map((op) => (
-          <View
-            key={op.id}
-            style={{ padding: 10, borderRadius: 10, gap: 5, backgroundColor: theme.colors.surface1 }}
-          >
-            <Label theme={theme} bold>
-              {op.purpose === "sync" ? "Notes" : "Instruction"} · {op.status}
-              {op.execution !== "unknown" ? " · " + op.execution : ""}
-            </Label>
-            <Label theme={theme}>{op.reason}</Label>
-            <Label theme={theme} muted>
-              {op.edited
-                ? "Edited by you · review original sources"
-                : op.included.length +
-                  " included · " +
-                  op.partial +
-                  " shortened · " +
-                  op.omitted.length +
-                  " omitted"}
-            </Label>
-            {!!op.preview && <Label theme={theme}>{op.preview}</Label>}
-            {!!op.request && <Label theme={theme}>{op.request}</Label>}
-            <Row>
-              {op.status === "unknown" &&
-                actionButton("Check Paseo", { type: "reconcile", deliveryId: op.id })}
-              {((op.checked && op.status === "unknown") || ["rejected", "held"].includes(op.status)) &&
-                actionButton("Review request", { type: "preview", ids: [], retryOf: op.id }, disabled)}
-              {["held", "rejected"].includes(op.status) &&
-                actionButton("Discard draft", { type: "discard", ids: [], deliveryId: op.id })}
-            </Row>
-          </View>
-        ))}
-      {!decisions && (
-        <>
-          <TextInput
-            value={filter}
-            onChangeText={setFilter}
-            accessibilityLabel="Search transcript"
-            placeholder="Search transcript"
+        {op && <Label theme={theme}>{op.request || op.preview}</Label>}
+        <Label theme={theme} muted>
+          The transcript will stay in this conversation. This action cannot be undone.
+        </Label>
+        {message}
+        <Row>
+          <Button theme={theme} label="Keep" disabled={busy} onPress={() => setDiscard(undefined)} />
+          <Button
+            theme={theme}
+            label="Confirm discard"
+            danger
+            disabled={busy || receipt.unavailable}
+            onPress={() => void act(discard)}
           />
-          <Row>
-            <Button
+        </Row>
+      </View>
+    );
+  }
+  if (preview)
+    return (
+      <View style={{ gap: 12 }}>
+        <Label theme={theme} bold>
+          {preview.mode === "steer" ? "Steer" : "Queue"} · {target}
+        </Label>
+        <Label theme={theme} muted small>
+          {preview.included} included · {preview.partial} shortened · {preview.omitted} omitted
+        </Label>
+        <Field
+          theme={theme}
+          multiline
+          numberOfLines={8}
+          value={draft}
+          editable={!busy}
+          accessibilityLabel="Outgoing message"
+          onChangeText={setDraft}
+        />
+        {preview.text !== draft && (
+          <Label theme={theme} warn>
+            Only the edited text will be sent. Review or discard the original turns separately.
+          </Label>
+        )}
+        {preview.risk && (
+          <Button
+            theme={theme}
+            label="I understand this could repeat work"
+            selected={risk}
+            onPress={() => setRisk(!risk)}
+          />
+        )}
+        {held}
+        {message}
+        {actionButton(
+          "Send to Paseo",
+          { type: "send", previewId: preview.id, text: draft, acceptRisk: risk },
+          disabled || !draft.trim() || (preview.risk && !risk),
+          true,
+        )}
+        <Button
+          theme={theme}
+          quiet
+          icon="ChevronLeft"
+          label="Back to selection"
+          disabled={busy}
+          onPress={() => setPreview(undefined)}
+        />
+      </View>
+    );
+
+  if (editing)
+    return (
+      <View style={{ gap: 12 }}>
+        <Label theme={theme} bold>
+          {steer ? "Steer active work" : "Prepare one instruction"}
+        </Label>
+        <Label theme={theme} muted small>
+          Review before sending to {target}. Your composer stays unchanged.
+        </Label>
+        <Field
+          theme={theme}
+          multiline
+          value={prompt}
+          accessibilityLabel="Instruction draft"
+          placeholder="Optional steps and constraints"
+          editable={!busy}
+          onChangeText={setPrompt}
+        />
+        {!!prompt.trim() && (
+          <>
+            <Choices
               theme={theme}
-              label="Review omitted"
-              selected={pendingOnly}
-              onPress={() => setPendingOnly(!pendingOnly)}
+              label="Delivery"
+              value={steer ? "steer" : "queue"}
+              items={
+                [
+                  ["queue", "Queue"],
+                  ["steer", "Steer"],
+                ] as const
+              }
+              disabled={busy}
+              onChange={(choice) => setSteer(choice === "steer")}
             />
-            <Button
-              theme={theme}
-              label="Bookmarks"
-              selected={bookmarks}
-              onPress={() => setBookmarks(!bookmarks)}
-            />
-          </Row>
+            <Label theme={theme} muted small>
+              {steer
+                ? "Send immediately. Some providers may interrupt active work."
+                : "Wait for active work to finish."}
+            </Label>
+          </>
+        )}
+        {held}
+        {message}
+        {actionButton(
+          prompt.trim() ? "Review instruction" : "Review notes · " + selected.length,
+          { type: "preview", ids: selected, request: prompt, mode: steer ? "steer" : "queue" },
+          disabled || (!prompt.trim() && !selected.length),
+          true,
+        )}
+        <Row spread>
+          <Button
+            theme={theme}
+            quiet
+            icon="ChevronLeft"
+            label="Back to turns"
+            disabled={busy}
+            onPress={() => setEditing(false)}
+          />
+          {!!prompt && <Button theme={theme} quiet label="Copy draft" onPress={() => copy(prompt)} />}
+        </Row>
+        {!!selected.length && (
+          <Section theme={theme} title={"Selected turns · " + selected.length}>
+            {turns
+              .filter((t) => selected.includes(t.id))
+              .map((t) => (
+                <Line key={t.id} theme={theme} compact narrow large={false} role={t.role} text={t.text} />
+              ))}
+            {actionButton("Discard selected", { type: "discard", ids: selected })}
+          </Section>
+        )}
+      </View>
+    );
+
+  return (
+    <View style={{ gap: 14 }}>
+      {message}
+      {decisions ? (
+        <>
+          <Label theme={theme} muted small>
+            Pinned in this call · {new Date(call.started).toLocaleString()}
+          </Label>
+          {!list.length && (
+            <Label theme={theme}>Open a turn’s actions in the transcript to pin a decision here.</Label>
+          )}
+          {openReview && (
+            <Button theme={theme} icon="TextQuote" quiet label="Review transcript" onPress={openReview} />
+          )}
+        </>
+      ) : (
+        <>
+          <Summary theme={theme} r={receipt} />
+          {pending.map(operation)}
+          {!!resolved.length && (
+            <Fold theme={theme} label="Delivery history" value={String(resolved.length)}>
+              {resolved.map(operation)}
+            </Fold>
+          )}
+          <View style={{ gap: 8 }}>
+            <Row spread>
+              <Button
+                theme={theme}
+                quiet
+                icon="Search"
+                label={search ? "Close search" : "Search"}
+                onPress={() => {
+                  if (search) {
+                    setFilter("");
+                    setBookmarks(false);
+                    setPendingOnly(false);
+                  }
+                  setSearch(!search);
+                }}
+              />
+              <Button
+                theme={theme}
+                quiet
+                icon="Pencil"
+                label={
+                  prompt
+                    ? "Continue draft"
+                    : selected.length
+                      ? "Review selection · " + selected.length
+                      : "Prepare instruction"
+                }
+                onPress={() => setEditing(true)}
+              />
+            </Row>
+            {search && (
+              <>
+                <Field
+                  theme={theme}
+                  value={filter}
+                  onChangeText={setFilter}
+                  accessibilityLabel="Search transcript"
+                  placeholder="Search transcript"
+                />
+                <Row>
+                  <Button
+                    theme={theme}
+                    label="Unsent"
+                    selected={pendingOnly}
+                    onPress={() => setPendingOnly(!pendingOnly)}
+                  />
+                  <Button
+                    theme={theme}
+                    icon="Bookmark"
+                    label="Bookmarks"
+                    selected={bookmarks}
+                    onPress={() => setBookmarks(!bookmarks)}
+                  />
+                </Row>
+              </>
+            )}
+          </View>
         </>
       )}
-      {decisions && (
-        <Label theme={theme} muted>
-          Pinned in this call · {new Date(call.started).toLocaleString()}
-        </Label>
+      {data.more && (
+        <>
+          <Label theme={theme} muted small>
+            Showing and searching loaded turns only.
+          </Label>
+          <Button theme={theme} label="Load earlier turns" onPress={() => setPages((n) => n + 1)} />
+        </>
       )}
-      {decisions && !list.length && (
+      {!decisions && !list.length && (
         <Label theme={theme} muted>
-          Pin a transcript excerpt to keep it as a decision.
+          {turns.length ? "No matching turns. Try clearing the filters." : "No completed turns yet."}
         </Label>
       )}
       {list.map((t) => (
-        <View
+        <Turn
           key={t.id}
-          style={{ gap: 6, paddingVertical: 7, borderBottomWidth: 1, borderColor: theme.colors.border }}
+          theme={theme}
+          t={t}
+          selected={selected.includes(t.id)}
+          decisions={decisions}
+          expanded={expanded === t.id}
+          toggle={() => setExpanded(expanded === t.id ? undefined : t.id)}
         >
-          <Label theme={theme} muted>
-            {t.role === "user" ? "You" : "Voice"} · {new Date(t.observedAt).toLocaleTimeString()} ·{" "}
-            {t.delegated
-              ? "Delegated"
-              : t.held
-                ? "Held"
-                : t.offset === t.text.length
-                  ? "Accounted for"
-                  : t.offset
-                    ? "Partial"
-                    : t.private
-                      ? "Review only"
-                      : "Unsent"}
-          </Label>
-          <Label theme={theme}>{t.text}</Label>
+          {decisions && (
+            <Section theme={theme} title={"Turn " + t.seq + " · " + new Date(t.observedAt).toLocaleString()}>
+              {turns.slice(Math.max(0, turns.indexOf(t) - 1), turns.indexOf(t) + 2).map((source) => (
+                <Line
+                  key={source.id}
+                  theme={theme}
+                  compact
+                  narrow
+                  large={false}
+                  role={source.role}
+                  text={source.text}
+                />
+              ))}
+            </Section>
+          )}
           <Row>
             {!decisions && !t.held && t.offset < t.text.length && (
               <Button
@@ -317,137 +670,69 @@ export function CallReview({
                 field: "bookmarked",
                 value: !t.bookmarked,
               })}
-            <Button
-              theme={theme}
-              label="Copy"
-              onPress={() =>
-                void copyText(t.text)
-                  .then(() => setNote("Copied."))
-                  .catch(() => setNote("Select the text to copy manually."))
-              }
-            />
+            <Button theme={theme} label="Copy" onPress={() => copy(t.text)} />
             {!decisions && (
               <Button
                 theme={theme}
                 label="Draft quote"
-                onPress={() => setPrompt((p) => [p, t.text].filter(Boolean).join("\n"))}
+                onPress={() => {
+                  setPrompt((p) => [p, t.text].filter(Boolean).join("\n"));
+                  setEditing(true);
+                }}
               />
             )}
           </Row>
-        </View>
+          {!decisions && !!selected.length && (
+            <Button
+              theme={theme}
+              quiet
+              label={"Review selected · " + selected.length}
+              onPress={() => setEditing(true)}
+            />
+          )}
+        </Turn>
       ))}
-      {!decisions &&
-        (!preview ? (
-          <View style={{ gap: 8 }}>
-            <Label theme={theme} bold>
-              {steer ? "Steer active work" : "Prepare one instruction"}
-            </Label>
-            <Label theme={theme} muted>
-              Review before sending to {agent?.title || call.agentId}. Your composer stays unchanged.
-            </Label>
-            <TextInput
-              multiline
-              value={prompt}
-              accessibilityLabel="Instruction draft"
-              placeholder="Optional steps and constraints"
-              onChangeText={setPrompt}
-            />
-            <Row>
-              {!!prompt && (
-                <Button
-                  theme={theme}
-                  label="Copy draft"
-                  onPress={() =>
-                    void copyText(prompt)
-                      .then(() => setNote("Copied."))
-                      .catch(() => setNote("Select to copy."))
-                  }
-                />
-              )}
-              {!!prompt && (
-                <Button
-                  theme={theme}
-                  label={steer ? "Steer" : "Queue"}
-                  selected={steer}
-                  onPress={() => setSteer(!steer)}
-                />
-              )}
-              {actionButton(
-                prompt ? "Review instruction" : "Sync now · " + selected.length,
-                { type: "preview", ids: selected, request: prompt, mode: steer ? "steer" : "queue" },
-                disabled || (!prompt.trim() && !selected.length),
-                true,
-              )}
-              {!!selected.length && actionButton("Discard selected", { type: "discard", ids: selected })}
-            </Row>
-          </View>
-        ) : (
-          <View style={{ gap: 8 }}>
-            <Label theme={theme} bold>
-              {preview.mode} · {agent?.title || call.agentId}
-            </Label>
-            <Label theme={theme}>
-              {preview.included} included · {preview.partial} shortened · {preview.omitted} omitted
-            </Label>
-            <TextInput
-              multiline
-              value={draft}
-              accessibilityLabel="Outgoing message"
-              onChangeText={setDraft}
-            />
-            {preview.text !== draft && (
-              <Label theme={theme} warn>
-                Only the edited text will be sent. Review or discard the original turns separately.
-              </Label>
-            )}
-            {preview.risk && (
-              <Button
-                theme={theme}
-                label="I understand this could repeat work"
-                selected={risk}
-                onPress={() => setRisk(!risk)}
-              />
-            )}
-            <Row>
-              {actionButton(
-                "Send to Paseo",
-                { type: "send", previewId: preview.id, text: draft, acceptRisk: risk },
-                disabled || !draft.trim() || (preview.risk && !risk),
-                true,
-              )}
-              <Button theme={theme} label="Back to selection" onPress={() => setPreview(undefined)} />
-            </Row>
-          </View>
-        ))}
-    </View>
-  );
-}
-export function CallCard({ theme, item }: PluginTimelineItemProps<CallInfo>) {
-  const [open, setOpen] = useState(false);
-  const state = useLocalVoiceState();
-  const current = state.remoteSession?.sessionId === item.data.sessionId ? state.remoteSession : null;
-  return (
-    <View style={{ paddingVertical: 8, gap: 8 }}>
-      <Button
-        theme={theme}
-        label={
-          (open ? "Collapse" : "Review") + " voice call · " + new Date(item.data.started).toLocaleString()
-        }
-        onPress={() => setOpen(!open)}
-      />
-      {open && (
-        <CallReview
-          key={item.data.sessionId}
-          theme={theme}
-          call={item.data}
-          revision={current?.receipt?.revision}
-          disabled={current?.mode === "brainstorm"}
-        />
+      {(receipt.call.ended || !revision || data.more) && (
+        <Button theme={theme} quiet label="Refresh" onPress={() => void load()} />
       )}
     </View>
   );
 }
 
+export function CallCard({ theme, item }: PluginTimelineItemProps<CallInfo>) {
+  const [visited, setVisited] = useState<string>();
+  const [expanded, setExpanded] = useState(false);
+  const open = expanded && visited === item.data.sessionId;
+  const state = useLocalVoiceState();
+  const current = state.remoteSession?.sessionId === item.data.sessionId ? state.remoteSession : null;
+  return (
+    <View style={{ paddingVertical: 6, gap: 10 }}>
+      <Entry
+        theme={theme}
+        icon="AudioLines"
+        label={item.data.interrupted ? "Interrupted voice call" : "Voice call"}
+        detail={new Date(item.data.started).toLocaleString()}
+        expanded={open}
+        onPress={() => {
+          setVisited(item.data.sessionId);
+          setExpanded(!open);
+        }}
+      />
+      {visited === item.data.sessionId && (
+        <View style={{ display: open ? "flex" : "none" }}>
+          <CallReview
+            visible={open}
+            key={item.data.sessionId}
+            theme={theme}
+            call={item.data}
+            revision={current?.receipt?.revision}
+            disabled={current?.mode === "brainstorm"}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
 // The first transcript record can still provide a read-only recovery view
 // when the timeline no longer has the call summary. Never render raw chunks.
 export function RecordFallback({
@@ -483,7 +768,13 @@ export function RecordFallback({
   if (missing !== sessionId) return null;
   return (
     <View style={{ gap: 6 }}>
-      <Button theme={theme} label="Recover transcript · incomplete record" onPress={() => setOpen(!open)} />
+      <Entry
+        theme={theme}
+        label="Recover transcript · incomplete record"
+        warn
+        expanded={open}
+        onPress={() => setOpen(!open)}
+      />
       {open && (
         <CallReview theme={theme} call={{ sessionId, agentId, started: timestamp.toISOString() }} disabled />
       )}

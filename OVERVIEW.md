@@ -6,16 +6,16 @@ Talk through a change in the current Paseo conversation. Read live captions as y
 
 Use desktop or secure web with microphone permission. The daemon requires Paseo 0.20.3 or later with plugins enabled, the Paseo and Codex CLIs and a ChatGPT account with Codex voice access. In **Settings → Plugins → GPT Voice**, run **Check setup**. Native phone capture is unavailable.
 
-Select the account voice or a preset, Explorer auto-follow, queue or steer behavior, optional instructions and recent history budget of 1,500, 2,500 or 3,500 estimated tokens. Use **Sync discussion notes on hang-up** to control automatic notes. Microphone, supported speaker, test audio, optional startup cue and concise start preferences are device-local.
+Select the account voice or a preset, Explorer auto-follow, queue or steer behavior, optional instructions and recent history budget of 1,500, 2,500 or 3,500 estimated tokens. Open **Sharing and history** and use **Sync discussion notes on hang-up** to control automatic notes. Microphone, supported speaker, test audio, optional startup cue and concise start preferences are device-local.
 
 ## During a call
 
 Use the sidebar footer or type `/voice` in the bound chat for **Call options**. Choose **Transcript** to return to the conversation. After hang-up the footer opens **Last voice call**.
 
 - **Voice** can delegate a direct single action. **Brainstorm** holds work and keeps those turns out of automatic delivery. **Draft** lets you prepare one multi-step message, edit and review it before sending.
-- **Agent activity** separates confirmed edits from public explanations and reports missing evidence. Choose a speech level or concise updates. Watch for an explicit review handoff while this call remains open. Check pending approvals in the bound Paseo conversation.
-- **Review transcript and sync** supports search of loaded pages, bookmarks, copy, draft quotes and selected note sync. **Decisions** shows excerpts you pin. The call card groups transcript and delivery history.
-- **Interrupt** stops speech. **Cancel work** is in Agent activity and requires confirmation. Closing voice leaves accepted work with Paseo. For a missed connection, check the receipt before starting a replacement.
+- **Agent activity** separates confirmed edits from public explanations and reports missing evidence. Use the four stops under **Spoken updates** to set how often you hear progress. Choose **Concise updates** in Call options for shorter updates. Watch for an explicit review handoff while this call remains open. Check pending approvals in the bound Paseo conversation.
+- In **Review transcript**, open the timestamp below a turn to bookmark, pin, copy, quote or select it. **Search** filters loaded pages. You can preview and send selected notes. **Decisions** shows excerpts you pin. The call card groups transcript and delivery history.
+- **Interrupt** stops speech. **Cancel work** is in Agent activity and requires confirmation. Closing voice leaves accepted work with Paseo. For a missed connection, check the call summary before starting a replacement.
 
 ## Sharing
 

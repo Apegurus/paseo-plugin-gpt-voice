@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { Text, View } from "react-native";
 import { setupRpc, voiceStopRpc } from "../shared/contracts";
-import { Button, Label, Row, size, callFont, type Theme } from "./controls";
+import { Button, Entry, Label, Pair, Row, size, callFont, type Theme } from "./controls";
 import {
   audioDevices,
   inspectBrowser,
@@ -34,6 +34,8 @@ function Level({ theme, name, value }: { theme: Theme; name: string; value: numb
           style={{
             width: ((value ?? 0) + "%") as `${number}%`,
             height: 6,
+            borderWidth: value ? 1 : 0,
+            borderColor: theme.colors.accent,
             backgroundColor: theme.colors.accent,
           }}
         />
@@ -45,6 +47,26 @@ export function elapsed(started: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000));
   return Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
 }
+export function Wave({ meterColor, strength = 1 }: { meterColor: string; strength?: number }) {
+  return (
+    <>
+      {[8, 15, 23, 11, 19, 7].map((peak) => (
+        <View
+          key={peak}
+          style={{
+            width: 3,
+            borderRadius: 2,
+            height: 3 + (peak - 3) * strength,
+            backgroundColor: meterColor,
+            borderColor: meterColor,
+            borderWidth: 1,
+          }}
+        />
+      ))}
+    </>
+  );
+}
+
 export function CallHeader({
   theme,
   started,
@@ -126,19 +148,7 @@ export function CallHeader({
           aria-valuetext={level === null ? "Unavailable" : level + "%"}
           style={{ flexDirection: "row", alignItems: "center", gap: 2.5 }}
         >
-          {[8, 15, 23, 11, 19, 7].map((peak) => (
-            <View
-              key={peak}
-              style={{
-                width: 3,
-                borderRadius: 2,
-                height: 3 + (peak - 3) * strength,
-                backgroundColor: meterColor,
-                borderColor: meterColor,
-                borderWidth: 1,
-              }}
-            />
-          ))}
+          <Wave meterColor={meterColor} strength={strength} />
         </View>
         <Text
           style={{
@@ -225,19 +235,19 @@ export function AudioOptions({ theme, visible }: { theme: Theme; visible: boolea
   const connected = audio.state === "connected" && !audio.reconnectUntil;
   return (
     <View style={{ gap: 8 }}>
+      <Entry
+        theme={theme}
+        label="Devices"
+        icon="Headphones"
+        value={audio.state}
+        expanded={devices || audio.deviceLost}
+        disabled={audio.deviceLost}
+        onPress={() => setDevices(!devices)}
+      />
       <Row>
         <Level name="Mic" theme={theme} value={connected ? audio.input : null} />
         <Level name="Output" theme={theme} value={connected ? audio.output : null} />
       </Row>
-      <Label theme={theme} muted>
-        Audio · {audio.state}
-      </Label>
-      <Button
-        theme={theme}
-        label="Devices"
-        selected={devices || audio.deviceLost}
-        onPress={() => setDevices(!devices)}
-      />
       {(devices || audio.deviceLost) && (
         <DevicePanel theme={theme} live lost={audio.deviceLost} fallback={audio.outputFallback} />
       )}
@@ -247,7 +257,9 @@ export function AudioOptions({ theme, visible }: { theme: Theme; visible: boolea
 export function Setup({ theme }: { theme: Theme }) {
   const check = useRpc(setupRpc);
   const [results, setResults] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
   const run = async () => {
+    setBusy(true);
     try {
       const [local, host] = await Promise.all([inspectBrowser(), check({})]);
       setResults([
@@ -262,17 +274,37 @@ export function Setup({ theme }: { theme: Theme }) {
       ]);
     } catch {
       setResults(["Setup check unavailable. Confirm the daemon is connected."]);
+    } finally {
+      setBusy(false);
     }
   };
   return (
-    <View style={{ gap: 9, padding: 12 }}>
-      <Label theme={theme}>Checks local capabilities without opening a call.</Label>
-      <Button theme={theme} label="Check setup" onPress={() => void run()} />
-      {results.map((msg) => (
-        <Label theme={theme} key={msg}>
-          {msg}
+    <View style={{ gap: 10 }}>
+      <Row spread>
+        <Label theme={theme} bold>
+          Setup
         </Label>
-      ))}
+        <Button
+          theme={theme}
+          disabled={busy}
+          label={busy ? "Checking…" : "Check setup"}
+          onPress={() => void run()}
+        />
+      </Row>
+      {!results.length && (
+        <Label theme={theme} muted>
+          Check this device and your sign-in without opening a call.
+        </Label>
+      )}
+      <View accessibilityLiveRegion="polite" style={{ gap: 8 }}>
+        {results.map((msg, i) => (
+          <Pair theme={theme} key={msg} label={["Device", "Codex", "Paseo", "Login"][i]}>
+            <Label theme={theme} small>
+              {msg}
+            </Label>
+          </Pair>
+        ))}
+      </View>
     </View>
   );
 }
@@ -362,15 +394,16 @@ export function DevicePanel({
           />
         </>
       )}
-      <View style={{ gap: 8, padding: 10 }}>
+      <View style={{ gap: 8, paddingVertical: 6 }}>
         <Row>
           {lost && (
             <Button theme={theme} label="Retry default microphone" onPress={() => void change({ mic: "" })} />
           )}
-          {!live && <Button theme={theme} label="Test mic" onPress={() => void test()} />}
+          {!live && <Button theme={theme} label="Test mic" icon="Mic" onPress={() => void test()} />}
           <Button
             theme={theme}
             label="Test playback"
+            icon="Volume2"
             onPress={() =>
               void playCue(fallback ? "" : prefs.speaker).catch(() =>
                 setMessage("Playback unavailable. Check your selected output."),

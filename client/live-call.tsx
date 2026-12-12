@@ -133,7 +133,7 @@ export const CallControls = memo(function CallControls({
   );
 });
 
-const Line = memo(function Line({
+export const Line = memo(function Line({
   theme,
   compact,
   narrow,

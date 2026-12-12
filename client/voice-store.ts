@@ -357,6 +357,22 @@ export class VoiceClientStore {
     for (const listener of this.listeners) listener();
   }
 
+  // The last-call surface survives navigation to review and the timeline.
+  // Never let a late response overwrite a newer call or live owner snapshot.
+  updateLastCall(next: Receipt) {
+    const { remoteSession, connectingAgentId, receipt } = this.state;
+    if (
+      !remoteSession &&
+      !connectingAgentId &&
+      receipt &&
+      receipt.call.sessionId === next.call.sessionId &&
+      receipt.call.agentId === next.call.agentId &&
+      next.revision > receipt.revision
+    ) {
+      this.update({ receipt: next });
+    }
+  }
+
   setRemoteSession(session: VoiceSessionSnapshot | null): void {
     if (session && this.owner && (session.sessionId !== this.owner.sessionId || !session.receipt)) return;
     if (
@@ -401,7 +417,7 @@ export class VoiceClientStore {
     if (replacement)
       this.update({
         replacement,
-        error: "Call interrupted. Review the receipt before starting a replacement.",
+        error: "Call interrupted. Check unsent notes before you reconnect.",
       });
   }
 
@@ -633,7 +649,10 @@ export class VoiceClientStore {
         this.update({ remoteSession: null, receipt: response.receipt ?? null, error: null });
     } catch {
       if (this.activeAttemptId === attempt)
-        this.update({ remoteSession: null, error: "Stop unconfirmed. Check the conversation receipt." });
+        this.update({
+          remoteSession: null,
+          error: "Couldn’t confirm the call ended. Check the conversation.",
+        });
     }
   }
 

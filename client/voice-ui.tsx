@@ -1,6 +1,6 @@
 import { AgentActivity } from "./activity";
 import { Transcript, CallControls } from "./live-call";
-import { AudioOptions, CallHeader, Setup } from "./audio";
+import { AudioOptions, CallHeader, Setup, Wave } from "./audio";
 import {
   useRpc,
   useSettings,
@@ -15,8 +15,8 @@ import {
   type PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import { ComposerPill, ScrollView, SidebarRow, Shortcut } from "@getpaseo/plugin/client/ui";
-import { memo, useEffect, useState, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { View } from "react-native";
 import {
   voiceStartRpc,
   voiceStopRpc,
@@ -26,7 +26,19 @@ import {
 } from "../shared/contracts";
 import { gptVoiceSettings } from "../shared/settings";
 import { useLocalVoiceState, voiceClientStore as store } from "./voice-store";
-import { Button, Label, Row, type Theme } from "./controls";
+import {
+  Button,
+  Choices,
+  column,
+  Entry,
+  Fold,
+  Heading,
+  Label,
+  Pair,
+  Row,
+  Section,
+  type Theme,
+} from "./controls";
 import { CallReview, Summary } from "./review";
 
 type Page = "Transcript" | "Agent activity" | "Call options" | "Review" | "Decisions";
@@ -45,7 +57,13 @@ const CallPage = memo(
       <ScrollView
         accessibilityLabel={name}
         style={{ display: visible ? "flex" : "none", flex: 1, minHeight: 0 }}
-        contentContainerStyle={{ gap: 12, padding: 12 }}
+        contentContainerStyle={{
+          ...column,
+          gap: 18,
+          paddingHorizontal: 18,
+          paddingTop: 10,
+          paddingBottom: 24,
+        }}
       >
         {children}
       </ScrollView>
@@ -55,6 +73,66 @@ const CallPage = memo(
     // Update on entry and exit, skip caption-driven rerenders of hidden review lists.
     previous.name === next.name && previous.name !== previous.current && next.name !== next.current,
 );
+
+function Sharing({
+  theme,
+  repeat,
+  auto,
+  ready,
+  mode,
+}: {
+  theme: Theme;
+  repeat: boolean;
+  auto: boolean;
+  ready: boolean;
+  mode: "ordinary" | "brainstorm" | "draft";
+}) {
+  const details = (
+    <>
+      <Pair theme={theme} label="Voice">
+        <Label theme={theme} small>
+          OpenAI receives audio, recent chat, an outline and live updates.
+        </Label>
+      </Pair>
+      <Pair theme={theme} label="Chat">
+        <Label theme={theme} small>
+          People in this chat can read transcripts, delivery details and recovery drafts.
+        </Label>
+      </Pair>
+      <Pair theme={theme} label="Sync">
+        <Label theme={theme} small>
+          {!ready
+            ? "Check settings before starting."
+            : !auto
+              ? "Automatic sync is off."
+              : "Eligible notes go to your agent on hang-up. Ending in Brainstorm or with draft capture on holds all unsent notes for review."}
+        </Label>
+      </Pair>
+      {auto && (
+        <Label theme={theme} muted small>
+          Brainstorm notes always need review. Change sync in Settings.
+        </Label>
+      )}
+      {!ready && (
+        <Button theme={theme} label="Check GPT Voice settings" onPress={() => store.openSettings()} />
+      )}
+    </>
+  );
+  // Only fold a disclosure the user has already seen in this conversation,
+  // in this window and under the same saved settings.
+  if (repeat && mode === "ordinary")
+    return (
+      <Fold
+        theme={theme}
+        label="Sharing details"
+        icon="Shield"
+        detail={auto ? "Eligible notes sync on hang-up" : "Automatic sync is off"}
+      >
+        {details}
+      </Fold>
+    );
+  return <Section theme={theme}>{details}</Section>;
+}
 
 type Place = {
   requestId?: string;
@@ -101,6 +179,8 @@ function VoiceSurface({
   const receipt =
     active?.receipt ??
     (!active && (!agentId || previous?.call.agentId === agentId || switching) ? previous : null);
+  const prior = useAgent(previous?.call.agentId ?? "");
+  const previousTitle = prior?.title ?? previous?.call.agentId;
   const targetTitle = target?.title ?? agentId;
   const currentTitle = active?.agentTitle ?? active?.agentId;
   const begin = () => {
@@ -130,27 +210,44 @@ function VoiceSurface({
         .catch(() => store.setRemoteError("Could not change mode. Use the window that started this call."));
   };
   const modes = (value: typeof mode, live: boolean) => (
-    <Row>
-      {(["ordinary", "brainstorm", "draft"] as const).map((m) => (
-        <Button
-          key={m}
-          theme={theme}
-          selected={value === m}
-          label={m === "ordinary" ? "Voice" : m === "brainstorm" ? "Brainstorm" : "Draft"}
-          onPress={() => (live ? change({ mode: m }) : setMode(m))}
-        />
-      ))}
-    </Row>
+    <View style={{ gap: 9 }}>
+      <Choices
+        theme={theme}
+        label="Conversation mode"
+        items={
+          [
+            ["ordinary", "Voice"],
+            ["brainstorm", "Brainstorm"],
+            ["draft", "Draft"],
+          ] as const
+        }
+        value={value}
+        onChange={(m) => (live ? change({ mode: m }) : setMode(m))}
+      />
+      <Label theme={theme} small muted>
+        {value === "brainstorm"
+          ? "Talk freely. Requests and notes stay here for review."
+          : value === "draft"
+            ? "Prepare one instruction. You decide when to send it."
+            : "Ask questions or give your agent a task by voice."}
+      </Label>
+    </View>
   );
   useEffect(() => {
     setShowHistory(false);
     setPreparing(false);
     if (active) setSwitching(false);
   }, [active?.sessionId, agentId]);
-  useEffect(() => {
-    setPage(initialView ?? "Transcript");
+  // A command can arrive before the first owner snapshot. Consume it once
+  // on hydration so starting another call here opens the live transcript.
+  const handled = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!own || other) return;
+    const requested = !requestId || requestId !== handled.current;
+    setPage(requested && initialView ? initialView : "Transcript");
+    handled.current = requestId;
     setSteer(false);
-  }, [active?.sessionId, agentId, initialView, requestId]);
+  }, [active?.sessionId, own, other, agentId, initialView, requestId]);
   useEffect(() => {
     if (state.replacement?.agentId === agentId && state.replacement) setMode(state.replacement.mode);
   }, [state.replacement, agentId]);
@@ -176,12 +273,12 @@ function VoiceSurface({
           : null;
     const problem = state.error || active.lastError;
     const heading = (
-      <View style={{ gap: 4 }}>
-        <Label theme={theme} bold>
-          {currentTitle}
-        </Label>
-        <Label theme={theme} muted>
-          {[active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")}
+      <View style={{ gap: 5 }}>
+        <Heading theme={theme}>{options ? currentTitle : page}</Heading>
+        <Label theme={theme} muted small>
+          {options
+            ? [active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")
+            : currentTitle}
         </Label>
         {problem && (
           <Label theme={theme} warn>
@@ -189,7 +286,7 @@ function VoiceSurface({
           </Label>
         )}
         {modeNote && (
-          <Label theme={theme} warn>
+          <Label theme={theme} warn small>
             {modeNote}
           </Label>
         )}
@@ -228,13 +325,19 @@ function VoiceSurface({
               )}
               {active.pendingPermissionCount > 0 && (
                 <Button
+                  quiet
+                  icon="Shield"
                   theme={theme}
                   label="Approval needed · See details"
                   onPress={() => open("Agent activity")}
                 />
               )}
-              {review && <Button theme={theme} label={review + " · Review"} onPress={() => open("Review")} />}
-              {modeNote && <Button theme={theme} label={modeNote} onPress={() => open("Call options")} />}
+              {review && (
+                <Button quiet theme={theme} label={review + " · Review"} onPress={() => open("Review")} />
+              )}
+              {modeNote && (
+                <Button quiet theme={theme} label={modeNote} onPress={() => open("Call options")} />
+              )}
             </ScrollView>
           )}
           <Transcript
@@ -247,72 +350,105 @@ function VoiceSurface({
           />
         </View>
         <View key={active.sessionId} style={{ display: live ? "none" : "flex", flex: 1, minHeight: 0 }}>
-          <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
-            <Row>
-              <Button theme={theme} label="Transcript" onPress={() => open("Transcript")} />
-              {!options && <Button theme={theme} label="Call options" onPress={() => open("Call options")} />}
+          <View style={{ ...column, paddingHorizontal: 14, paddingTop: 3 }}>
+            <Row spread>
+              <Button
+                quiet
+                icon="ChevronLeft"
+                theme={theme}
+                label="Transcript"
+                onPress={() => open("Transcript")}
+              />
+              {options ? (
+                <Label theme={theme} small muted>
+                  Call options
+                </Label>
+              ) : (
+                <Button
+                  quiet
+                  theme={theme}
+                  icon="Settings2"
+                  label="Call options"
+                  onPress={() => open("Call options")}
+                />
+              )}
             </Row>
           </View>
           <CallPage name="Call options" current={page}>
             {heading}
-            <Row>
-              <Button theme={theme} label="Open bound chat" onPress={() => go(active.agentId)} />
+            <View>
+              <Entry
+                theme={theme}
+                icon="Activity"
+                warn={active.pendingPermissionCount > 0}
+                label={active.pendingPermissionCount ? "Agent activity · Approval needed" : "Agent activity"}
+                onPress={() => open("Agent activity")}
+              />
+              <Entry
+                theme={theme}
+                icon="TextQuote"
+                label="Review transcript"
+                detail={review ?? undefined}
+                onPress={() => open("Review")}
+              />
+              <Entry theme={theme} icon="Pin" label="Decisions" onPress={() => open("Decisions")} />
+              <Entry
+                theme={theme}
+                icon="MessageSquare"
+                label="Open chat"
+                onPress={() => go(active.agentId)}
+              />
+            </View>
+            <Section theme={theme} title="Conversation">
+              {modes(active.mode, true)}
+              {active.holding && active.mode === "ordinary" && (
+                <Button
+                  theme={theme}
+                  label="Resume ordinary voice"
+                  onPress={() => change({ mode: "ordinary" })}
+                />
+              )}
+              <Row>
+                <Button
+                  theme={theme}
+                  label="Concise updates"
+                  selected={active.concise}
+                  onPress={() => change({ concise: !active.concise })}
+                />
+                <Button
+                  theme={theme}
+                  label="Large captions"
+                  selected={state.largeCaptions}
+                  onPress={() => store.toggleCaptions()}
+                />
+              </Row>
+            </Section>
+            <Section theme={theme}>
+              <AudioOptions theme={theme} visible={options} />
+              <Fold theme={theme} icon="Keyboard" label="Shortcuts">
+                {[
+                  ["toggle-voice", "Start or end voice"],
+                  ["mute-voice", "Mute"],
+                  ["interrupt-voice", "Interrupt speech"],
+                  ["show-work", "Show work"],
+                ].map(([id, label]) => (
+                  <Row spread key={id}>
+                    <Label theme={theme} muted>
+                      {label}
+                    </Label>
+                    <Shortcut action={id} />
+                  </Row>
+                ))}
+              </Fold>
               {state.pinnedToExplorer && (
                 <Button
+                  quiet
                   theme={theme}
                   label="Unpin"
                   onPress={() => store.unpinExplorer(workspaceId ?? active.workspaceId)}
                 />
               )}
-            </Row>
-            <Row>
-              <Button
-                theme={theme}
-                label={active.pendingPermissionCount ? "Agent activity · Approval needed" : "Agent activity"}
-                onPress={() => open("Agent activity")}
-              />
-              <Button theme={theme} label="Decisions" onPress={() => open("Decisions")} />
-              <Button theme={theme} label="Review transcript and sync" onPress={() => open("Review")} />
-            </Row>
-            <AudioOptions theme={theme} visible={options} />
-            {modes(active.mode, true)}
-            {active.holding && active.mode === "ordinary" && (
-              <Button
-                theme={theme}
-                label="Resume ordinary voice"
-                onPress={() => change({ mode: "ordinary" })}
-              />
-            )}
-            <Row>
-              <Button
-                theme={theme}
-                label="Concise updates"
-                selected={active.concise}
-                onPress={() => change({ concise: !active.concise })}
-              />
-              <Button
-                theme={theme}
-                label="Large captions"
-                selected={state.largeCaptions}
-                onPress={() => store.toggleCaptions()}
-              />
-            </Row>
-            <Row>
-              {[
-                ["toggle-voice", "Voice"],
-                ["mute-voice", "Mute"],
-                ["interrupt-voice", "Interrupt"],
-                ["show-work", "Work"],
-              ].map(([id, label]) => (
-                <Row key={id}>
-                  <Label theme={theme} muted>
-                    {label}
-                  </Label>
-                  <Shortcut action={id} />
-                </Row>
-              ))}
-            </Row>
-            {receipt && <Summary theme={theme} r={receipt} />}
+            </Section>
           </CallPage>
           <CallPage name="Agent activity" current={page}>
             {heading}
@@ -323,7 +459,6 @@ function VoiceSurface({
               go={go}
               steer={() => open("Review", true)}
             />
-            {receipt && <Summary theme={theme} r={receipt} />}
           </CallPage>
           {receipt &&
             (["Review", "Decisions"] as const).map((name) => (
@@ -337,6 +472,7 @@ function VoiceSurface({
                   steerInitially={name === "Review" && steer}
                   disabled={active.mode === "brainstorm"}
                   decisions={name === "Decisions"}
+                  openReview={() => open("Review")}
                 />
               </CallPage>
             ))}
@@ -345,162 +481,279 @@ function VoiceSurface({
       </View>
     );
   }
+  const connecting = !!state.connectingAgentId;
+  const ready = settings.status === "ready";
+  const replacing = !!agentId && state.replacement?.agentId === agentId;
+  const startable = !active && !connecting && !switching && state.supported && !!agentId;
+  const history = !!receipt && !active && !connecting && showHistory;
+  const c = theme.colors;
+  const status = connecting
+    ? "Connecting…"
+    : active
+      ? own
+        ? "Call in progress"
+        : "Voice in another window"
+      : switching
+        ? "Switch conversation"
+        : receipt
+          ? receipt.call.interrupted
+            ? "Call interrupted"
+            : "Call ended"
+          : "GPT Voice";
   return (
-    <View style={{ flex: 1, minHeight: 0, gap: 10, padding: 12, backgroundColor: theme.colors.surface0 }}>
-      <View style={{ gap: 4 }}>
-        <Text style={{ color: theme.colors.accent, fontSize: 12, letterSpacing: 1.6, fontWeight: "700" }}>
-          {active ? (own ? "GPT VOICE   ·   THIS WINDOW" : "GPT VOICE   ·   OBSERVER") : "GPT VOICE"}
-        </Text>
-        {active && (
-          <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: 20, fontWeight: "700" }}>
-            {own ? currentTitle : "Voice in another window"}
-          </Text>
-        )}
-        {own && active && (
-          <Label theme={theme} muted>
-            {[active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")}
-          </Label>
-        )}
-      </View>
-
-      {active && (
-        <Row>
-          <Button theme={theme} label="Open bound chat" onPress={() => go(active.agentId)} />
-          {workspaceId && state.pinnedToExplorer && (
-            <Button theme={theme} label="Unpin" onPress={() => store.unpinExplorer(workspaceId)} />
-          )}
-        </Row>
-      )}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 12, paddingBottom: 16 }}>
-        {state.error && (
-          <>
-            <Label theme={theme} warn>
-              {state.error}
-            </Label>
-            <Button theme={theme} label="Troubleshoot setup" onPress={() => setSetup(!setup)} />
-            {setup && (
-              <>
-                <Setup theme={theme} />
-                <Button theme={theme} label="Open GPT Voice settings" onPress={() => store.openSettings()} />
-              </>
-            )}
-          </>
-        )}
-        {active?.lastError && (
-          <Label theme={theme} warn>
-            {active.lastError}
-          </Label>
-        )}
-        {switching && !active && receipt && (
-          <View style={{ gap: 8 }}>
-            <Label theme={theme} bold>
-              Previous call · {receipt.call.agentId}
-            </Label>
-            <Summary theme={theme} r={receipt} />
-            <Button
-              theme={theme}
-              primary
-              label="Keep drafts there and continue"
-              onPress={() => {
-                setSwitching(false);
-                setPreparing(false);
-                setShowHistory(false);
-              }}
-            />
-          </View>
-        )}
-        {!active && !state.connectingAgentId && !switching && (
-          <>
-            {!state.supported ? (
-              <Label theme={theme}>Open Paseo desktop or secure web with microphone access.</Label>
-            ) : !agentId ? (
-              <Label theme={theme}>Choose a conversation and open its Voice control to begin.</Label>
-            ) : (
-              <>
-                <Label theme={theme} bold>
-                  {targetTitle}
-                </Label>
-                <Label theme={theme} muted>
-                  Audio, recent chat, an outline and live updates go to the voice service. Anyone with access
-                  to this conversation can read its transcript, receipts and recovery drafts. Change sync in
-                  GPT Voice settings.{" "}
-                  {settings.status === "ready" && settings.values.syncContextOnHangup
-                    ? "Eligible notes sync on ordinary hang-up. Ending in Brainstorm or with draft capture active holds all unsent notes for review."
-                    : "Automatic sync is off."}{" "}
-                  Brainstorm notes require review.
-                </Label>
-                {modes(mode, false)}
-                {mode !== "ordinary" && (
-                  <Label theme={theme} warn>
-                    Agent messages stay on hold. Review before sharing.
-                  </Label>
-                )}
+    <View
+      style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}
+      onLayout={({ nativeEvent: { layout } }) => {
+        if (layout.height) setShort(layout.height <= 500);
+      }}
+    >
+      {own && active ? (
+        <CallHeader theme={theme} started={receipt?.call.started} muted={state.muted} compact />
+      ) : (
+        <View style={{ borderBottomWidth: 1, borderColor: c.border }}>
+          <View
+            style={{
+              ...column,
+              paddingHorizontal: 17,
+              minHeight: compact ? 46 : 56,
+              justifyContent: "center",
+            }}
+          >
+            <Row spread>
+              {history ? (
                 <Button
                   theme={theme}
-                  primary
-                  label={state.replacement?.agentId === agentId ? "Start replacement call" : "Start voice"}
-                  disabled={settings.status !== "ready"}
-                  onPress={begin}
+                  quiet
+                  icon="ChevronLeft"
+                  label="Back to call summary"
+                  onPress={() => setShowHistory(false)}
                 />
-                {settings.status !== "ready" && (
+              ) : (
+                <View style={{ flexDirection: "row", gap: 11, alignItems: "center", flexShrink: 1 }}>
+                  <View style={{ flexDirection: "row", gap: 2.5, alignItems: "center" }}>
+                    <Wave meterColor={c.accent} />
+                  </View>
+                  <View style={{ flexShrink: 1 }}>
+                    <Label theme={theme} bold accent>
+                      {status}
+                    </Label>
+                  </View>
+                </View>
+              )}
+              {!history && !active && !connecting && !switching && (
+                <Button
+                  quiet
+                  theme={theme}
+                  label="Settings"
+                  icon="Settings2"
+                  onPress={() => store.openSettings()}
+                />
+              )}
+            </Row>
+          </View>
+        </View>
+      )}
+      {receipt && !active && !connecting && (
+        <CallPage name="Review" key={receipt.call.sessionId} current={history ? "Review" : "Transcript"}>
+          <Heading theme={theme}>{previousTitle}</Heading>
+          <CallReview call={receipt.call} theme={theme} revision={receipt.revision} visible={history} />
+        </CallPage>
+      )}
+      {!history && (
+        <ScrollView
+          style={{ flex: 1, minHeight: 0 }}
+          contentContainerStyle={{ ...column, paddingHorizontal: 20, paddingVertical: 18, gap: 18 }}
+        >
+          {active && (
+            <View style={{ gap: 6 }}>
+              <Heading theme={theme}>{own ? currentTitle : "Call in progress"}</Heading>
+              <Label theme={theme} muted>
+                {own
+                  ? [active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")
+                  : "Use the window that started voice to see captions or control audio."}
+              </Label>
+              <Row>
+                <Button
+                  theme={theme}
+                  quiet
+                  icon="MessageSquare"
+                  label="Open chat"
+                  onPress={() => go(active.agentId)}
+                />
+                {workspaceId && state.pinnedToExplorer && (
                   <Button
+                    quiet
                     theme={theme}
-                    label="Check GPT Voice settings"
-                    onPress={() => store.openSettings()}
+                    label="Unpin"
+                    onPress={() => store.unpinExplorer(workspaceId)}
                   />
                 )}
-              </>
-            )}
-          </>
-        )}
-        {!!state.connectingAgentId && <Label theme={theme}>Connecting…</Label>}
-        {own && active && other && (
-          <>
-            <CallHeader theme={theme} started={receipt?.call.started} muted={state.muted} compact />
-            <View style={{ gap: 8 }}>
-              <Label theme={theme}>
-                Switch from {currentTitle} to {targetTitle}? Unsent drafts stay in the original chat.
+              </Row>
+            </View>
+          )}
+          {state.error && (
+            <View style={{ gap: 6 }}>
+              <Label theme={theme} warn>
+                {state.error}
               </Label>
-              {preparing ? (
-                <Row>
+              <Entry
+                theme={theme}
+                icon="Settings2"
+                label="Troubleshoot setup"
+                expanded={setup}
+                onPress={() => setSetup(!setup)}
+              />
+              {setup && (
+                <>
+                  <Setup theme={theme} />
                   <Button
                     theme={theme}
+                    label="Open GPT Voice settings"
+                    onPress={() => store.openSettings()}
+                  />
+                </>
+              )}
+            </View>
+          )}
+          {active?.lastError && (
+            <Label theme={theme} warn>
+              {active.lastError}
+            </Label>
+          )}
+          {own && active && other && (
+            <Section theme={theme} title="Switch conversation?">
+              <Pair theme={theme} label="Next">
+                <Label theme={theme}>{targetTitle}</Label>
+              </Pair>
+              <Label theme={theme} muted>
+                End this call first. Unsent drafts stay in the original chat.
+              </Label>
+              {preparing ? (
+                <>
+                  <Button
+                    theme={theme}
+                    danger
                     label="End call and review"
                     onPress={() => {
                       setSwitching(true);
                       void store.stopActive(stop);
                     }}
                   />
-                  <Button theme={theme} label="Keep current call" onPress={() => setPreparing(false)} />
-                </Row>
+                  <Button theme={theme} quiet label="Keep current call" onPress={() => setPreparing(false)} />
+                </>
               ) : (
                 <Button theme={theme} label="Switch voice here" onPress={() => setPreparing(true)} />
               )}
-            </View>
-          </>
-        )}
-        {receipt && !active && (
-          <>
-            {!switching && !showHistory && <Summary theme={theme} r={receipt} />}
-            <Button
-              theme={theme}
-              label={showHistory ? "Hide call details" : "Review transcript and sync"}
-              onPress={() => setShowHistory(!showHistory)}
-            />
-            {showHistory && (
-              <CallReview
-                key={receipt.call.sessionId}
-                call={receipt.call}
+            </Section>
+          )}
+          {receipt && !active && !connecting && (
+            <View style={{ gap: 10 }}>
+              <Heading theme={theme}>{previousTitle}</Heading>
+              <Summary theme={theme} r={receipt} />
+              <Entry
                 theme={theme}
-                revision={receipt.revision}
+                icon="TextQuote"
+                label="Review transcript"
+                onPress={() => setShowHistory(true)}
+              />
+            </View>
+          )}
+          {switching && !active && (
+            <Section theme={theme}>
+              <Pair theme={theme} label="Next">
+                <Label theme={theme}>{targetTitle}</Label>
+              </Pair>
+              <Button
+                theme={theme}
+                primary
+                label={receipt ? "Keep drafts there and continue" : "Return to setup"}
+                onPress={() => {
+                  setSwitching(false);
+                  setPreparing(false);
+                  setShowHistory(false);
+                }}
+              />
+            </Section>
+          )}
+          {connecting && (
+            <Label theme={theme} muted>
+              Waiting for audio and the voice service.
+            </Label>
+          )}
+          {!active &&
+            !connecting &&
+            !switching &&
+            (!state.supported ? (
+              <Label theme={theme}>Open Paseo desktop or secure web with microphone access.</Label>
+            ) : !agentId ? (
+              <Label theme={theme} muted>
+                Choose a conversation and open its Voice control to begin.
+              </Label>
+            ) : (
+              <>
+                {receipt ? (
+                  <Section theme={theme} title={replacing ? "Replacement call" : "New call"}>
+                    {modes(mode, false)}
+                  </Section>
+                ) : (
+                  <View style={{ gap: 18 }}>
+                    <Heading theme={theme}>{targetTitle}</Heading>
+                    {modes(mode, false)}
+                  </View>
+                )}
+                {replacing && state.replacement?.muted && (
+                  <Label theme={theme} bold>
+                    The microphone will start muted.
+                  </Label>
+                )}
+                <Sharing
+                  theme={theme}
+                  repeat={!!receipt && ready && store.canStartDirect(agentId, settings.revision)}
+                  auto={ready && settings.values.syncContextOnHangup}
+                  ready={ready}
+                  mode={mode}
+                />
+              </>
+            ))}
+        </ScrollView>
+      )}
+      {own && <CallControls theme={theme} compact muted={state.muted} />}
+      {!history && (startable || (!own && connecting)) && (
+        <View
+          style={{
+            backgroundColor: c.surface1,
+            borderTopWidth: 1,
+            borderColor: c.border,
+            paddingVertical: 12,
+            paddingHorizontal: 18,
+          }}
+        >
+          <View style={{ ...column, maxWidth: 400, gap: 6 }}>
+            {short && ready && !connecting && (
+              <View style={{ alignItems: "center" }}>
+                <Label theme={theme} muted small>
+                  {mode !== "ordinary"
+                    ? "Notes held for review"
+                    : settings.values.syncContextOnHangup
+                      ? "Eligible notes sync on hang-up"
+                      : "Automatic sync is off"}
+                </Label>
+              </View>
+            )}
+            {connecting ? (
+              <Button theme={theme} label="Cancel start" onPress={() => void store.stopActive(stop)} />
+            ) : (
+              <Button
+                theme={theme}
+                primary
+                icon={replacing && state.replacement?.muted ? "MicOff" : "Mic"}
+                label={replacing ? "Start replacement call" : "Start voice"}
+                disabled={!ready}
+                onPress={begin}
               />
             )}
-          </>
-        )}
-      </ScrollView>
-      {own && <CallControls theme={theme} compact muted={state.muted} />}
-      {!own && state.connectingAgentId && (
-        <Button theme={theme} label="Cancel start" onPress={() => void store.stopActive(stop)} />
+          </View>
+        </View>
       )}
     </View>
   );
@@ -595,41 +848,25 @@ export function VoiceComposerPill({
   );
 }
 export function VoiceTranscriptTimelineItem({ theme, item }: PluginTimelineItemProps<VoiceTranscriptEntry>) {
-  const isUser = item.data.role === "user";
   return (
-    <View
-      style={{
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 10,
-        backgroundColor: theme.colors.surface1,
-        marginVertical: 4,
-      }}
-    >
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
-        {isUser ? "You (Voice)" : "Voice Assistant"}
-      </Text>
-      <Text style={{ color: theme.colors.foreground, fontSize: 13, marginTop: 2 }}>{item.data.text}</Text>
+    <View style={{ paddingVertical: 8 }}>
+      <Pair theme={theme} label={item.data.role === "user" ? "You" : "Voice"}>
+        <Label theme={theme}>{item.data.text}</Label>
+      </Pair>
     </View>
   );
 }
 
 export function VoiceContextSyncTimelineItem({ theme, item }: PluginTimelineItemProps<VoiceContextSyncData>) {
   return (
-    <View
-      style={{
-        paddingVertical: 6,
-        paddingHorizontal: 10,
-        borderRadius: 8,
-        backgroundColor: theme.colors.surface1,
-        marginVertical: 3,
-      }}
-    >
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-        Synced {item.data.syncedTurns} spoken turn{item.data.syncedTurns === 1 ? "" : "s"} to coding agent
-        context
-        {item.data.summaryPreview ? `: ${item.data.summaryPreview}` : ""}
-      </Text>
+    <View style={{ paddingVertical: 6 }}>
+      <Pair theme={theme} label="Sync">
+        <Label theme={theme} muted small>
+          Sent {item.data.syncedTurns} spoken turn{item.data.syncedTurns === 1 ? "" : "s"} to the coding
+          agent.
+        </Label>
+        {!!item.data.summaryPreview && <Label theme={theme}>{item.data.summaryPreview}</Label>}
+      </Pair>
     </View>
   );
 }

@@ -162,6 +162,9 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await render("addSettingsScreen:gpt-voice");
   await click("Check setup");
   await page.getByText("Codex CLI found.").waitFor();
+  await click("Audio on this device");
+  await button("Microphone").waitFor();
+  await page.getByText("GPT Voice", { exact: true }).click();
   await screen("settings");
   await click("Test mic");
   await page.getByText(/Testing input/).waitFor();
@@ -325,15 +328,17 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await page.emulateMedia({ forcedColors: "none" });
   await page.setViewportSize({ width: 720, height: 920 });
   await page.evaluate(() => window.slash());
-  await click("Review transcript and sync");
+  await click("Review transcript");
+  await button("Actions for turn 1").click();
   await button("Bookmark").first().click();
   await button("Unbookmark").first().waitFor();
+  await click("Search");
   await click("Bookmarks");
   await button("Draft quote").first().click();
   assert.ok((await page.getByLabel("Instruction draft").inputValue()).length > 0);
   assert.equal(b.host.runCalls.length, 0);
   await click("Call options");
-  await click("Open bound chat");
+  await click("Open chat");
   assert.equal(await page.evaluate(() => window.destination), "agent_test_1");
   await page.evaluate(() => window.action("toggle-voice"));
   await page
@@ -344,7 +349,8 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
   await render("addSidebarFooterItem:voice-live");
   await page.getByText("Last voice call").click();
-  await click("Review transcript and sync");
+  await click("Review transcript");
+  await button("Actions for turn 1").click();
   await button("Pin decision").first().click();
   await button("Unpin decision").first().waitFor();
   await button("Unpin decision").first().click();
@@ -379,10 +385,7 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await button("Unmute").waitFor();
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
   await page.evaluate(() => window.pc.channel.onclose());
-  await page
-    .getByText(/Call interrupted. Review unsent notes/)
-    .first()
-    .waitFor();
+  await page.getByText("Call interrupted", { exact: true }).first().waitFor();
   await button("Start replacement call").waitFor();
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
   await click("Start replacement call");
@@ -555,8 +558,10 @@ test("live call keeps a two-column transcript and three controls in both panel s
     .waitFor();
   await click("Transcript");
   await click("Brainstorm · No delegation or automatic sync");
-  await click("Review transcript and sync");
+  await click("Review transcript");
+  await button("Actions for turn 1").click();
   await button("Select").first().click();
+  await click("Review selection · 1");
   const draft = page.getByLabel("Instruction draft");
   await draft.fill("Keep this draft when I leave Brainstorm");
   assert.ok(await button("Review instruction").isDisabled());
@@ -573,16 +578,18 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await page.evaluate(() => window.slash());
   await click("Decisions");
   await click("Call options");
-  await click("Review transcript and sync");
-  await button("Selected").waitFor();
+  await click("Review transcript");
+  await page.getByText("Selected turns · 1").waitFor();
   assert.equal(await review.evaluate((el) => el.scrollTop), scrollY);
   assert.equal(await draft.inputValue(), "Keep this draft when I leave Brainstorm");
   await click("Review instruction");
   await page.getByLabel("Outgoing message").fill("An edited preview");
   await click("Call options");
-  await click("Review transcript and sync");
+  await click("Review transcript");
   assert.equal(await page.getByLabel("Outgoing message").inputValue(), "An edited preview");
   await click("Back to selection");
+  await click("Back to turns");
+  await button("Selected").waitFor();
   await click("Call options");
   await click("Draft");
   await page
@@ -604,12 +611,325 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await button("Hang up").waitFor();
   assert.equal(await page.evaluate(() => window.conciseAtStart), true);
   await page.evaluate(() => window.slash());
-  await click("Review transcript and sync");
+  await click("Review transcript");
+  await click("Prepare instruction");
   await draft.waitFor();
   assert.equal(await draft.inputValue(), "");
   assert.equal(await button("Selected").count(), 0);
   await click("Hang up");
   await button("Start voice").waitFor();
   assert.equal(await page.evaluate(() => window.uninstall()), 0);
+  assert.deepEqual(errors, []);
+});
+
+async function checkSurface(page, live = false) {
+  const clipped = await page.evaluate(() => {
+    const visible = [...document.querySelectorAll('[role="button"],input,textarea')].filter(
+      (el) => el.getClientRects().length,
+    );
+    const bad = visible
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left < -1 || r.right > innerWidth + 1 || el.scrollWidth > el.clientWidth + 2;
+      })
+      .map((el) => el.getAttribute("aria-label"));
+    if (document.documentElement.scrollWidth > innerWidth) bad.push("page");
+    return bad;
+  });
+  assert.deepEqual(clipped, []);
+  if (live)
+    for (const label of ["Mute", "Interrupt speech", "Hang up"]) {
+      const bounds = await page.getByRole("button", { name: label, exact: true }).boundingBox();
+      assert.ok(
+        bounds && bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height,
+        label + " stays visible",
+      );
+    }
+}
+
+test("settings separate device preferences, host edits, conflicts and confirmed resets", async (t) => {
+  const { page, render, click, button, screen, errors } = await browserFixture(t);
+  await page.setViewportSize({ width: 360, height: 680 });
+  await page.evaluate(() => (window.light = true));
+  await render("addWorkspacePanel:voice");
+  await click("Settings");
+  await button("Check setup").waitFor();
+  await checkSurface(page);
+  await screen("preferences");
+  await click("Audio on this device");
+  await click("Call start cue");
+  assert.equal(
+    await page.evaluate(() => JSON.parse(localStorage.getItem("gpt-voice.devices.v1")).cues),
+    true,
+  );
+  assert.equal(await button("Save changes").count(), 0);
+  await click("Audio on this device");
+  await click("Sharing and history");
+  await click("Sync discussion notes on hang-up");
+  await click("Recent history");
+  await button("Save changes").waitFor();
+  await checkSurface(page);
+  await screen("sharing");
+  await click("Save changes");
+  await button("Save changes").waitFor({ state: "hidden" });
+  assert.deepEqual(
+    await page.evaluate(() => [
+      window.hostSettings.values.syncContextOnHangup,
+      window.hostSettings.values.recentTokenBudget,
+    ]),
+    [false, 1500],
+  );
+  await page.setViewportSize({ width: 320, height: 430 });
+  await page.evaluate(() => {
+    window.base = 17;
+    window.light = false;
+  });
+  await render("addSettingsScreen:gpt-voice");
+  await click("Sharing and history");
+  await click("Voice instructions");
+  const field = page.getByRole("textbox", { name: "Voice instructions" });
+  await field.fill("Answer in a few words.");
+  await click("Voice instructions");
+  await click("Voice instructions");
+  assert.equal(await field.inputValue(), "Answer in a few words.");
+  await checkSurface(page);
+  await page.evaluate(() => {
+    window.hostSettings.revision = "3";
+    window.render("addSettingsScreen:gpt-voice");
+  });
+  await button("Reload latest").waitFor();
+  assert.equal(await button("Save changes").count(), 0);
+  await click("Reload latest");
+  assert.equal(await field.inputValue(), "");
+  await click("Reset to defaults");
+  await click("Keep settings");
+  assert.equal(await page.evaluate(() => window.hostSettings.values.syncContextOnHangup), false);
+  await click("Reset to defaults");
+  await click("Reset settings");
+  await button("Reset to defaults").waitFor();
+  assert.equal(await page.evaluate(() => window.hostSettings.values.syncContextOnHangup), true);
+  assert.equal(
+    await page.evaluate(() => JSON.parse(localStorage.getItem("gpt-voice.devices.v1")).cues),
+    true,
+  );
+  await page.evaluate(() => {
+    window.hostSettings.status = "invalid";
+    window.hostSettings.error = "Unreadable preferences";
+  });
+  await render("addSettingsScreen:gpt-voice");
+  await page.getByText("Settings unavailable").waitFor();
+  await checkSurface(page);
+  await click("Reset to defaults");
+  await click("Reset settings");
+  await button("Check setup").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test("secondary screens keep the call controls, protect drafts and return new calls to Transcript", async (t) => {
+  const { page, render, click, button, screen, b, errors } = await browserFixture(t);
+  await page.evaluate(() => {
+    window.light = true;
+    HTMLMediaElement.prototype.play = async function () {
+      Object.defineProperty(this, "paused", { configurable: true, value: false });
+    };
+    AudioContext.prototype.createAnalyser = new Proxy(AudioContext.prototype.createAnalyser, {
+      apply(target, self, args) {
+        const node = Reflect.apply(target, self, args);
+        node.getByteTimeDomainData = (values) => values.fill(128);
+        return node;
+      },
+    });
+  });
+  await page.setViewportSize({ width: 360, height: 620 });
+  await render("addWorkspacePanel:voice");
+  await button("Start voice").waitFor();
+  await checkSurface(page);
+  await screen("start");
+  await click("Start voice");
+  const cb = b.transport.getCallbacks;
+  await button("Hang up").waitFor();
+  const question = "How should we handle expired links?";
+  cb().onTranscriptDone("user", question);
+  cb().onTranscriptDone("assistant", "Offer a fresh link on the same screen.");
+  cb().onTranscriptDone("user", "Keep the original email address filled in.");
+  await b.host.update({
+    title: "Sign-in recovery",
+    status: "running",
+    activeTurn: { turnId: "job", startedAt: new Date(Date.now() - 120000).toISOString() },
+  });
+  const event = (item) => b.host.event({ type: "timeline", turnId: "job", item });
+  event({
+    type: "tool_call",
+    callId: "change",
+    status: "completed",
+    name: "edit",
+    detail: { type: "edit", filePath: "src/ExpiredLink.tsx" },
+    error: null,
+  });
+  event({
+    type: "todo",
+    items: [{ text: "Testing the new sign-in link", status: "in_progress", completed: false }],
+  });
+  await page.evaluate(() => window.slash());
+  await button("Agent activity").waitFor();
+  await checkSurface(page, true);
+  await screen("options");
+  await click("Agent activity");
+  await page.getByText("Testing the new sign-in link").waitFor();
+  await checkSurface(page, true);
+  await screen("activity");
+  await click("On-demand");
+  await page.getByText(/Speak when I ask/).waitFor();
+  await click("Detailed");
+  await page.getByText(/even file reads/).waitFor();
+  await click("Milestones");
+  await page.getByText(/investigates/).waitFor();
+  await screen("speech");
+  await page.setViewportSize({ width: 320, height: 430 });
+  await checkSurface(page, true);
+  await click("Call options");
+  await click("Devices");
+  await button("Test playback").waitFor();
+  await checkSurface(page, true);
+  await screen("devices");
+  await click("Review transcript");
+  await button("Actions for turn 1").waitFor();
+  assert.equal(await button("Copy").count(), 0);
+  await checkSurface(page, true);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await screen("review");
+  await click("Search");
+  await page.getByLabel("Search transcript").fill("email");
+  assert.equal(await button("Actions for turn 1").count(), 0);
+  await button("Actions for turn 3").waitFor();
+  await click("Close search");
+  await click("Actions for turn 2");
+  await click("Pin decision");
+  await button("Unpin decision").waitFor();
+  await click("Call options");
+  await click("Decisions");
+  await button("Source and actions for turn 2").waitFor();
+  assert.equal(await page.getByText(question, { exact: true }).filter({ visible: true }).count(), 0);
+  await screen("decisions");
+  await click("Source and actions for turn 2");
+  await page.getByText(question, { exact: true }).filter({ visible: true }).waitFor();
+  await checkSurface(page, true);
+  await click("Review transcript");
+  await click("Draft quote");
+  const field = page.getByLabel("Instruction draft");
+  assert.equal(await field.inputValue(), "Offer a fresh link on the same screen.");
+  await checkSurface(page, true);
+  await screen("draft");
+  await click("Review instruction");
+  await button("Send to Paseo").waitFor();
+  await screen("preview");
+  await click("Back to selection");
+  await click("Back to turns");
+  await click("Select");
+  await click("Review selected · 1");
+  await click("Discard selected");
+  await click("Keep");
+  assert.equal(await field.inputValue(), "Offer a fresh link on the same screen.");
+  await click("Back to turns");
+  await click("Selected");
+  await click("Continue draft");
+  await click("Review instruction");
+  assert.equal(b.host.sentMessages.length + b.host.runCalls.length, 0);
+  await click("Send to Paseo");
+  await page
+    .getByText(/Paseo accepted/)
+    .first()
+    .waitFor();
+  assert.equal(b.host.runCalls.length, 1);
+  assert.equal(b.host.sentMessages.length, 0);
+  await click("Delivery history");
+  await page.setViewportSize({ width: 920, height: 730 });
+  await checkSurface(page, true);
+  await click("Call options");
+  await click("Transcript");
+  await click("Hang up");
+  await button("Start voice").waitFor();
+  await page.setViewportSize({ width: 360, height: 690 });
+  await checkSurface(page);
+  await screen("ended");
+  await click("Start voice");
+  await button("Hang up").waitFor();
+  await page.getByLabel("Live transcript").waitFor();
+  await page.evaluate(() => window.action("show-work"));
+  await button("Transcript").waitFor();
+  await page.evaluate(() => window.pc.channel.onclose());
+  await button("Start replacement call").waitFor();
+  await screen("recovery");
+  await click("Start replacement call");
+  await button("Hang up").waitFor();
+  await page.getByLabel("Live transcript").waitFor();
+  await page.evaluate(() => window.render("voice-home", { agentId: "second" }));
+  await click("Switch voice here");
+  await checkSurface(page, true);
+  await screen("switch");
+  await click("Keep current call");
+  await click("Hang up");
+  await button("Start voice").waitFor();
+  const item = b.host.appendedItems.find((item) => item.kind === "voice-call");
+  await page.evaluate((item) => window.render("addTimelineRenderer:voice-call", { item }), {
+    ...item,
+    data: { ...item.data, interrupted: false },
+  });
+  await click("Voice call");
+  await button("Actions for turn 1").waitFor();
+  await click("Voice call");
+  assert.equal(await button("Actions for turn 1").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("closed call review preserves drafts on collapse and refreshes the matching summary", async (t) => {
+  const { page, render, click, button, screen, b, errors } = await browserFixture(t);
+  await page.setViewportSize({ width: 320, height: 430 });
+  await render("addWorkspacePanel:voice");
+  await click("Brainstorm");
+  await checkSurface(page);
+  await page.getByText("Notes held for review", { exact: true }).waitFor();
+  await screen("start-dark");
+  await click("Start voice");
+  await click("Resume audio");
+  b.transport.getCallbacks().onTranscriptDone("user", "Keep this here until I select it.");
+  await page.getByText("Keep this here until I select it.").waitFor();
+  await click("Hang up");
+  await button("Start voice").waitFor();
+  await page.getByText(/1 turn · 1 unsent/).waitFor();
+  await click("Review transcript");
+  await click("Actions for turn 1");
+  await click("Select");
+  await click("Review selected · 1");
+  const input = page.getByLabel("Instruction draft");
+  await input.fill("Keep the demo local.");
+  await click("Back to call summary");
+  await click("Review transcript");
+  assert.equal(await input.inputValue(), "Keep the demo local.");
+  await input.fill("");
+  await click("Review notes · 1");
+  await button("Send to Paseo").waitFor();
+  assert.equal(b.host.sentMessages.length, 0);
+  await click("Send to Paseo");
+  await page
+    .getByText(/Paseo accepted/)
+    .filter({ visible: true })
+    .waitFor();
+  await click("Back to call summary");
+  await page
+    .getByText(/Paseo accepted/)
+    .filter({ visible: true })
+    .waitFor();
+  assert.equal(b.host.sentMessages.length, 1);
+  assert.equal(b.host.runCalls.length, 0);
+  await checkSurface(page);
+  const item = b.host.appendedItems.findLast((i) => i.kind === "voice-call");
+  await page.evaluate((item) => window.render("addTimelineRenderer:voice-call", { item }), item);
+  await click("Voice call");
+  await click("Prepare instruction");
+  await input.fill("Retain my changes");
+  await click("Voice call");
+  await click("Voice call");
+  assert.equal(await input.inputValue(), "Retain my changes");
   assert.deepEqual(errors, []);
 });

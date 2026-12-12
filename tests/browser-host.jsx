@@ -19,7 +19,19 @@ const settings = {
     autoOpenExplorer: false,
   },
 };
-const agent = { id: "agent_test_1", title: "Voice module", workspaceId: "wks_test_1", status: "idle" };
+const defaults = settings.values;
+window.hostSettings = settings;
+settings.save = async (values, revision) => {
+  if (revision !== settings.revision) throw Error("Stale settings");
+  settings.values = values;
+  settings.revision = String(Number(settings.revision) + 1);
+  return true;
+};
+settings.reset = async () => {
+  settings.status = "ready";
+  return settings.save(defaults, settings.revision);
+};
+const agent = { id: "agent_test_1", title: "Sign-in recovery", workspaceId: "wks_test_1", status: "idle" };
 const contributions = new Map(),
   listeners = new Map();
 let serial = 0;
@@ -94,6 +106,25 @@ const light = {
 // Representative glyphs for the host's named icon component.
 function Icon({ name, size, color }) {
   const paths = {
+    Settings2:
+      "M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0",
+    Search: "M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6",
+    ChevronLeft: "M15 6l-6 6 6 6",
+    ChevronRight: "M9 6l6 6-6 6",
+    ChevronDown: "M6 9l6 6 6-6",
+    ChevronUp: "M6 15l6-6 6 6",
+    Headphones: "M3 14v-2a9 9 0 1 1 18 0v2M3 14h4v7H5a2 2 0 0 1-2-2ZM21 14h-4v7h2a2 2 0 0 0 2-2Z",
+    AudioLines: "M2 10v4M6 5v14M10 3v18M14 8v8M18 5v14M22 10v4",
+    Volume2: "M3 9h4l5-4v14l-5-4H3ZM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14",
+    Activity: "M2 12h5l3-9 4 18 3-9h5",
+    Shield: "M12 2c2 2 6 3 8 3v7c0 6-5 8-8 10-3-2-8-4-8-10V5q4 0 8-3Z",
+    TextQuote: "M3 5h18M3 11h18M3 17h12M3 14v6",
+    RotateCcw: "M3 4v6h6M3 10a9 9 0 1 1 2 9",
+    Pin: "M14 3l7 7-3 1-4 5-1 5L3 11l5-1 5-4ZM8 16l-5 5",
+    Pencil: "M3 21l1-5L17 3q2-2 4 0t0 4L8 20ZM14 6l4 4",
+    Bookmark: "M6 3h12v18l-6-4-6 4Z",
+    MessageSquare: "M3 5q0-2 2-2h14q2 0 2 2v12q0 2-2 2H7l-4 3Z",
+    Keyboard: "M2 5h20v14H2ZM6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8",
     Mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 1 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3",
     MicOff: "M9 5a3 3 0 0 1 6 0v6M9 9v3a3 3 0 0 0 4 2.85M5 11.5a7 7 0 0 0 12.1 5M19 11v1M12 19v3M2 2l20 20",
     Phone: "M3 3h4l2 5-2 2a16 16 0 0 0 7 7l2-2 5 2v4C12 22 2 12 3 3Z",
@@ -136,7 +167,8 @@ function Section({ title, children }) {
     </View>
   );
 }
-function Item({ label, hint, value, options, onValueChange }) {
+function Item({ label, hint, value, options, onValueChange, disabled }) {
+  const c = (window.light ? light : theme).colors;
   const name = options?.find((o) => o.value === value)?.label ?? (value ? "On" : "Off");
   const choose = () =>
     onValueChange?.(options ? (options.find((o) => o.value !== value)?.value ?? value) : !value);
@@ -145,13 +177,14 @@ function Item({ label, hint, value, options, onValueChange }) {
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={choose}
-      style={{ gap: 5, padding: 12, borderBottomWidth: 1, borderColor: "#30455a" }}
+      disabled={disabled}
+      style={{ gap: 5, padding: 12, borderBottomWidth: 1, borderColor: c.border }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-        <Text style={{ color: "#eef5fb", fontWeight: "600", flexShrink: 1 }}>{label}</Text>
-        <Text style={{ color: "#71dcce", flexShrink: 1 }}>{name}</Text>
+        <Text style={{ color: c.foreground, fontWeight: "600", flexShrink: 1 }}>{label}</Text>
+        <Text style={{ color: c.accent, flexShrink: 1 }}>{name}</Text>
       </View>
-      {!!hint && <Text style={{ color: "#bdcfdf" }}>{hint}</Text>}
+      {!!hint && <Text style={{ color: c.foregroundMuted }}>{hint}</Text>}
     </Pressable>
   );
 }
@@ -184,7 +217,7 @@ const host = {
 const root = createRoot(document.getElementById("root")),
   qc = new query.QueryClient();
 function render(name, params = {}) {
-  const selectedTheme = window.light ? light : theme;
+  const selectedTheme = { ...(window.light ? light : theme), fontSize: { base: window.base ?? 14 } };
   const key = name === "voice-home" ? "addScreen:voice-home" : name;
   const Component = contributions.get(key)?.Component;
   if (!Component) throw new Error("Missing component " + key);
@@ -193,7 +226,7 @@ function render(name, params = {}) {
       <query.QueryClientProvider client={qc}>
         <Content
           theme={selectedTheme}
-          layout={{ compact: false, platform: "web" }}
+          layout={{ compact: innerWidth <= 420, platform: "web" }}
           {...(key.startsWith("addComposerPillItem:")
             ? { agentId: agent.id, workspaceId: agent.workspaceId }
             : {})}
@@ -207,8 +240,10 @@ function render(name, params = {}) {
       <Component
         host={{ id: "host" }}
         theme={selectedTheme}
-        layout={{ compact: false, platform: "web" }}
+        layout={{ compact: innerWidth <= 420, platform: "web" }}
         params={params}
+        item={params.item}
+        timestamp={new Date()}
         workspaceId={agent.workspaceId}
         agentId={agent.id}
         openScreen={client.openScreen}
