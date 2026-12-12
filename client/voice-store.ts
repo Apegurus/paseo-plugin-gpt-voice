@@ -26,6 +26,7 @@ export interface LocalVoiceClientState {
   connectingAgentId: string | null;
   localSessionId: string | null;
   localAgentId: string | null;
+  largeCaptions: boolean;
   muted: boolean;
   pinnedToExplorer: boolean;
   error: string | null;
@@ -275,6 +276,7 @@ export class VoiceClientStore {
     return {
       replacement: null,
       receipt: null,
+      largeCaptions: false,
       supported: this.checkSupported(),
       connectingAgentId: null,
       localSessionId: null,
@@ -632,6 +634,10 @@ export class VoiceClientStore {
       if (this.activeAttemptId === attempt)
         this.update({ remoteSession: null, error: "Stop unconfirmed. Check the conversation receipt." });
     }
+  }
+
+  toggleCaptions() {
+    this.update({ largeCaptions: !this.state.largeCaptions });
   }
 
   toggleMute(): void {

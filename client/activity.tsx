@@ -1,33 +1,10 @@
-import { memo, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
 import { View, Text } from "react-native";
-import {
-  voiceCancelWorkRpc,
-  voiceControlRpc,
-  voiceStopRpc,
-  type VoiceSessionSnapshot,
-} from "../shared/contracts";
+import { voiceCancelWorkRpc, voiceControlRpc, type VoiceSessionSnapshot } from "../shared/contracts";
 import { Button, Label, Row, type Theme } from "./controls";
 import { elapsed } from "./audio";
 import { voiceClientStore as store } from "./voice-store";
-
-export const CallControls = memo(function CallControls({ theme, muted }: { theme: Theme; muted: boolean }) {
-  const stop = useRpc(voiceStopRpc);
-  return (
-    <View style={{ borderTopWidth: 1, borderColor: theme.colors.border, paddingTop: 10 }}>
-      <Row>
-        <Button
-          theme={theme}
-          selected={muted}
-          label={muted ? "Unmute" : "Mute"}
-          onPress={() => store.toggleMute()}
-        />
-        <Button theme={theme} label="Interrupt speech" onPress={() => store.interruptSpeech()} />
-        <Button theme={theme} danger label="Hang up" onPress={() => void store.stopActive(stop)} />
-      </Row>
-    </View>
-  );
-});
 
 function Duration({ started }: { started: string }) {
   const [, tick] = useState(0);
@@ -40,13 +17,11 @@ function Duration({ started }: { started: string }) {
 export function AgentActivity({
   theme,
   session,
-  detail,
   go,
   steer,
 }: {
   theme: Theme;
   session: VoiceSessionSnapshot;
-  detail: boolean;
   go: (id: string) => void;
   steer: () => void;
 }) {
@@ -136,7 +111,7 @@ export function AgentActivity({
       )}
       {a.changes.length > 0 && (
         <Label theme={theme} muted>
-          Changed · {(detail ? a.changes : a.changes.slice(-1)).join(", ")}
+          Changed · {a.changes.join(", ")}
         </Label>
       )}
       {a.blocked && (
@@ -185,56 +160,52 @@ export function AgentActivity({
           </Row>
         </>
       )}
-      {detail && (
-        <>
-          <Label theme={theme} muted>
-            {a.queue === undefined ? "Queue status unavailable" : a.queue + " in Paseo queue"}
-            {a.lastAt ? " · Last event " + new Date(a.lastAt).toLocaleTimeString() : ""}
-          </Label>
-          {a.done.map((d) => (
-            <Label key={d} theme={theme}>
-              ✓ {d}
-            </Label>
-          ))}
-          {a.error && !a.blocked && <Label theme={theme}>Last error · {a.error}</Label>}
-          {a.retry && <Label theme={theme}>{a.retry}</Label>}
-          {a.proposal && <Label theme={theme}>Proposed · {a.proposal}</Label>}
-          {a.reply && a.reply !== a.proposal && <Label theme={theme}>Agent reported · {a.reply}</Label>}
-          {!a.reply && a.changes.length > 0 && (
-            <Label theme={theme} muted>
-              Reason for changes unconfirmed.
-            </Label>
-          )}
-          <Row>
-            {running && (
-              <Button
-                theme={theme}
-                label={a.watching ? "Clear watch" : "Watch for review"}
-                selected={a.watching}
-                disabled={busy}
-                onPress={() => void request({ watch: !a.watching })}
-              />
-            )}
-            <Button theme={theme} label="Show in chat" onPress={() => go(session.agentId)} />
-          </Row>
-          {a.watching && <Label theme={theme}>Watching this turn during this call only.</Label>}
-          <Label theme={theme} muted>
-            Spoken updates
-          </Label>
-          <Row>
-            {(["on-demand", "important", "milestones", "detailed"] as const).map((level) => (
-              <Button
-                key={level}
-                theme={theme}
-                label={level.charAt(0).toUpperCase() + level.slice(1)}
-                selected={session.updates === level}
-                disabled={busy}
-                onPress={() => void request({ updates: level })}
-              />
-            ))}
-          </Row>
-        </>
+      <Label theme={theme} muted>
+        {a.queue === undefined ? "Queue status unavailable" : a.queue + " in Paseo queue"}
+        {a.lastAt ? " · Last event " + new Date(a.lastAt).toLocaleTimeString() : ""}
+      </Label>
+      {a.done.map((d) => (
+        <Label key={d} theme={theme}>
+          ✓ {d}
+        </Label>
+      ))}
+      {a.error && !a.blocked && <Label theme={theme}>Last error · {a.error}</Label>}
+      {a.retry && <Label theme={theme}>{a.retry}</Label>}
+      {a.proposal && <Label theme={theme}>Proposed · {a.proposal}</Label>}
+      {a.reply && a.reply !== a.proposal && <Label theme={theme}>Agent reported · {a.reply}</Label>}
+      {!a.reply && a.changes.length > 0 && (
+        <Label theme={theme} muted>
+          Reason for changes unconfirmed.
+        </Label>
       )}
+      <Row>
+        {running && (
+          <Button
+            theme={theme}
+            label={a.watching ? "Clear watch" : "Watch for review"}
+            selected={a.watching}
+            disabled={busy}
+            onPress={() => void request({ watch: !a.watching })}
+          />
+        )}
+        <Button theme={theme} label="Show in chat" onPress={() => go(session.agentId)} />
+      </Row>
+      {a.watching && <Label theme={theme}>Watching this turn during this call only.</Label>}
+      <Label theme={theme} muted>
+        Spoken updates
+      </Label>
+      <Row>
+        {(["on-demand", "important", "milestones", "detailed"] as const).map((level) => (
+          <Button
+            key={level}
+            theme={theme}
+            label={level.charAt(0).toUpperCase() + level.slice(1)}
+            selected={session.updates === level}
+            disabled={busy}
+            onPress={() => void request({ updates: level })}
+          />
+        ))}
+      </Row>
       {!!note && <Label theme={theme}>{note}</Label>}
     </View>
   );

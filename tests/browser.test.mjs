@@ -39,7 +39,7 @@ test("real server entry isolates observers, validates contracts, rejects invalid
   assert.equal(b.hooks.size, 0);
 });
 
-test("Chromium runs the client and server entries with synthetic audio and fake signaling", async (t) => {
+async function browserFixture(t) {
   const b = await boot(dir);
   const browser = await chromium.launch({
     executablePath: browserPath(),
@@ -154,6 +154,11 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
     if (process.env.VOICE_SCREENSHOTS)
       await page.screenshot({ path: join(process.env.VOICE_SCREENSHOTS, name + ".png") });
   };
+  return { page, render, click, button, screen, b, errors };
+}
+
+test("Chromium runs the client and server entries with synthetic audio and fake signaling", async (t) => {
+  const { page, render, click, button, screen, b, errors } = await browserFixture(t);
   await render("addSettingsScreen:gpt-voice");
   await click("Check setup");
   await page.getByText("Codex CLI found.").waitFor();
@@ -185,11 +190,14 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await button("Resume audio").waitFor({ state: "hidden" });
   await page.evaluate(() => window.action("mute-voice"));
   await button("Unmute").waitFor();
+  await page.evaluate(() => window.slash());
   await click("Devices");
   await click("Microphone");
   await page.getByText("Updated this call.").waitFor();
   assert.equal(await page.evaluate(() => window.mics.at(-2).readyState), "ended");
   await click("Devices");
+  await page.getByRole("progressbar", { name: "Output" }).waitFor();
+  await click("Transcript");
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
   await page.evaluate(() => window.action("interrupt-voice"));
   assert.equal(await page.evaluate(() => window.packet.type), "response.cancel");
@@ -243,25 +251,24 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
       items: [{ text: "Testing microphone recovery", status: "in_progress", completed: false }],
     },
   });
-  await page.getByText("Testing microphone recovery").waitFor();
-  await page.waitForFunction(() => document.querySelector('[role="progressbar"]'));
-  await screen("voice-panel");
   await page.evaluate(() => window.action("show-work"));
+  await page.getByText("Testing microphone recovery").waitFor();
   await click("Watch for review");
   await button("Clear watch").waitFor();
   await click("Cancel work");
   await click("Keep running");
+  await click("Transcript");
   await b.host.update({
     pendingPermissions: [{ id: "perm1", title: "Run checks", name: "shell", kind: "tool" }],
   });
+  await click("Approval needed · See details");
   await click("Open in Paseo");
   assert.equal(await page.evaluate(() => window.destination), "agent_test_1");
   await b.host.update({ pendingPermissions: [] });
   await button("Open in Paseo").waitFor({ state: "hidden" });
-  await click("Transcript");
   await click("Call options");
   await click("Large captions");
-  await click("Call options");
+  await click("Transcript");
   await page.emulateMedia({ reducedMotion: "reduce", forcedColors: "active" });
   await page.setViewportSize({ width: 320, height: 670 });
   await button("Mute").focus();
@@ -275,11 +282,26 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await page.getByText(/Test turn 27/).hover();
   await page.mouse.wheel(0, -510);
   await button("Jump to live").waitFor();
+  const transcript = page.getByLabel("Live transcript");
+  const prior = await transcript.innerText();
+  const priorScroll = await transcript.evaluate((el) => el.scrollTop);
+  await b.host.update({
+    pendingPermissions: [{ id: "perm2", title: "Run tests", name: "shell", kind: "tool" }],
+  });
+  await click("Approval needed · See details");
+  await b.host.update({ pendingPermissions: [] });
+  await click("Transcript");
+  await button("Jump to live").waitFor();
+  assert.equal(await transcript.evaluate((el) => el.scrollTop), priorScroll);
+  cb.onTranscriptDone("user", "One more turn while reading earlier messages.");
   cb.onTranscriptDelta("assistant", "The audio device ");
+  assert.equal(await transcript.innerText(), prior);
   await click("Jump to live");
+  await page.getByText("The audio device", { exact: true }).waitFor();
   cb.onTranscriptDone("assistant", "The audio device reconnected.");
   await page.emulateMedia({ forcedColors: "none" });
   await page.setViewportSize({ width: 720, height: 920 });
+  await page.evaluate(() => window.slash());
   await click("Review transcript and sync");
   await button("Bookmark").first().click();
   await button("Unbookmark").first().waitFor();
@@ -287,7 +309,7 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await button("Draft quote").first().click();
   assert.ok((await page.getByLabel("Instruction draft").inputValue()).length > 0);
   assert.equal(b.host.runCalls.length, 0);
-  await click("Hide call details");
+  await click("Call options");
   await click("Open bound chat");
   assert.equal(await page.evaluate(() => window.destination), "agent_test_1");
   await page.evaluate(() => window.action("toggle-voice"));
@@ -298,7 +320,7 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   assert.equal(b.host.sentMessages.length, 1);
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
   await render("addSidebarFooterItem:voice-live");
-  await page.getByText("Voice receipt").click();
+  await page.getByText("Last voice call").click();
   await click("Review transcript and sync");
   await button("Pin decision").first().click();
   await button("Unpin decision").first().waitFor();
@@ -328,6 +350,7 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await page.evaluate(() => window.pc.mic.onended());
   await page.getByText(/Microphone removed/).waitFor();
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
+  await click("Choose microphone");
   await click("Retry default microphone");
   await page.getByText(/Microphone removed/).waitFor({ state: "hidden" });
   await button("Unmute").waitFor();
@@ -357,6 +380,135 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await button("Unmute").waitFor();
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
+  assert.equal(await page.evaluate(() => window.uninstall()), 0);
+  assert.deepEqual(errors, []);
+});
+
+test("live call keeps a two-column transcript and three controls in both panel sizes", async (t) => {
+  const { page, render, click, button, screen, b, errors } = await browserFixture(t);
+  await page.setViewportSize({ width: 360, height: 620 });
+  await page.evaluate(() => {
+    window.light = true;
+    localStorage.setItem("gpt-voice.devices.v1", JSON.stringify({ quiet: true }));
+    // Known peaks on each audio path, independent of Chromium's fake-device waveform.
+    let channel = 0;
+    const analyser = AudioContext.prototype.createAnalyser;
+    AudioContext.prototype.createAnalyser = function () {
+      const node = analyser.call(this);
+      const input = channel++ === 0;
+      node.getByteTimeDomainData = (values) => values.fill(input ? 156 : 128 + window.peak);
+      return node;
+    };
+    window.peak = 0;
+    HTMLMediaElement.prototype.play = async function () {
+      Object.defineProperty(this, "paused", { configurable: true, value: false });
+    };
+  });
+  const healthy = async (muted = false) => {
+    await button(muted ? "Unmute" : "Mute").waitFor();
+    assert.deepEqual(await page.getByRole("button").allTextContents(), [
+      muted ? "Unmute" : "Mute",
+      "Interrupt",
+      "Hang up",
+    ]);
+    const result = await page.evaluate(() => {
+      const area = document.querySelector('[aria-label="Live transcript"]').getBoundingClientRect();
+      return (
+        area.height > innerHeight * 0.62 &&
+        document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll('[role="button"]')].every((control) => {
+          const rect = control.getBoundingClientRect();
+          return (
+            rect.top >= area.bottom && rect.bottom <= innerHeight && rect.height >= 44 && rect.width >= 44
+          );
+        })
+      );
+    });
+    assert.ok(result, "Transcript gets most of the panel and controls stay within reach");
+  };
+  await render("addWorkspacePanel:voice");
+  await click("Start voice");
+  await page.getByText("Listening", { exact: true }).waitFor();
+  await page.locator('[aria-label="Mic"][aria-valuenow="22"]').waitFor();
+  await healthy();
+  const cb = b.transport.getCallbacks();
+  cb.onTranscriptDelta("user", "How’s the sign-in fix");
+  await page.getByText("You", { exact: true }).waitFor();
+  const question = "How’s the sign-in fix going?";
+  const answer = "Codex found the problem. An expired link sends you back to a blank screen.";
+  cb.onTranscriptDone("user", question);
+  cb.onTranscriptDone("assistant", answer);
+  cb.onTranscriptDone("user", "Can we offer a fresh link right there?");
+  cb.onTranscriptDone("assistant", "Yes. Codex is making that change now.");
+  cb.onTranscriptDone("user", "Will it still work if I open the email on my phone?");
+  const last = "That hasn’t been tested yet. Want me to add it to the checks?";
+  cb.onTranscriptDelta("assistant", last);
+  await page.getByText(last).waitFor();
+  await b.host.update({
+    status: "running",
+    activeTurn: { turnId: "job", startedAt: new Date().toISOString() },
+  });
+  await page.evaluate(() => (window.peak = 113));
+  await page.getByText("Speaking", { exact: true }).waitFor();
+  await page.locator('[aria-label="Playback"][aria-valuenow="88"]').waitFor();
+  assert.equal(await page.getByText("Voice", { exact: true }).count(), 3);
+  assert.equal(await page.getByText("You", { exact: true }).count(), 3);
+  const x = async (text) => (await page.getByText(text).boundingBox()).x;
+  assert.equal(await x(question), await x(answer));
+  assert.ok((await x(question)) >= 65);
+  await healthy();
+  await screen("voice-panel");
+  await page.evaluate(() => {
+    window.light = false;
+  });
+  await page.setViewportSize({ width: 320, height: 430 });
+  await render("addComposerPillItem:gpt-voice-pill");
+  await page.getByText("Voice live", { exact: true }).click();
+  await page.getByText(last).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Live transcript"]')?.clientHeight > 280,
+  );
+  await healthy();
+  await screen("voice-compact");
+  await click("Interrupt speech");
+  assert.equal(await page.evaluate(() => window.packet.type), "response.cancel");
+  assert.equal((await b.rpc("voice.status", {})).activeSession.agentId, "agent_test_1");
+  await page.evaluate(() => (window.peak = 0));
+  await click("Mute");
+  await page.getByText("Muted", { exact: true }).waitFor();
+  await page.locator('[aria-label="Mic"][aria-valuenow="0"]').waitFor();
+  await healthy(true);
+  await screen("voice-muted");
+  await click("Unmute");
+  await render("addSidebarFooterItem:voice-live");
+  await page.getByText("Voice live · Options").click();
+  await click("Large captions");
+  await render("addWorkspacePanel:voice");
+  await page.getByText(last).waitFor();
+  assert.equal(await page.getByText(last).evaluate((el) => getComputedStyle(el).fontSize), "21px");
+  await healthy();
+  cb.onTranscriptDone("assistant", last);
+  await page.evaluate(() => window.slash());
+  await click("Brainstorm");
+  await page
+    .getByText(/Brainstorm · No delegation/)
+    .first()
+    .waitFor();
+  await click("Transcript");
+  await click("Brainstorm · No delegation or automatic sync");
+  await click("Draft");
+  await page
+    .getByText(/Draft · Holding/)
+    .first()
+    .waitFor();
+  await click("Transcript");
+  cb.onDelegation({ delegationId: "held", prompt: "Change the error message" });
+  await click("Unsent drafts · Review");
+  await button("Review request").waitFor();
+  assert.equal(b.host.runCalls.length, 0);
+  await click("Hang up");
+  await button("Start voice").waitFor();
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
   assert.equal(await page.evaluate(() => window.uninstall()), 0);
   assert.deepEqual(errors, []);

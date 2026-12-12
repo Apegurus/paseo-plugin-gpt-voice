@@ -2,9 +2,10 @@
 
 ## Unreleased · Phases 1–3
 
+- The live panel and composer popover use the Margin design. Read the transcript by default, with a speaker column, measured audio activity and three call controls. Open the sidebar footer or use `/voice` for options, agent activity and transcript review. The previous compact preference keeps concise spoken updates while leaving captions visible.
 - Review bounded handoffs, omitted turns, submission uncertainty and held drafts in the original conversation. Deliberate hang-up queues eligible discussion by default. Manual-only settings survive migration. Only explicitly pinned excerpts become plugin decisions.
 - Check setup and device audio, resume blocked playback and recover a short connection gap without starting a replacement call automatically. One window owns media.
-- Follow agent steps, confirmed edits, retries, public proposals and permission requests. Open the native approval conversation. Voice does not respond to approvals. Use Brainstorm, concise updates, large captions and compact controls.
+- Follow agent steps, confirmed edits, retries, public proposals and permission requests. Open the native approval conversation. Voice does not respond to approvals. Reworded requests during a pending permission wait for review. Use Brainstorm, concise updates, large captions and compact controls.
 - Keep the existing Codex voice route and bound Paseo agent. This candidate adds no independent task queue, paid adapter, new account integration or native phone capture.
 
 ### Compatibility evidence
@@ -24,10 +25,10 @@ Start with a disposable conversation and synthetic phrases. Try Brainstorm, pinn
 
 ### Rollback
 
-End the call, check pending submissions in Paseo, and record the current revision. On the managed Git installation, the previous known revision is `5a0a0c20e14de373af94f0ec3ac169693e0fbcde`.
+End the call, check pending submissions in Paseo, and record the current revision. To undo the Margin update on the managed Git installation, restore the previous phases 1–3 candidate.
 
 ```sh
-paseo plugin update gpt-voice --ref 5a0a0c20e14de373af94f0ec3ac169693e0fbcde
+paseo plugin update gpt-voice --ref f94651f00be7cff429929881bc92c751fd77d1d0
 paseo plugin ls gpt-voice
 ```
 

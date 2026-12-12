@@ -1,7 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { useState, type ReactNode } from "react";
 export type Theme = PluginTheme;
+export const callFont = Platform.select({ web: "Inter, system-ui, sans-serif" });
 export function size(theme: Theme) {
   return (theme as Theme & { fontSize?: { base?: number } }).fontSize?.base ?? 14;
 }

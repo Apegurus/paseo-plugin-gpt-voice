@@ -133,27 +133,31 @@ export default function contribute(client: PluginClientContext) {
     schema: partSchema,
     Component: RecordFallback,
   });
-  const open = (agentId?: string, workspaceId?: string, work?: boolean) =>
+  const open = (agentId?: string, workspaceId?: string, view?: "work" | "options") =>
     client.openScreen({
       screenId: "voice-home",
       params: {
         ...(agentId ? { agentId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
-        ...(work ? { work: "1" } : {}),
+        ...(view ? { [view]: "1" } : {}),
       },
     });
   const stop = () => voiceClientStore.stopActive((input) => client.rpc(voiceStopRpc, input));
   const stopSlash = client.addSlashCommand({
     name: "voice",
     context: "agent",
-    description: "Start or stop GPT Voice",
+    description: "Start voice, open call options or stop voice",
     argumentHint: "[stop]",
     async onSubmit({ agent, workspace, args }) {
       if (args.trim().toLowerCase() === "stop") {
         if (voiceClientStore.credentials()?.agentId === agent.id) await stop();
         return;
       }
-      open(agent.id, workspace.id);
+      open(
+        agent.id,
+        workspace.id,
+        voiceClientStore.credentials()?.agentId === agent.id ? "options" : undefined,
+      );
     },
   });
   const actions = [
@@ -201,7 +205,7 @@ export default function contribute(client: PluginClientContext) {
       title: "Show active work",
       run: () => {
         const active = voiceClientStore.getSnapshot().remoteSession;
-        open(active?.agentId, active?.workspaceId ?? undefined, true);
+        open(active?.agentId, active?.workspaceId ?? undefined, "work");
       },
     }),
   ];

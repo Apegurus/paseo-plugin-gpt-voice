@@ -71,6 +71,46 @@ const theme = {
     statusSuccess: "#80dfcb",
   },
 };
+const light = {
+  colors: {
+    ...theme.colors,
+    surface0: "#fdfdff",
+    surface1: "#faf9fe",
+    surface2: "#eae8fc",
+    foreground: "#202139",
+    foregroundMuted: "#676a83",
+    border: "#e8e8f4",
+    accent: "#5743bc",
+    accentForeground: "#ffffff",
+    statusDanger: "#cb374d",
+    statusWarning: "#8f3a12",
+    statusSuccess: "#236340",
+  },
+};
+// Representative glyphs for the host's named icon component.
+function Icon({ name, size, color }) {
+  const paths = {
+    Mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 1 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3",
+    MicOff: "M9 5a3 3 0 0 1 6 0v6M9 9v3a3 3 0 0 0 4 2.85M5 11.5a7 7 0 0 0 12.1 5M19 11v1M12 19v3M2 2l20 20",
+    Phone: "M3 3h4l2 5-2 2a16 16 0 0 0 7 7l2-2 5 2v4C12 22 2 12 3 3Z",
+  };
+  if (!paths[name]) throw Error("Unexpected icon " + name);
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      stroke={color}
+      fill="none"
+      strokeWidth="1.85"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d={paths[name]} />
+    </svg>
+  );
+}
 const sdkClient = {
   useRpc: (def) => (input) => client.rpc(def, input),
   useSettings: () => settings,
@@ -112,6 +152,7 @@ function Item({ label, hint, value, options, onValueChange }) {
   );
 }
 const ui = {
+  Icon,
   ScrollView,
   TextInput,
   Shortcut: () => null,
@@ -139,6 +180,7 @@ const host = {
 const root = createRoot(document.getElementById("root")),
   qc = new query.QueryClient();
 function render(name, params = {}) {
+  const selectedTheme = window.light ? light : theme;
   const key = name === "voice-home" ? "addScreen:voice-home" : name;
   const Component = contributions.get(key)?.Component;
   if (!Component) throw new Error("Missing component " + key);
@@ -146,7 +188,7 @@ function render(name, params = {}) {
     root.render(
       <query.QueryClientProvider client={qc}>
         <Content
-          theme={theme}
+          theme={selectedTheme}
           layout={{ compact: false, platform: "web" }}
           agentId={agent.id}
           workspaceId={agent.workspaceId}
@@ -159,7 +201,7 @@ function render(name, params = {}) {
     <query.QueryClientProvider client={qc}>
       <Component
         host={{ id: "host" }}
-        theme={theme}
+        theme={selectedTheme}
         layout={{ compact: false, platform: "web" }}
         params={params}
         workspaceId={agent.workspaceId}
@@ -182,6 +224,10 @@ window.install = (source) => {
     return contributions.size + listeners.size;
   };
   window.entry = (key, props) => contributions.get(key)?.transform?.(props);
+  window.slash = (args = "") =>
+    contributions
+      .get("addSlashCommand:voice")
+      .onSubmit({ agent, workspace: { id: agent.workspaceId }, args });
   window.action = (id) =>
     contributions.get("addAction:" + id).run({ agent, workspace: { id: agent.workspaceId } });
   return [...contributions.keys()];

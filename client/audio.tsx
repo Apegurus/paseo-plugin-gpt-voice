@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
-import { SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
-import { View } from "react-native";
+import { ScrollView, SettingsSelect, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
 import { setupRpc, voiceStopRpc } from "../shared/contracts";
-import { Button, Label, Row, type Theme } from "./controls";
+import { Button, Label, Row, size, callFont, type Theme } from "./controls";
 import {
   audioDevices,
   inspectBrowser,
@@ -24,7 +24,10 @@ function Level({ theme, name, value }: { theme: Theme; name: string; value: numb
       <View
         accessibilityRole="progressbar"
         accessibilityLabel={name}
-        accessibilityValue={value === null ? { text: "Unavailable" } : { min: 0, max: 100, now: value }}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={value ?? undefined}
+        aria-valuetext={value === null ? "Unavailable" : value + "%"}
         style={{ height: 6, borderRadius: 4, overflow: "hidden", backgroundColor: theme.colors.surface2 }}
       >
         <View
@@ -42,86 +45,156 @@ export function elapsed(started: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000));
   return Math.floor(seconds / 60) + "m " + String(seconds % 60).padStart(2, "0") + "s";
 }
-export function LiveAudio({
+export function CallHeader({
   theme,
   started,
   muted,
-  children,
+  compact,
+  onDevices,
 }: {
-  children: ReactNode;
   theme: Theme;
-  started: string;
+  started?: string;
   muted: boolean;
+  compact: boolean;
+  onDevices?: () => void;
 }) {
   const audio = useMedia();
   const stop = useRpc(voiceStopRpc);
-  const [devices, setDevices] = useState(false);
-  if (!audio)
-    return (
-      <Label theme={theme} muted>
-        Connecting audio…
-      </Label>
-    );
-  const label = audio.reconnectUntil
+  const c = theme.colors;
+  const connected = audio?.state === "connected" && !audio.reconnectUntil;
+  const speaking = connected && !audio.blocked && (audio.output ?? 0) > 1;
+  const label = audio?.reconnectUntil
     ? "Reconnecting · " + Math.max(0, Math.ceil((audio.reconnectUntil - Date.now()) / 1000)) + "s"
-    : audio.state !== "connected"
+    : !connected
       ? "Connecting"
       : audio.blocked
         ? "Playback blocked"
-        : (audio.output ?? 0) > 1
+        : speaking
           ? "Speaking"
           : audio.thinking
             ? "Thinking"
-            : muted
+            : muted || audio.deviceLost
               ? "Muted"
               : "Listening";
+  const channel = speaking ? "Playback" : "Mic";
+  const level = speaking ? audio.output : connected && !muted && !audio.deviceLost ? audio.input : 0;
+  // One measured peak, displayed across six bars. Silence and unavailable data stay flat.
+  const strength = Math.sqrt((level ?? 0) / 100);
+  const seconds = started ? Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000)) : 0;
+  const alert = audio && (audio.blocked || audio.reconnectUntil || audio.outputFallback || audio.deviceLost);
+  return (
+    <View style={{ borderBottomWidth: 1, borderColor: c.border }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          paddingHorizontal: 21,
+          minHeight: compact ? 44 : 58,
+          gap: 11,
+        }}
+      >
+        <View
+          accessibilityRole="progressbar"
+          accessibilityLabel={channel}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={level ?? undefined}
+          aria-valuetext={level === null ? "Unavailable" : level + "%"}
+          style={{ flexDirection: "row", alignItems: "center", gap: 2.5 }}
+        >
+          {[8, 15, 23, 11, 19, 7].map((peak) => (
+            <View
+              key={peak}
+              style={{
+                width: 3,
+                borderRadius: 2,
+                height: 3 + (peak - 3) * strength,
+                backgroundColor: level === null || (!speaking && muted) ? c.foregroundMuted : c.accent,
+              }}
+            />
+          ))}
+        </View>
+        <Text
+          accessibilityLiveRegion="polite"
+          style={{
+            flex: 1,
+            fontFamily: callFont,
+            color: c.accent,
+            fontSize: size(theme) + 0.5,
+            fontWeight: "600",
+          }}
+        >
+          {label}
+        </Text>
+        {started && (
+          <Text
+            style={{
+              color: c.foregroundMuted,
+              fontFamily: callFont,
+              fontSize: size(theme) - 1,
+              fontWeight: "500",
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            {String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}
+          </Text>
+        )}
+      </View>
+      {alert && (
+        <ScrollView
+          style={{ flexGrow: 0, maxHeight: compact ? 100 : 170 }}
+          contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 8, gap: 5 }}
+        >
+          {audio.outputFallback && (
+            <Label theme={theme} muted>
+              Saved speaker unavailable. Using system output.
+            </Label>
+          )}
+          {audio.deviceLost && (
+            <Label theme={theme} warn>
+              Microphone removed. Choose another device, then unmute.
+            </Label>
+          )}
+          <Row>
+            {!!audio.reconnectUntil && (
+              <Button
+                theme={theme}
+                label="Cancel recovery"
+                onPress={() => void store.stopActive(stop, { syncContext: false })}
+              />
+            )}
+            {audio.blocked && (
+              <Button theme={theme} primary label="Resume audio" onPress={() => store.resumeAudio()} />
+            )}
+            {audio.deviceLost && onDevices && (
+              <Button theme={theme} label="Choose microphone" onPress={onDevices} />
+            )}
+          </Row>
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+export function AudioOptions({ theme }: { theme: Theme }) {
+  const audio = useMedia();
+  const [devices, setDevices] = useState(false);
+  if (!audio) return null;
   return (
     <View style={{ gap: 8 }}>
-      <Row>
-        <View
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 6,
-            backgroundColor:
-              audio.state === "connected" ? theme.colors.statusSuccess : theme.colors.statusWarning,
-          }}
-        />
-        <Label theme={theme} bold>
-          {label} · {elapsed(started)}
-        </Label>
-        <Label theme={theme} muted>
-          {audio.state}
-        </Label>
-      </Row>
       <Row>
         <Level name="Mic" theme={theme} value={audio.input} />
         <Level name="Output" theme={theme} value={audio.output} />
       </Row>
-      {audio.outputFallback && (
-        <Label theme={theme} warn>
-          Saved speaker unavailable. Using system output.
-        </Label>
-      )}
-      {audio.deviceLost && (
-        <Label theme={theme} warn>
-          Microphone removed. Choose another device, then unmute.
-        </Label>
-      )}
-      <Row>
-        {audio.reconnectUntil && (
-          <Button
-            theme={theme}
-            label="Cancel recovery"
-            onPress={() => void store.stopActive(stop, { syncContext: false })}
-          />
-        )}
-        {audio.blocked && (
-          <Button theme={theme} primary label="Resume audio" onPress={() => store.resumeAudio()} />
-        )}
-        <Button theme={theme} label="Devices" selected={devices} onPress={() => setDevices(!devices)} />
-        {children}
-      </Row>
+      <Label theme={theme} muted>
+        Audio · {audio.state}
+      </Label>
+      <Button
+        theme={theme}
+        label="Devices"
+        selected={devices || audio.deviceLost}
+        onPress={() => setDevices(!devices)}
+      />
       {(devices || audio.deviceLost) && (
         <DevicePanel theme={theme} live lost={audio.deviceLost} fallback={audio.outputFallback} />
       )}
@@ -239,8 +312,8 @@ export function DevicePanel({
             onValueChange={(cues) => void change({ cues })}
           />
           <SettingsSwitch
-            label="Quiet compact panel"
-            hint="Start with the call summary and fewer updates."
+            label="Concise voice updates"
+            hint="Start calls with shorter spoken updates."
             value={prefs.quiet}
             onValueChange={(quiet) => void change({ quiet })}
           />

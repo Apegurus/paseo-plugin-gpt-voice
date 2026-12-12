@@ -1,10 +1,10 @@
 # GPT Voice for Paseo
 
-Talk to the coding agent already open in Paseo. Start from the **Voice** pill, confirm the conversation and choose **Start voice**. Open the footer to return to the call or its last receipt. Each call belongs to one window and one conversation.
+Talk to the coding agent already open in Paseo. Start from the **Voice** pill, confirm the conversation and choose **Start voice**. During a call, the panel and composer popover open on the live transcript. Use the sidebar footer for options or the last call. Each call belongs to one window and one conversation.
 
 | Live call | Device and host checks |
 | --- | --- |
-| ![Voice panel showing the current step, changed file and transcript](assets/voice-panel.png) | ![Setup results and local audio settings](assets/settings.png) |
+| ![Live transcript with a speaker column, activity meter and three call controls](assets/voice-panel.png) | ![Setup results and local audio settings](assets/settings.png) |
 
 These screenshots use the browser test host and synthetic examples. Paseo supplies the theme, shortcuts and settings controls.
 
@@ -16,10 +16,14 @@ OpenAI receives live audio, negotiation data, voice instructions and bounded con
 
 ## Try a call
 
+The live view keeps **Mute**, **Interrupt** and **Hang up** in reach. The bars follow playback while Voice speaks and microphone input while you talk. Scroll back to pause following captions. Choose **Jump to live** to catch up.
+
+Open **Voice live · Options** in the sidebar footer or type `/voice` in the bound chat during a call. Here you can choose devices, set large captions, change modes, inspect work and review older turns. Choose **Transcript** to return. Alerts appear in the live view when something needs attention.
+
 1. Choose **Brainstorm** before starting to discuss an idea without sending work or notes. Its transcript stays in the conversation. Return to **Voice** and explicitly select anything you want to share.
 2. Use **Draft** for a multi-step instruction. In **Review transcript and sync**, select context or choose **Draft quote**. Edit one instruction, verify the chat, queue or steer mode and outgoing text, then send once. The existing composer stays intact. A clear single request in ordinary mode can go straight to the bound agent.
 3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, confirmed edits, the agent's public explanation when available, queue evidence and unresolved approvals. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
-4. **Mute** disables input. **Interrupt speech** stops playback. **Cancel work** requires a separate target check and confirmation. **Hang up** ends voice and leaves accepted work in Paseo.
+4. **Mute** disables input. **Interrupt** stops playback. **Cancel work** requires a separate target check and confirmation. **Hang up** ends voice and leaves accepted work in Paseo.
 5. Check the receipt. **Accepted** means Paseo acknowledged a message. The execution outcome is separate. Use **Review omitted** for shortened or missing turns. For uncertain delivery, **Check Paseo** first. A resend can repeat work. Review pending requests through the timeline's call card even after restarting the client.
 
 The host owns the queue. Voice never schedules an independent task list. A note sync is a queued message and can start a provider turn. The prompt asks the agent to acknowledge the notes without doing work. Pinning a turn marks a decision in the call record. It does not imply a provider will remember it forever.
@@ -36,7 +40,7 @@ The host owns the queue. Voice never schedules an independent task list. A note 
 The first start opens the disclosure. Recheck shortcuts in Paseo Settings for conflicts. Use `/voice` to open controls or `/voice stop` to end the call in that conversation. Switch chats by ending the original call, reviewing its receipt and then starting the next one.
 
 - **No sound** — choose **Resume audio**, check the speaker and run **Test playback**. Browsers without output selection use the system output.
-- **Missing input** — reconnect or select a microphone, then unmute deliberately. Run **Test mic** for up to four seconds. Device choices, compact display and optional startup cues are local to the device.
+- **Missing input** — reconnect or select a microphone, then unmute deliberately. Run **Test mic** for up to four seconds. Device choices, concise updates at panel start and optional startup cues are local to the device.
 - **Connection loss** — the original peer can recover for ten seconds. A broken data channel or lost call identity ends voice. A replacement needs a click. A healthy silent owner has no idle cutoff. A crashed window loses its lease after 45 seconds.
 - **Access denied** — check local sign-in and the account's voice entitlement. An empty voice catalog falls back to labeled presets. This plugin uses a private upstream service that may change independently of Paseo.
 - **Recovery unavailable** — copy unsent text while available and compare with the bound chat. Avoid submitting until the record is verified.
