@@ -342,6 +342,7 @@ export async function createWebVoicePeer(options: {
   let closed = false,
     muted = !!options.initialMuted,
     blocked = false,
+    playbackReady = false,
     lost = false,
     outputFallback = false,
     thinking = false;
@@ -359,7 +360,12 @@ export async function createWebVoicePeer(options: {
     }
     // Some peers don't send speech events. A disabled mic or a quiet,
     // running analyser can establish silence without a first utterance.
-    const active = outputSpeech || (!muted && (inputSpeech ?? (measuredInput === null || measuredInput > 1)));
+    const active =
+      !remote ||
+      !playbackReady ||
+      blocked ||
+      outputSpeech ||
+      (!muted && (inputSpeech ?? (measuredInput === null || measuredInput > 1)));
     if (active === combined) return;
     combined = active;
     options.onSpeech?.(active);
@@ -424,7 +430,9 @@ export async function createWebVoicePeer(options: {
     try {
       await audio.play();
       blocked = false;
+      playbackReady = true;
     } catch {
+      playbackReady = false;
       blocked = true;
     }
     status();
@@ -458,6 +466,7 @@ export async function createWebVoicePeer(options: {
   };
   peer.ontrack = (event) => {
     if (closed) return;
+    playbackReady = false;
     remote = event.streams[0] ?? new browser.MediaStream([event.track]);
     event.track.enabled = gate.isOutputEnabled();
     audio.srcObject = remote;
@@ -499,10 +508,12 @@ export async function createWebVoicePeer(options: {
           release(stream);
           input?.close();
           stream = next;
+          inputSpeech = undefined;
           input = meter(next);
           track.onended = () => {
             if (!closed) {
               muted = true;
+              inputSpeech = undefined;
               lost = true;
               enable();
               status();

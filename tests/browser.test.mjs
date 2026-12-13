@@ -1327,7 +1327,7 @@ test("a muted listener gets the pending approval alert without a speech-start ev
   const { render, click, button, page, b, errors } = await browserFixture(t);
   await render("addWorkspacePanel:voice");
   await click("Start voice");
-  await click("Resume audio");
+  await button("Resume audio").waitFor();
   // Chromium clones the synthetic mic (including its periodic tone) for output.
   await page.evaluate(() => (window.speaker.enabled = false));
   await click("Mute");
@@ -1339,6 +1339,9 @@ test("a muted listener gets the pending approval alert without a speech-start ev
     });
   await notify();
   await notify();
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  assert.equal(b.transport.sessionContexts.filter((c) => c.channel === "speakable").length, 0);
+  await click("Resume audio");
   await new Promise((resolve) => setTimeout(resolve, 950));
   const alerts = b.transport.sessionContexts.filter((c) => c.channel === "speakable");
   assert.equal(alerts.length, 1);

@@ -6,24 +6,23 @@ import { scrubVoiceText } from "./context";
 type Page = Awaited<ReturnType<Handle["timeline"]["refetch"]>>;
 type Item = Page["entries"][number]["item"];
 type Request = NonNullable<Handle["pendingPermissions"]>[number];
-function publicText(text: string) {
-  return scrubVoiceText(
-    text
-      .replace(/```[\s\S]*?(?:```|$)/g, "[code]")
-      .replace(/\s+/g, " ")
-      .trim(),
-  );
+const proposal = /\b(?:propos\w*|plan|approach|solution|i(?:['’]ll| will))\b/i;
+function withoutCode(text: string) {
+  return text.replace(/```[\s\S]*?(?:```|$)/g, "[code]");
 }
 export function fact(text: string, max = 180) {
-  return Array.from(publicText(text)).slice(0, max).join("");
+  return Array.from(scrubVoiceText(withoutCode(text).replace(/\s+/g, " ").trim()))
+    .slice(0, max)
+    .join("");
 }
 function fileName(path: string, root?: string | null) {
   let name = path.replaceAll("\\", "/");
   const base = root?.replaceAll("\\", "/").replace(/\/+$/, "");
   if (base && !/^[a-z]:$/i.test(base) && name.startsWith(base + "/")) name = name.slice(base.length + 1);
   if (name.startsWith("/") || /(^|\/)\.\.?(\/|$)|^\w:/.test(name)) return "a file";
+  const sensitive = /(?:secret|token|key|password|credential|\.env|\.pem|id_rsa|id_ed25519)/i;
   return /^[\p{L}\d._/\- ]{1,100}$/u.test(name) &&
-    !/(?:secret|token|key(?!board)|password|credential|\.env|\.pem|id_rsa|id_ed25519)/i.test(name)
+    !sensitive.test(name.replace(/\b(?:keyboard|tokenizer|hotkeys?)\b/gi, ""))
     ? fact(name, 100)
     : "a file";
 }
@@ -82,6 +81,7 @@ export class Activity {
     if (this.state.gap) this.state.ready = false;
   }
   private failures = new Set<string>();
+  private hiddenFiles = new Set<string>();
   private seen = new Set<string>();
   start(id: string, started?: string | null) {
     if (id === this.state.id) return false;
@@ -91,6 +91,7 @@ export class Activity {
     this.unattributed = false;
     this.fired = false;
     this.failures.clear();
+    this.hiddenFiles.clear();
     this.seen.clear();
     this.retryKey = undefined;
     return true;
@@ -119,16 +120,24 @@ export class Activity {
     if (item.type === "assistant_message") {
       let text = item.text;
       if (source === undefined) {
-        // Live rows are deltas. Only show a coherent, bounded snippet.
+        // A provider can omit message IDs. Join anonymous chunks across
+        // unfinished phrases only, never across standalone replies.
         const prev = this.stream;
-        if (prev && prev.id === item.messageId && !text.startsWith(prev.text)) text = prev.text + text;
-        this.stream = { id: item.messageId, text: text.slice(0, 2048) };
-        if (text.length > 2048 || !/[.!?]\s*$/.test(text)) return;
+        if (
+          prev &&
+          prev.id === item.messageId &&
+          !text.startsWith(prev.text) &&
+          (item.messageId || /^\s/.test(text) || /\s$/.test(prev.text))
+        )
+          text = prev.text + text;
+        const complete = /[.!?。！？)\x60]\s*$/.test(text) || /\n\s*[-*]\s+\S+/.test(text);
+        this.stream = complete || text.length >= 2048 ? undefined : { id: item.messageId, text };
+        if (!complete && text.length < 2048) return;
       }
       const reply = fact(text, 300);
       if (!reply || reply === s.reply) return;
       s.reply = reply;
-      if (/\b(?:propos\w*|plan|approach|solution|i(?:'ll| will))\b/i.test(reply)) s.proposal = reply;
+      if (proposal.test(reply)) s.proposal = reply;
       return;
     }
     if (item.type === "todo") {
@@ -197,8 +206,16 @@ export class Activity {
     if (completed) {
       this.failures.delete(identity);
       s.blocked = !!this.failures.size;
-      if ((d.type === "write" || d.type === "edit") && !s.changes.includes(file))
-        s.changes = [...s.changes.slice(-19), file];
+      if (d.type === "write" || d.type === "edit") {
+        // Deduplicate concealed paths in this turn only. No raw path
+        // travels in the snapshot or voice context.
+        if (file === "a file") {
+          if (this.hiddenFiles.size < 20) this.hiddenFiles.add(d.filePath.replaceAll("\\", "/"));
+          const n = this.hiddenFiles.size;
+          const label = "[" + n + (n === 20 ? "+" : "") + " hidden file" + (n === 1 ? "" : "s") + "]";
+          s.changes = [...s.changes.filter((f) => !f.startsWith("[")).slice(-19), label];
+        } else if (!s.changes.includes(file)) s.changes = [...s.changes.slice(-19), file];
+      }
     }
     return this.record(label + (completed ? " completed" : " in progress"), completed);
   }
@@ -208,10 +225,18 @@ export class Activity {
     this.stream = undefined;
     // Only the final projected reply can confirm a handoff, never the
     // clipped display label, an interim message or a code example.
+    // Test only the last sentence or paragraph. Redacting first can
+    // swallow the sentence break after a path. Only the boolean survives.
+    const last = withoutCode(finalReply ?? "")
+      .trim()
+      .split(/(?:[.!]\s+|\n\s*\n)/)
+      .at(-1)
+      ?.replace(/\*\*/g, "")
+      .trim();
     this.handoff =
-      !!finalReply &&
-      /(?:^|[.!]\s+)(?:(?:(?:the |this )?(?:change|patch|work|build|candidate|implementation|pr)|it|this) is |it['’]s )?ready for (?:your )?review[.!]?$/i.test(
-        publicText(finalReply),
+      !!last &&
+      /^(?:(?:(?:the |this )?(?:change|patch|work|build|candidate|implementation|pr)|it|this) is |it['’]s )?ready for (?:your )?review[.!]?$/i.test(
+        last,
       );
     s.outcome = outcome === "completed" ? "completed" : outcome === "canceled" ? "canceled" : "failed";
     if (s.outcome !== "completed") s.watching = false;
@@ -231,12 +256,11 @@ export class Activity {
   answer(kind: Question, permissions: number, running: boolean) {
     const s = this.state;
     const fallback = "Open the bound conversation or review an explicit lookup.";
+    const secondsSince = (time: string) => Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 1000));
     const step =
       s.step +
-      (s.lastAt ? ". Last observed " + s.lastAt : "") +
-      (s.started && running
-        ? ". Elapsed " + Math.max(0, Math.floor((Date.now() - Date.parse(s.started)) / 1000)) + " seconds"
-        : "") +
+      (s.lastAt ? ". Last observed " + secondsSince(s.lastAt) + " seconds ago" : "") +
+      (s.started && running ? ". Elapsed " + secondsSince(s.started) + " seconds" : "") +
       (s.gap ? ". Evidence incomplete." : "");
     if (kind === "watch")
       return s.watching
@@ -254,11 +278,19 @@ export class Activity {
       );
     if (kind === "error")
       return (s.error ?? "No confirmed error. " + fallback) + " " + (s.retry ?? "No retry confirmed.");
-    if (kind === "proposal")
+    if (kind === "proposal") {
+      // Some providers stream unpunctuated prose. Expose a useful excerpt
+      // on request, without pushing every fragment into the live briefing.
+      const pending = this.stream && fact(this.stream.text, 300);
+      const current =
+        pending && proposal.test(pending) && pending.split(" ").length >= 4
+          ? "In progress. " + pending
+          : s.proposal;
       return (
-        (s.proposal ?? "No public proposal available. " + fallback) +
+        (current ?? "No public proposal available. " + fallback) +
         (running ? " Work is still active." : " No pause confirmed.")
       );
+    }
     if (kind === "recap")
       return (
         "Confirmed steps include " +

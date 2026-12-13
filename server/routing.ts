@@ -25,6 +25,7 @@ export function queryKind(text: string) {
     )
   )
     return "files";
+  if (t === "what failed") return "error";
   if (
     /^(?:(?:read|show|tell|explain)(?: me)?|what (?:is|was)|what's) (?:the )?(?:latest |last )?(?:error|failure)(?:(?:[.?] | and )(?:why is it retrying|explain the retry))?$/.test(
       t,
@@ -82,6 +83,7 @@ export function spokenSequence(text: string) {
     t
       .split(/(?:\b(?:and|then|also|next)\b|[,;.!?])\s+/)
       .slice(1)
+      .map(words)
       .some((part) => directAction.test(part) || /^(?:commit|push|publish|install)\b/.test(part))
   );
 }
@@ -104,7 +106,8 @@ export function reviewReason(prompt: string) {
   const action = words(text);
   if (/\b(?:approve|allow|grant|deny|reject|commit|push|publish|comment on|post to)\b/.test(action))
     return "Review the requested action and its target.";
-  if (/[\n;,&|]|\b(?:and|or|if|then|after|before|also|next|first|steps)\b|[.!?]\s+\w/i.test(text))
+  const steps = text.replace(/, please[.!?]?$/i, "").replace(/^check if /i, "check ");
+  if (/[\n;,&|]|\b(?:and|or|if|then|after|before|also|next|first|steps)\b|[.!?]\s+\w/i.test(steps))
     return "Check the steps together before sending.";
   if (
     /\b(?:plan|brainstorm|permission|authorization|earlier|history|previous|older)\b/.test(action) ||

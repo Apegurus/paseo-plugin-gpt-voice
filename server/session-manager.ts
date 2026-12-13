@@ -87,7 +87,7 @@ interface ActiveSession {
   submissions: Promise<void>;
   canceling: boolean;
   active: Map<string, string>;
-  pendingResults: Map<string, string>;
+  pendingResults: Map<string, { text: string; reviewId?: string }>;
   syncAtStart: boolean;
   approvalPending: boolean;
   activity: Activity;
@@ -97,7 +97,7 @@ interface ActiveSession {
   noticeTimer?: ReturnType<typeof setTimeout>;
   lastNotice?: string;
   facts?: string;
-  nextPrompt?: { text: string; held: boolean };
+  nextPrompt?: { text: string; operation?: Delivery };
   holdCapture: boolean;
   privateCaption: boolean;
   lease?: ReturnType<typeof setTimeout>;
@@ -426,7 +426,7 @@ export class VoiceSessionManager {
     if (role === "user") {
       if (
         s.nextPrompt &&
-        (sameInstruction(turn.text, s.nextPrompt.text) || (s.nextPrompt.held && reviewReason(turn.text)))
+        (s.nextPrompt.operation?.status !== "accepted" || sameInstruction(turn.text, s.nextPrompt.text))
       )
         turn.private = true;
       s.nextPrompt = undefined;
@@ -464,8 +464,13 @@ export class VoiceSessionManager {
   private delegate(s: ActiveSession, d: VoiceDelegationEvent) {
     if (this.session !== s || s.status !== "live" || s.seen.has(d.delegationId)) return;
     s.seen.add(d.delegationId);
+    // The transport can deliver either half first. Only a matching adjacent
+    // utterance can rule out a late transcript. A prior discussion note
+    // included as context is not evidence that the instruction has arrived.
+    const last = s.journal.turns.get(s.id + ":" + s.journal.turns.size);
+    const matched = last?.role === "user" && sameInstruction(last.text, d.prompt);
     if (s.mode === "brainstorm") {
-      s.nextPrompt = { text: d.prompt, held: true };
+      if (!matched) s.nextPrompt = { text: d.prompt };
       s.transport?.sendDelegationContext(
         d.delegationId,
         "commentary",
@@ -497,15 +502,13 @@ export class VoiceSessionManager {
     const candidate = createCandidate(s.journal, "queue", d.prompt);
     const op = candidate.delivery;
     const reason = this.holdReason(s, d.prompt, op);
-    if (!op.source) {
-      const last = s.journal.turns.get(s.id + ":" + s.journal.turns.size);
-      s.nextPrompt = { text: d.prompt, held: !!reason && last?.role !== "user" };
-    }
+    if (!matched && (!s.nextPrompt || s.nextPrompt.operation?.status === "accepted"))
+      s.nextPrompt = { text: d.prompt, operation: op };
     if (reason) op.reason = reason;
     void s.journal.save(op);
     this.update(s);
     if (reason) {
-      s.transport?.sendDelegationContext(d.delegationId, "speakable", "Saved for review. " + reason);
+      this.reply(s, d.delegationId, "Saved for review. " + reason, op.id);
       return;
     }
     const allowed = async () => {
@@ -526,12 +529,7 @@ export class VoiceSessionManager {
       this.update(s);
       if (!this.current(s) || s.generation !== generation) return;
       if (op.status !== "accepted") {
-        if (s.degraded) return;
-        s.transport?.sendDelegationContext(
-          d.delegationId,
-          "speakable",
-          "Check the voice receipt. " + op.reason,
-        );
+        this.reply(s, d.delegationId, "Review the request in Voice. " + op.reason, op.id);
         return;
       }
       s.active.set(op.id, d.delegationId);
@@ -597,7 +595,11 @@ export class VoiceSessionManager {
         s.activity.end(row.turnId, "completed", answer.item.text);
         this.inform(s);
         this.update(s);
-      } else if (result.status === "error") this.finish(s, op, id, "failed", "The agent reported an error.");
+      } else if (result.status === "error") {
+        s.activity.end(row.turnId, "failed");
+        this.finish(s, op, id, "failed", "The agent reported an error.");
+        this.inform(s);
+      }
       return;
     }
   }
@@ -612,13 +614,15 @@ export class VoiceSessionManager {
     if (!s.active.size && !s.pendingPermissions.size) s.workState = outcome === "failed" ? "failed" : "idle";
     op.execution = outcome;
     void s.journal.save(op);
-    if (outcome !== "canceled") {
-      const text = boundSidebandContextText(redactVoiceText(reply));
-      if (s.degraded) s.pendingResults.set(id, text);
-      else if (this.live(s)) s.transport?.sendDelegationContext(id, "speakable", text);
-    }
+    if (outcome !== "canceled") this.reply(s, id, reply);
     this.scheduleBriefingRefresh(s);
     this.update(s);
+  }
+  private reply(s: ActiveSession, id: string, reply: string, reviewId?: string) {
+    if (!this.current(s)) return;
+    const text = boundSidebandContextText(redactVoiceText(reply));
+    if (s.degraded) s.pendingResults.set(id, { text, reviewId });
+    else s.transport?.sendDelegationContext(id, "speakable", text);
   }
   private async attach(s: ActiveSession) {
     const h = s.journal.handle;
@@ -664,6 +668,7 @@ export class VoiceSessionManager {
             void s.journal.save(op);
           }
         }
+        const priorTurn = s.activity.state.id;
         if (
           event.turnId &&
           (!s.activity.state.id || (s.activity.state.outcome && event.turnId !== s.activity.state.id))
@@ -672,12 +677,14 @@ export class VoiceSessionManager {
           s.workState = s.pendingPermissions.size ? "awaiting_permission" : "working";
         }
         const previous = s.activity.state.reply;
+        const wasIncomplete = s.activity.state.gap;
         const step = s.activity.observe(event.item, event.turnId);
         if (event.item.type === "user_message") this.scheduleBriefingRefresh(s);
         if (
           event.item.type === "assistant_message" &&
+          priorTurn === s.activity.state.id &&
           previous === s.activity.state.reply &&
-          !s.activity.state.gap
+          wasIncomplete === s.activity.state.gap
         )
           return;
         if (s.activity.state.gap && s.activity.state.outcome) this.clearSpeech(s);
@@ -947,8 +954,12 @@ export class VoiceSessionManager {
     if (input.degraded !== undefined && s.degraded !== input.degraded) {
       s.degraded = input.degraded;
       if (!s.degraded) {
-        for (const [id, text] of s.pendingResults) {
+        for (const [id, { text, reviewId }] of s.pendingResults) {
           s.pendingResults.delete(id);
+          if (reviewId) {
+            const op = s.journal.deliveries.get(reviewId);
+            if (!op || !["held", "rejected", "unknown"].includes(op.status)) continue;
+          }
           s.transport?.sendDelegationContext(id, "speakable", text);
         }
         this.scheduleBriefingRefresh(s);
