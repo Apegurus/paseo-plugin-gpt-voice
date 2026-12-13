@@ -349,11 +349,17 @@ export async function createWebVoicePeer(options: {
     disconnected = 0,
     changing = false;
   let inputSpeech: boolean | undefined,
+    measuredInput: number | null = null,
     outputSpeech = false,
     combined: boolean | undefined;
   function reportSpeech() {
-    if (inputSpeech === undefined) return;
-    const active = inputSpeech || outputSpeech;
+    if (closed || disconnected || suspended || peer.connectionState !== "connected") {
+      combined = undefined;
+      return;
+    }
+    // Some peers don't send speech events. A disabled mic or a quiet,
+    // running analyser can establish silence without a first utterance.
+    const active = outputSpeech || (!muted && (inputSpeech ?? (measuredInput === null || measuredInput > 1)));
     if (active === combined) return;
     combined = active;
     options.onSpeech?.(active);
@@ -375,10 +381,11 @@ export async function createWebVoicePeer(options: {
       return;
     }
     const playing = blocked || audio.muted || audio.paused ? 0 : (output?.level() ?? null);
-    outputSpeech = (playing ?? 0) > 1 || thinking;
+    measuredInput = muted || lost || disconnected || suspended ? 0 : (input?.level() ?? null);
+    outputSpeech = playing === null || playing > 1 || thinking;
     reportSpeech();
     options.onMedia?.({
-      input: muted || lost || disconnected || suspended ? 0 : (input?.level() ?? null),
+      input: measuredInput,
       output: playing,
       state: peer.connectionState || "unavailable",
       blocked,
@@ -462,6 +469,7 @@ export async function createWebVoicePeer(options: {
     if (closed) return;
     const state = peer.connectionState;
     if (state === "disconnected" && !disconnected) disconnected = Date.now() + 10000;
+    if (disconnected) inputSpeech = undefined;
     if (state === "connected" && Date.now() < disconnected) disconnected = 0;
     if (state === "failed" || state === "closed") {
       fail("Connection lost. Review and start a replacement call.");
@@ -552,6 +560,7 @@ export async function createWebVoicePeer(options: {
       changeDevice,
       suspend(until) {
         suspended = until;
+        inputSpeech = undefined;
         enable();
         status();
       },
@@ -561,6 +570,7 @@ export async function createWebVoicePeer(options: {
       },
       setMuted(next) {
         muted = lost || next;
+        if (muted) inputSpeech = undefined;
         enable();
         status();
       },

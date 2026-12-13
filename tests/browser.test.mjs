@@ -1322,3 +1322,28 @@ test("a live selection that rolls off the loaded page survives until it can be c
   await click("Hang up");
   assert.deepEqual(errors, []);
 });
+
+test("a muted listener gets the pending approval alert without a speech-start event", async (t) => {
+  const { render, click, button, page, b, errors } = await browserFixture(t);
+  await render("addWorkspacePanel:voice");
+  await click("Start voice");
+  await click("Resume audio");
+  // Chromium clones the synthetic mic (including its periodic tone) for output.
+  await page.evaluate(() => (window.speaker.enabled = false));
+  await click("Mute");
+  await button("Unmute").waitFor();
+  const notify = () =>
+    b.hooks.get("agent.permission.before")({
+      agent: { id: "agent_test_1" },
+      request: { id: "p", name: "shell" },
+    });
+  await notify();
+  await notify();
+  await new Promise((resolve) => setTimeout(resolve, 950));
+  const alerts = b.transport.sessionContexts.filter((c) => c.channel === "speakable");
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].text, /Permission required/);
+  assert.equal(b.host.runCalls.length, 0);
+  await click("Hang up");
+  assert.deepEqual(errors, []);
+});

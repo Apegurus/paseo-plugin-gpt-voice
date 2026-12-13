@@ -1,3 +1,4 @@
+import type { Question } from "./routing";
 import type { ActivityState, Approval } from "../shared/activity";
 import type { Handle } from "./journal";
 import { scrubVoiceText } from "./context";
@@ -5,22 +6,24 @@ import { scrubVoiceText } from "./context";
 type Page = Awaited<ReturnType<Handle["timeline"]["refetch"]>>;
 type Item = Page["entries"][number]["item"];
 type Request = NonNullable<Handle["pendingPermissions"]>[number];
-export function fact(text: string, max = 180) {
-  return Array.from(
-    scrubVoiceText(
-      text
-        .replace(/```[\s\S]*?(?:```|$)/g, "[code]")
-        .replace(/\s+/g, " ")
-        .trim(),
-    ),
-  )
-    .slice(0, max)
-    .join("");
+function publicText(text: string) {
+  return scrubVoiceText(
+    text
+      .replace(/```[\s\S]*?(?:```|$)/g, "[code]")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
 }
-function fileName(path: string) {
-  const name = path.replaceAll("\\", "/");
+export function fact(text: string, max = 180) {
+  return Array.from(publicText(text)).slice(0, max).join("");
+}
+function fileName(path: string, root?: string | null) {
+  let name = path.replaceAll("\\", "/");
+  const base = root?.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (base && !/^[a-z]:$/i.test(base) && name.startsWith(base + "/")) name = name.slice(base.length + 1);
   if (name.startsWith("/") || /(^|\/)\.\.?(\/|$)|^\w:/.test(name)) return "a file";
-  return /^[\p{L}\d._/\- ]{1,100}$/u.test(name) && !/(?:secret|token|key|password|\.env)/i.test(name)
+  return /^[\p{L}\d._/\- ]{1,100}$/u.test(name) &&
+    !/(?:secret|token|key(?!board)|password|credential|\.env|\.pem|id_rsa|id_ed25519)/i.test(name)
     ? fact(name, 100)
     : "a file";
 }
@@ -49,35 +52,6 @@ export function approval(
     effect,
   };
 }
-export function queryKind(text: string) {
-  const t = text.toLowerCase();
-  if (/^(?:please )?(?:fix|update|edit|run|change|implement|add) /i.test(t)) return;
-  if (/\b(?:tell|alert|notify|let me know|watch)\b.*\breview\b/.test(t)) return "watch";
-  if (
-    /\b(?:which|what|list|show|tell|explain|why)\b.*\b(?:files?|paths?)\b.*\b(?:chang\w*|edit\w*|modif\w*|touch\w*)\b|\bwhy\b.*\bchang\w+\b/.test(
-      t,
-    )
-  )
-    return "files";
-  if (/\b(?:read|what|explain|show|why|latest|tell)\b.*\b(?:error|failure|retry\w*|failed)\b/.test(t))
-    return "error";
-  if (
-    /\b(?:solution|propos\w+|approach)\b.*\b(?:explain|before|continu\w+)\b|\b(?:explain|show|what|describe)\b.*\b(?:solution|propos\w+|approach|plan)\b/.test(
-      t,
-    )
-  )
-    return "proposal";
-  if (
-    /\b(?:recap|what(?:'s| is) (?:left|done|blocked)|summari[sz]e (?:the )?work|remaining blockers)\b/.test(t)
-  )
-    return "recap";
-  if (
-    /\b(?:what.*doing|status|progress|how far|current step|what changed|update me|what is happening|is .*ready for review)\b/.test(
-      t,
-    )
-  )
-    return "step";
-}
 const empty = (): ActivityState => ({
   step: "No step confirmed yet",
   changes: [],
@@ -88,7 +62,12 @@ const empty = (): ActivityState => ({
   ready: false,
 });
 export class Activity {
+  private readonly root?: string | null;
+  constructor(root?: string | null) {
+    this.root = root;
+  }
   state = empty();
+  private stream?: { id?: string | null; text: string };
   private retryKey?: string;
   private handoff = false;
   private fired = false;
@@ -107,6 +86,7 @@ export class Activity {
   start(id: string, started?: string | null) {
     if (id === this.state.id) return false;
     this.state = { ...empty(), queue: this.state.queue, id, started: started || undefined };
+    this.stream = undefined;
     this.handoff = false;
     this.unattributed = false;
     this.fired = false;
@@ -135,16 +115,20 @@ export class Activity {
     }
     if (s.id !== turnId || s.outcome) return;
     if (source !== undefined) s.source = source;
+    if (source !== undefined || item.type !== "assistant_message") this.stream = undefined;
     if (item.type === "assistant_message") {
-      const reply = fact(item.text, 300);
+      let text = item.text;
+      if (source === undefined) {
+        // Live rows are deltas. Only show a coherent, bounded snippet.
+        const prev = this.stream;
+        if (prev && prev.id === item.messageId && !text.startsWith(prev.text)) text = prev.text + text;
+        this.stream = { id: item.messageId, text: text.slice(0, 2048) };
+        if (text.length > 2048 || !/[.!?]\s*$/.test(text)) return;
+      }
+      const reply = fact(text, 300);
       if (!reply || reply === s.reply) return;
       s.reply = reply;
       if (/\b(?:propos\w*|plan|approach|solution|i(?:'ll| will))\b/i.test(reply)) s.proposal = reply;
-      // Accept a direct handoff sentence, never a question, negation, or hypothetical.
-      this.handoff =
-        /(?:^|[.!]\s+)(?:(?:(?:the |this )?(?:change|patch|work|build|candidate|implementation|pr)|it|this) is |it['’]s )?ready for (?:your )?review[.!]?$/i.test(
-          reply,
-        );
       return;
     }
     if (item.type === "todo") {
@@ -170,7 +154,8 @@ export class Activity {
     const completed = item.status === "completed";
     const testing =
       d.type === "shell" && /(?:^|\s)(?:test|pytest|vitest|jest|typecheck)(?:\s|$)/.test(d.command);
-    const file = d.type === "read" || d.type === "edit" || d.type === "write" ? fileName(d.filePath) : "";
+    const file =
+      d.type === "read" || d.type === "edit" || d.type === "write" ? fileName(d.filePath, this.root) : "";
     const kind =
       d.type === "shell"
         ? testing
@@ -217,9 +202,17 @@ export class Activity {
     }
     return this.record(label + (completed ? " completed" : " in progress"), completed);
   }
-  end(id: string, outcome: string) {
+  end(id: string, outcome: string, finalReply?: string) {
     const s = this.state;
     if (s.id !== id || s.outcome) return false;
+    this.stream = undefined;
+    // Only the final projected reply can confirm a handoff, never the
+    // clipped display label, an interim message or a code example.
+    this.handoff =
+      !!finalReply &&
+      /(?:^|[.!]\s+)(?:(?:(?:the |this )?(?:change|patch|work|build|candidate|implementation|pr)|it|this) is |it['’]s )?ready for (?:your )?review[.!]?$/i.test(
+        publicText(finalReply),
+      );
     s.outcome = outcome === "completed" ? "completed" : outcome === "canceled" ? "canceled" : "failed";
     if (s.outcome !== "completed") s.watching = false;
     if (s.outcome === "failed") s.blocked = true;
@@ -229,14 +222,13 @@ export class Activity {
   readiness(permissions: number) {
     const s = this.state;
     s.ready = !!(s.outcome === "completed" && this.handoff && !s.gap && !s.blocked && !permissions);
-    if (s.watching && s.ready && !this.fired) {
-      s.watching = false;
-      this.fired = true;
-      return true;
-    }
-    return false;
+    return s.watching && s.ready && !this.fired;
   }
-  answer(kind: ReturnType<typeof queryKind>, permissions: number, running: boolean) {
+  announced() {
+    this.state.watching = false;
+    this.fired = true;
+  }
+  answer(kind: Question, permissions: number, running: boolean) {
     const s = this.state;
     const fallback = "Open the bound conversation or review an explicit lookup.";
     const step =

@@ -6,6 +6,8 @@
 - Review bounded handoffs, omitted turns, submission uncertainty and held drafts in the original conversation. Deliberate hang-up queues eligible discussion by default. Manual-only settings survive migration. Only explicitly pinned excerpts become plugin decisions.
 - Check setup and device audio, resume blocked playback and recover a short connection gap without starting a replacement call automatically. One window owns media.
 - Follow agent steps, confirmed edits, retries, public proposals and permission requests. Open the native approval conversation. Voice does not respond to approvals. Reworded requests during a pending permission wait for review. Use Brainstorm, concise updates, large captions and compact controls.
+- Voice recognizes complete status questions. A work request that mentions an error, a plan or a permission can still become a draft. Voice explains why it held the request.
+- Long replies keep their conclusions within the voice context budget. Voice checks the full public handoff for review readiness and waits for a pause before alerting you. After a short disconnect, it can report a result from the same call without resending the work.
 - Keep the existing Codex voice route and bound Paseo agent. This candidate adds no independent task queue, paid adapter, new account integration or native phone capture.
 
 ### Margin across the plugin
