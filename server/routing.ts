@@ -53,16 +53,17 @@ export type Question = ReturnType<typeof queryKind>;
 
 export function permissionReply(text: string, pending = false) {
   const t = words(text);
+  const command = t.replace(/^(?:yes|sure|ok(?:ay)?|no|sí|si|vale),? /u, "");
   return (
     (pending &&
       /^(?:yes|sure|no|ok(?:ay)?|go ahead|do it|proceed|sí|si|vale|dale|adelante|de acuerdo|correcto|claro|continúa|hazlo|aprobado|autorizo|denegado|acepto|confirmo)(?:,? (?:please|go ahead|do it|proceed|adelante|hazlo))?$/u.test(
         t,
       )) ||
     /^(?:aprueba|autoriza|permite|rechaza|deniega)(?: (?:ese |esa |este |esta |el |la )?(?:permiso|solicitud|acción|comando))?$/u.test(
-      t,
+      command,
     ) ||
     /^(?:approve|allow|grant|deny|reject)(?: (?:this|the|that))?(?: (?:permission|request|action|tool|command|it))?(?: once| always)?$/.test(
-      t,
+      command,
     )
   );
 }

@@ -22,7 +22,7 @@ Hover over a mode or tab to it for a preview. The selected mode stays highlighte
 | --- | --- | --- |
 | Voice | Voice can ask the agent, pass on answers and start work hands-free. **Sent to Paseo** confirms acceptance. | Available |
 | Brainstorm | Stays in the transcript. No new request goes to your agent. | Switch modes or end the call first |
-Switching modes leaves accepted work running. Approvals happen in Paseo. While a permission is pending, Voice blocks new spoken requests. Resolve the card and repeat the request if needed.
+Switching modes leaves accepted work running. Approvals happen in Paseo. While a permission is pending, Voice blocks new spoken requests. Resolve the card and repeat the request if needed. If a blocked request is still being transcribed when you resume, Voice keeps the next completed utterance private. If the caption never arrives, this can also protect a fresh request. Repeat it in Voice if you hear “Nothing sent.”
 
 **Voice instructions** apply to new calls across all modes and conversations on this host. Custom text replaces the built-in behavior prompt. Choose **Edit built-in prompt** to keep its guidance and add your preferences. These settings leave your coding agent's instructions and permissions unchanged.
 

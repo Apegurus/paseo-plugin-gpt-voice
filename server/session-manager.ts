@@ -93,6 +93,7 @@ interface ActiveSession {
   facts?: string;
   pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout> };
   latestUser?: Turn;
+  awaitingPrivateSpeech?: boolean;
   blockedSignals: { prompt: string; until: number; permission: boolean }[];
   claimed?: number;
   boundary: number;
@@ -406,18 +407,23 @@ export class VoiceSessionManager {
       s.liveCaptionText = "";
       s.liveCaptionRole = null;
     }
-    const blocked =
-      role === "user" &&
-      s.blockedSignals
-        .splice(0)
-        .some(
-          (signal) => signal.until >= Date.now() && blockedSpeech(text, signal.prompt, signal.permission),
-        );
     if (!text.trim()) {
       if (role === "user") s.latestUser = undefined;
       if (pending) this.unmatched(s, pending);
       this.update(s);
       return;
+    }
+    // A blocked signal can precede both input captions and the final text.
+    // Its privacy obligation survives a delay, a paraphrase or an empty final.
+    let blocked = false;
+    if (role === "user") {
+      blocked =
+        !!s.awaitingPrivateSpeech ||
+        s.blockedSignals.some(
+          (signal) => signal.until >= Date.now() && blockedSpeech(text, signal.prompt, signal.permission),
+        );
+      s.awaitingPrivateSpeech = false;
+      s.blockedSignals.length = 0;
     }
     const question = role === "user" ? queryKind(text) : undefined;
     if (question === "watch") s.activity.watch(true);
@@ -468,8 +474,8 @@ export class VoiceSessionManager {
     );
   }
 
-  // An actual partial caption keeps its privacy flag through the next final.
-  // A signal alone can only protect matching late speech in the pairing window.
+  // For a proposal interrupted in Voice or one already accompanied by a
+  // private final, guard against matching late text without claiming unrelated speech.
   private protectLateSpeech(s: ActiveSession, prompt: string, permission = false) {
     if (s.captions.has("user")) {
       s.privateCaptions.add("user");
@@ -481,6 +487,7 @@ export class VoiceSessionManager {
 
   private boundary(s: ActiveSession) {
     s.boundary = s.journal.turns.size;
+    s.latestUser = undefined;
     for (const role of s.captions) s.privateCaptions.add(role);
     const pending = this.takePending(s);
     if (pending) {
@@ -493,10 +500,22 @@ export class VoiceSessionManager {
     if (this.session !== s || s.status !== "live" || s.seen.has(d.delegationId)) return;
     s.seen.add(d.delegationId);
     const last = s.latestUser;
-    const adjacent = last && !s.captions.has("user") && matchesSpeech(last.text, d.prompt);
+    const recent =
+      last &&
+      last.seq > s.boundary &&
+      !s.captions.has("user") &&
+      Date.now() - Date.parse(last.observedAt) <= SPEECH_WINDOW_MS
+        ? last
+        : undefined;
+    const restricted = !this.live(s) || s.mode !== "ordinary" || s.canceling || s.pendingPermissions.size > 0;
     const permission = s.pendingPermissions.size > 0 || permissionReply(d.prompt);
-    if (!this.live(s) || s.mode !== "ordinary" || s.canceling || permission) {
-      if (!adjacent) this.protectLateSpeech(s, d.prompt, permission);
+    if (restricted || permission) {
+      // An unrelated private turn, even seconds earlier, cannot account for
+      // this signal. A matching private turn or a spoken confirmation can.
+      // Otherwise protect the next nonempty final, even after a paraphrase.
+      const accounted = recent?.private && blockedSpeech(recent.text, d.prompt, true);
+      if (restricted && !accounted) s.awaitingPrivateSpeech = true;
+      else this.protectLateSpeech(s, d.prompt, permission);
       this.reply(
         s,
         d.delegationId,
@@ -508,8 +527,8 @@ export class VoiceSessionManager {
     }
     // A delegation signals that the user wants the agent involved. Its text
     // can be an incomplete fragment. Only a final user turn supplies the request.
-    if (adjacent && last.seq > s.boundary && Date.now() - Date.parse(last.observedAt) <= SPEECH_WINDOW_MS) {
-      this.relay(s, d, last);
+    if (recent && matchesSpeech(recent.text, d.prompt)) {
+      this.relay(s, d, recent);
       return;
     }
     // The usual wire order is delegation.created followed by turn.done.
@@ -540,7 +559,14 @@ export class VoiceSessionManager {
       turn.private ||
       turn.seq <= s.boundary
     ) {
-      this.reply(s, d.delegationId, "Nothing sent. This turn is private or blocked.");
+      // A repeat may arrive signal-first with the same words. It must wait
+      // for fresh speech instead of pairing again with this private turn.
+      s.latestUser = undefined;
+      this.reply(
+        s,
+        d.delegationId,
+        "Nothing sent. This turn was private or blocked. Repeat the request in Voice if you want to send it.",
+      );
       return;
     }
     s.claimed = turn.seq;
@@ -1026,6 +1052,7 @@ export class VoiceSessionManager {
     if (input.permissionId) {
       const current = (await s.journal.handle.refresh())?.agent;
       if (!this.live(s) || !current || current.archivedAt) throw new Error("Conversation unavailable.");
+      if (current.pendingPermissions.length && !s.pendingPermissions.size) this.boundary(s);
       s.pendingPermissions = new Map(current.pendingPermissions.map((p) => [p.id, approval(p)]));
       s.workState = s.pendingPermissions.size
         ? "awaiting_permission"

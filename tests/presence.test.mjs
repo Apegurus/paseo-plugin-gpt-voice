@@ -710,3 +710,102 @@ test("late permission speech and a rephrased blocked request cannot enter the de
     for (const m of [...x.host.runCalls, ...x.host.sentMessages]) assert.ok(!m.text.includes(speech));
   }
 });
+
+test("speech from a blocked interval cannot reuse a matching turn from before the boundary", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  for (const reason of ["permission", "brainstorm", "connection", "paraphrase", "approval"]) {
+    const x = await open(t);
+    const permission = reason === "permission" || reason === "approval";
+    const connection = reason === "connection";
+    const prior = "Run the linter";
+    const prompt =
+      reason === "paraphrase"
+        ? "Use the old color scheme"
+        : reason === "approval"
+          ? "Approve the shell command"
+          : prior;
+    const speech =
+      reason === "paraphrase"
+        ? "Let's keep the navy palette."
+        : reason === "approval"
+          ? "Yes, approve it."
+          : prior + " please";
+    x.say(prior);
+    x.cb.onTranscriptDone("assistant", "Understood.");
+    if (permission) await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+    else await x.control(connection ? { degraded: true } : { mode: "brainstorm" });
+    await x.ask(prompt);
+    if (permission) await x.manager.onAgentPermissionResolved(agentId, "p", "deny");
+    else await x.control(connection ? { degraded: false } : { mode: "ordinary" });
+    if (reason === "paraphrase" || reason === "approval") {
+      x.cb.onTranscriptDone("user", "");
+      t.mock.timers.tick(6000);
+    }
+    x.say(speech);
+    x.say("Look up the weather widget.");
+    await x.ask("Look up the weather widget.");
+    const { turns } = await x.history();
+    assert.equal(turns[2].private, true, reason);
+    assert.equal(turns[3].delegated, true, reason);
+    const end = await x.manager.stop(x.ref);
+    assert.equal(end.contextSynced, true, reason);
+    assert.equal(x.host.runCalls.length, 1, reason);
+    assert.equal(x.host.sentMessages.length, 1, reason);
+    for (const outbound of [...x.host.runCalls, ...x.host.sentMessages]) {
+      assert.ok(!outbound.text.includes(speech), reason);
+      assert.match(outbound.text, /Look up the weather widget/);
+    }
+  }
+});
+test("neither an unrelated nor an expired private turn accounts for a later request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  for (const expired of [false, true]) {
+    const x = await open(t);
+    await x.control({ mode: "brainstorm" });
+    x.say(expired ? "Use the red version" : "Check the layout.");
+    if (expired) t.mock.timers.tick(6000);
+    await x.ask("Use the red version");
+    await x.control({ mode: "ordinary" });
+    x.say("Keep that same colour for now.");
+    x.say("Record this new note.");
+    await x.ask("Record this new note.");
+    const end = await x.manager.stop(x.ref);
+    assert.equal(end.contextSynced, true);
+    assert.equal(x.host.runCalls.length, 1);
+    assert.equal(x.host.sentMessages.length, 1);
+    for (const m of [...x.host.runCalls, ...x.host.sentMessages]) {
+      assert.match(m.text, /Record this new note/);
+      assert.doesNotMatch(m.text, /red version|layout|same colour/);
+    }
+  }
+});
+test("an unresolved private signal protects one ambiguous turn and the same words can be repeated hands-free", async (t) => {
+  const x = await open(t);
+  await x.control({ mode: "brainstorm" });
+  await x.ask("No final for this signal");
+  await x.control({ mode: "ordinary" });
+  const speech = "Review the changes";
+  x.say(speech);
+  await x.ask(speech);
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies().at(-1), /Nothing sent.*Repeat/);
+  await x.ask(speech);
+  assert.equal(x.host.runCalls.length, 0);
+  x.say(speech);
+  await settle();
+  assert.equal(x.host.runCalls.length, 1);
+  const turns = (await x.history()).turns;
+  assert.equal(turns[0].private, true);
+  assert.equal(turns[1].delegated, true);
+  await x.manager.stop(x.ref);
+  assert.equal(x.host.sentMessages[0].text.split(speech).length, 2);
+});
+test("an explicit permission command is private even after the permission card has closed", async (t) => {
+  const x = await open(t);
+  for (const prompt of ["Yes, approve it.", "Sí, aprueba el permiso."]) {
+    x.say(prompt);
+    await x.ask(prompt);
+  }
+  await x.manager.stop(x.ref);
+  assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 0);
+});
