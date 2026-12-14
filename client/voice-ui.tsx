@@ -78,8 +78,8 @@ function ConversationMode({
             or end the call to share selected notes.
           </Label>
           <Label theme={theme} small>
-            Say “Don’t ask the agent” to pause new handoffs. The aside stays out of automatic notes. Say
-            “Resume handoffs” or use Call options to send new requests again.
+            Everything said in Voice can travel with a request and appears in the notes when the call ends.
+            Use Brainstorm for anything the agent should never see.
           </Label>
           <Label theme={theme} muted small>
             Both modes save the transcript here. Switching modes leaves existing work running. Approvals stay
@@ -161,10 +161,10 @@ function Sharing({
           {!ready
             ? "Check settings before starting."
             : mode !== "ordinary"
-              ? "End in this mode and all unsent notes stay here for review."
+              ? "Nothing said in Brainstorm is sent. Notes from Voice mode still go out when the call ends."
               : !auto
                 ? "Automatic sync is off."
-                : "Hang up to queue a debrief including eligible speech already sent live."}
+                : "When the call ends, notes of what was said in Voice mode go to the agent."}
         </Label>
       </Pair>
       {auto && mode === "ordinary" && (

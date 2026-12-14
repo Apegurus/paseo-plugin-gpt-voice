@@ -212,7 +212,7 @@ export function CallHeader({
               <Button
                 theme={theme}
                 label="Cancel recovery"
-                onPress={() => void store.stopActive(stop, { syncContext: false })}
+                onPress={() => void store.stopActive(stop, { interrupted: true })}
               />
             )}
             {audio.blocked && (

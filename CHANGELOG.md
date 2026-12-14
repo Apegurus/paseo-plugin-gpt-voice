@@ -15,6 +15,7 @@ This entry supersedes the notes below wherever they describe phrase matching, pa
 - Providers that publish no turn identity now get their answers spoken. Earlier messages of an answered turn stay available to Voice as background.
 - A start or an end that cannot reach the host no longer blocks later calls. One slow host reply no longer mutes the microphone. A failed record write stops further writes instead of producing a record that looks complete. A sidebar panel in a single-conversation workspace shows a call running elsewhere. A live review request renews itself when the call moves on and keeps your edits. A start timeout keeps its message and closes the tabs it opened.
 - File paths are no longer replaced in text sent to the voice service. Credential patterns still are.
+- A sentence that is open across a mode change, or still untranscribed when you leave Brainstorm, stays private and cannot become a request. An uncertain delivery is reported as unconfirmed, never as unsent. The stop call separates “interrupted” from “never usable”, so only the second skips the notes.
 
 - Voice answers general questions and recommendations. Explicit requests, work, verification and related follow-ups can reach the agent. Voice asks when the choice is unclear.
 - If “Now ask the agent …” resumes handoffs but the request cannot be matched, the panel explains what happened and Voice asks for a repeat. Finishing a turn no longer renews the other speaker’s abandoned caption delay.

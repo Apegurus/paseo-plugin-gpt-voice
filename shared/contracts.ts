@@ -90,7 +90,10 @@ export const voiceStopRpc = defineRpc({
   name: "voice.stop",
   input: callRef.extend({
     owner: z.string().min(1),
+    // The call never became usable. Nothing is handed over.
     syncContext: z.literal(false).optional(),
+    // A live call was cut short. Its notes are still handed over.
+    interrupted: z.literal(true).optional(),
   }),
   output: z.object({
     stopped: z.boolean(),

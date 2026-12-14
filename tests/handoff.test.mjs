@@ -351,3 +351,137 @@ test("Voice is told who the agent is and decides the handoff itself", async (t) 
   assert.match(instructions, /complete request the agent can act on without hearing the call/);
   assert.doesNotMatch(instructions, /verbatim|\/projects\/demo|loaded_commands/);
 });
+
+test("a sentence open across a mode change stays private", async (t) => {
+  const x = await open(t);
+  x.cb.onTranscriptDelta("user", "So about the");
+  await x.control({ mode: "brainstorm" });
+  await x.control({ mode: "ordinary" });
+  x.say("So about the budget, I am not sure we can afford it.");
+  await x.ask("Tell the agent the budget is uncertain.");
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies().at(-1), /said in Brainstorm/);
+  x.say("Run the tests.");
+  await x.ask("Run the tests.");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.doesNotMatch(x.sent()[0], /budget/);
+  await x.manager.stop(x.ref);
+  assert.doesNotMatch(x.notes().join("\n"), /budget/);
+});
+
+test("an interrupted stop still hands over the notes, an explicit no-sync stop does not", async (t) => {
+  for (const [input, notes, interrupted] of [
+    [{}, 1, false],
+    [{ interrupted: true }, 1, true],
+    [{ syncContext: false }, 0, true],
+  ]) {
+    const x = await open(t);
+    x.say("We decided to ship on Friday.");
+    const result = await x.manager.stop({ ...x.ref, ...input });
+    assert.equal(x.notes().length, notes, JSON.stringify(input));
+    assert.equal(result.receipt.call.interrupted, interrupted);
+  }
+});
+
+test("without turn identities, one request's failure never settles a later request", async (t) => {
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  x.say("And the hotel.");
+  await x.ask("Check the hotel prices.");
+  assert.equal(x.state().activeDelegations, 2);
+  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 1);
+  assert.deepEqual(x.replies(), ["The agent reported an error."]);
+  x.timeline({ type: "assistant_message", text: "Hotels start at 90 euros." }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.deepEqual(x.replies(), ["The agent reported an error.", "Hotels start at 90 euros."]);
+  assert.equal(x.state().activeDelegations, 0);
+});
+
+test("an uncertain delivery is never reported as unsent", async (t) => {
+  const x = await open(t, {
+    send() {
+      throw Error("transport lost");
+    },
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  await settle(20);
+  assert.match(x.replies().at(-1), /Delivery unconfirmed\. The agent may or may not have this request/);
+  assert.doesNotMatch(x.replies().join("\n"), /Not sent/);
+});
+
+test("Brainstorm speech still in flight cannot ride on earlier Voice-mode words", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const x = await open(t);
+  x.say("Use the blue theme.");
+  await x.control({ mode: "brainstorm" });
+  x.cb.onTranscriptDelta("user", "I am not sure about");
+  await x.control({ mode: "ordinary" });
+  // The Brainstorm sentence has no final transcript yet.
+  await x.ask("Tell the agent the budget is uncertain.");
+  t.mock.timers.tick(1500);
+  await settle();
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies().at(-1), /said in Brainstorm/);
+  // An empty final for that sentence changes nothing.
+  x.say(" ");
+  await x.ask("Tell the agent the budget is uncertain.");
+  assert.equal(x.host.runCalls.length, 0);
+});
+
+test("after Brainstorm, a new sentence in Voice mode is sent even when the request arrives first", async (t) => {
+  const x = await open(t);
+  await x.control({ mode: "brainstorm" });
+  x.say("Maybe we cancel the launch.");
+  await x.control({ mode: "ordinary" });
+  x.cb.onTranscriptDelta("user", "Ask the agent to run");
+  await x.ask("Run the tests.");
+  assert.equal(x.host.runCalls.length, 0);
+  x.say("Ask the agent to run the tests.");
+  await settle();
+  assert.equal(x.task(), "Run the tests.");
+  assert.doesNotMatch(x.sent()[0], /cancel the launch/);
+});
+
+test("without turn identities, the spoken answer is not repeated in background updates and a silent turn still settles", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+  });
+  await x.control({ speaking: true });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  x.timeline({ type: "assistant_message", text: "Looking it up." }, undefined);
+  x.timeline({ type: "assistant_message", text: "The fare is 42 euros." }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  await x.host.update({ status: "idle" });
+  t.mock.timers.tick(400);
+  await settle();
+  const background = x.transport.briefings.flatMap((b) => b.history.map((h) => h.text));
+  assert.deepEqual(background, ["Looking it up."]);
+  t.mock.timers.tick(7000);
+  assert.deepEqual(x.replies(), ["The fare is 42 euros."]);
+  // A turn that ends without a message still releases its request.
+  x.say("Now book it.");
+  await x.ask("Book the fare.");
+  x.timeline(
+    { type: "tool_call", callId: "b", name: "shell", status: "completed", detail: { type: "shell" } },
+    undefined,
+  );
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 0);
+  t.mock.timers.tick(7100);
+  assert.equal(x.replies().at(-1), "The agent finished.");
+});

@@ -97,6 +97,8 @@ interface ActiveSession {
   // The latest finalized user turn, and the one the last request went out with.
   userSeq: number;
   claimed: number;
+  // The user's latest speech was private, even if it produced no turn.
+  userPrivate: boolean;
   waiting: (() => void)[];
   lastAgentReply?: { seq: number; turn: string; text: string };
   settledTurns: Map<string, TurnOutcome>;
@@ -121,11 +123,14 @@ function briefingRows(entries: TimelineEntry[], live?: ActiveSession): RawTimeli
       if (turn) turns.add(turn);
     }
   }
-  const chat = entries.filter(({ item, turnId }) => {
+  // Without turn identities, the request row itself marks where its answer starts.
+  const anonymous = new Set<number>();
+  const chat = entries.filter(({ item, turnId, seqEnd }) => {
     if (!live || item.type !== "user_message") return true;
     if (![item.messageId, item.clientMessageId].some((id) => id && live.relayMessages.has(id))) return true;
     // The timeline can also identify the turn before send() returns.
     if (turnId) turns.add(turnId);
+    else anonymous.add(seqEnd);
     return false;
   });
   // Voice speaks the final answer of a relayed turn itself. Earlier messages
@@ -133,6 +138,14 @@ function briefingRows(entries: TimelineEntry[], live?: ActiveSession): RawTimeli
   const answers = new Set<number>();
   for (const turn of turns) {
     const answer = chat.findLast((e) => e.turnId === turn && e.item.type === "assistant_message");
+    if (answer) answers.add(answer.seqEnd);
+  }
+  for (const start of anonymous) {
+    const rest = entries.filter((e) => e.seqEnd > start);
+    const next = rest.findIndex((e) => e.item.type === "user_message");
+    const answer = (next < 0 ? rest : rest.slice(0, next)).findLast(
+      (e) => e.item.type === "assistant_message",
+    );
     if (answer) answers.add(answer.seqEnd);
   }
   return chat.filter((e) => !answers.has(e.seqEnd)).map(({ seqEnd, item }) => ({ seq: seqEnd, item }));
@@ -374,6 +387,7 @@ export class VoiceSessionManager {
       updates: "milestones",
       userSeq: 0,
       claimed: 0,
+      userPrivate: false,
       waiting: [],
       captions: new Set(),
       privateCaptions: new Set(),
@@ -476,6 +490,7 @@ export class VoiceSessionManager {
       s.liveCaptionText = "";
       s.liveCaptionRole = null;
     }
+    if (role === "user") s.userPrivate = s.mode !== "ordinary" || privateCaption;
     if (text.trim()) {
       const seq = s.journal.turns.size + 1;
       const turn = {
@@ -517,7 +532,10 @@ export class VoiceSessionManager {
       return "Nothing sent. Brainstorm keeps this conversation with Voice. The user can switch to Voice mode to involve the agent.";
     // Once the request is about to go, the user's latest words are known.
     const words = sending ? s.journal.turns.get(s.id + ":" + s.userSeq) : undefined;
-    if (words?.private)
+    // The user's latest words were private and no new sentence has started
+    // in Voice mode. A request now can only come from Brainstorm speech.
+    const fresh = s.captions.has("user") && !s.privateCaptions.has("user");
+    if (sending ? s.userPrivate || s.privateCaptions.has("user") : s.userPrivate && !fresh)
       return "Nothing sent. The user's last words were said in Brainstorm and stay with Voice. They can repeat the request in Voice mode.";
     if (
       s.pendingPermissions.size &&
@@ -532,13 +550,19 @@ export class VoiceSessionManager {
     s.seen.add(d.delegationId);
     const refusal = this.refusal(s, d.prompt);
     if (refusal) {
+      s.claimed = s.userSeq;
       this.reply(s, d.delegationId, refusal);
       return;
     }
     // The request usually arrives just before the transcript of the words
     // behind it. Unless the user's turn is already the newest one, wait
     // briefly so the agent reads those words too, then send regardless.
-    if (s.userSeq > s.claimed && s.userSeq === s.journal.turns.size) {
+    if (
+      s.userSeq > s.claimed &&
+      s.userSeq === s.journal.turns.size &&
+      !s.userPrivate &&
+      !s.captions.has("user")
+    ) {
       this.relay(s, d);
       return;
     }
@@ -547,12 +571,16 @@ export class VoiceSessionManager {
       if (sent) return;
       sent = true;
       clearTimeout(timer);
+      const at = s.waiting.indexOf(send);
+      if (at >= 0) s.waiting.splice(at, 1);
       this.relay(s, d);
     };
     const timer = setTimeout(send, USER_WORDS_WAIT_MS);
     s.waiting.push(send);
   }
 
+  // A short media reconnect does not hold a request back. The request is
+  // already spoken, and the user hears the outcome once audio returns.
   private relay(s: ActiveSession, d: VoiceDelegationEvent) {
     if (!this.current(s)) return;
     // A stop in progress finishes first. The request then counts as new work.
@@ -561,11 +589,12 @@ export class VoiceSessionManager {
       return;
     }
     const refusal = this.refusal(s, d.prompt, true);
+    // Sent or refused, these words are spent. A later request waits for new ones.
+    s.claimed = s.userSeq;
     if (refusal) {
       this.reply(s, d.delegationId, refusal);
       return;
     }
-    s.claimed = s.userSeq;
     const generation = s.generation;
     const candidate = createCandidate(s.journal, "queue", d.prompt.trim(), undefined, {
       userSeq: s.journal.turns.size,
@@ -588,15 +617,26 @@ export class VoiceSessionManager {
         s.relayMessages.set(op.id, null);
         this.update(s);
         if (!this.current(s)) return;
+        if (op.status === "unknown") {
+          this.reply(
+            s,
+            d.delegationId,
+            "Delivery unconfirmed. The agent may or may not have this request. The user can check the conversation in Paseo before repeating it.",
+            op.id,
+          );
+          return;
+        }
         if (op.status !== "accepted") {
           const why =
-            s.generation !== generation
-              ? "The work was stopped while this request was on its way."
-              : s.mode !== "ordinary"
-                ? "Brainstorm was switched on."
-                : op.reason === HELD_REASON
-                  ? "The conversation was not ready."
-                  : op.reason;
+            op.status !== "held"
+              ? op.reason
+              : s.generation !== generation
+                ? "The work was stopped while this request was on its way."
+                : s.mode !== "ordinary"
+                  ? "Brainstorm was switched on."
+                  : op.reason === HELD_REASON
+                    ? "The conversation was not ready."
+                    : op.reason;
           this.reply(
             s,
             d.delegationId,
@@ -716,7 +756,7 @@ export class VoiceSessionManager {
 
   // Without turn identities, a request's answer is the last agent message
   // between its own row and the next user message.
-  private async settleUnidentified(s: ActiveSession, outcome: TurnOutcome) {
+  private async settleUnidentified(s: ActiveSession, outcome: TurnOutcome, ended = false) {
     const waiting = () =>
       [...s.active].filter(([key]) => {
         const op = s.journal.deliveries.get(key);
@@ -729,24 +769,32 @@ export class VoiceSessionManager {
     if (s.canceling) await s.canceling.done;
     if (!page || !this.current(s) || page.epoch !== s.journal.epoch) return;
     if (page.gap || page.error || page.staleCursor) return;
-    for (const [key, id] of waiting()) {
-      const op = s.journal.deliveries.get(key)!;
-      const at = page.entries.findIndex(
-        ({ item }) =>
-          item.type === "user_message" && (item.messageId === key || item.clientMessageId === key),
+    // Turns run one after another. The turn that just ended belongs to the
+    // earliest request still waiting, never to a later one.
+    const row = (key: string) =>
+      page.entries.findIndex(
+        ({ item, turnId }) =>
+          !turnId && item.type === "user_message" && (item.messageId === key || item.clientMessageId === key),
       );
-      if (at < 0 || page.entries[at].turnId) continue;
-      const rest = page.entries.slice(at + 1);
-      const next = rest.findIndex((e) => e.item.type === "user_message");
-      const answer = (next < 0 ? rest : rest.slice(0, next)).findLast(
-        (e) => e.item.type === "assistant_message",
-      );
-      if (outcome === "completed" && answer?.item.type === "assistant_message") {
-        this.rememberReply(s, key, answer.seqEnd, answer.item.text);
-        this.finish(s, op, id, "completed", answer.item.text);
-      } else if (outcome === "failed") this.finish(s, op, id, "failed", "The agent reported an error.");
-      else if (outcome === "canceled") this.finish(s, op, id, "canceled", "");
-    }
+    const [first] = waiting()
+      .map(([key, id]) => ({ key, id, at: row(key) }))
+      .filter((w) => w.at >= 0)
+      .sort((a, b) => a.at - b.at);
+    if (!first) return;
+    const op = s.journal.deliveries.get(first.key)!;
+    const rest = page.entries.slice(first.at + 1);
+    const next = rest.findIndex((e) => e.item.type === "user_message");
+    const answer = (next < 0 ? rest : rest.slice(0, next)).findLast(
+      (e) => e.item.type === "assistant_message",
+    );
+    if (outcome === "completed" && answer?.item.type === "assistant_message") {
+      this.rememberReply(s, first.key, answer.seqEnd, answer.item.text);
+      this.finish(s, op, first.id, "completed", answer.item.text);
+    } else if (outcome === "completed" && ended && next < 0 && rest.length) {
+      // The turn is over and its activity is on record, but it said nothing.
+      this.finish(s, op, first.id, "completed", "The agent finished.");
+    } else if (outcome === "failed") this.finish(s, op, first.id, "failed", "The agent reported an error.");
+    else if (outcome === "canceled") this.finish(s, op, first.id, "canceled", "");
     this.inform(s);
     this.update(s);
   }
@@ -948,14 +996,21 @@ export class VoiceSessionManager {
       );
     await sub.ready;
   }
-  async stop(input: { sessionId: string; syncContext?: boolean; agentId?: string; owner?: string }) {
+  async stop(input: {
+    sessionId: string;
+    syncContext?: boolean;
+    interrupted?: boolean;
+    agentId?: string;
+    owner?: string;
+  }) {
     const old = this.closed.get(input.sessionId);
     if (old && (!input.agentId || (input.owner === old.owner && old.agentId === input.agentId)))
       return { stopped: true, ...old.result };
     const s = this.session;
     if (input.agentId) this.assertOwner({ ...input, agentId: input.agentId });
     if (!s || s.id !== input.sessionId) throw new Error("Call expired. Check the conversation receipt.");
-    return { stopped: true, ...(await this.close(s, input.syncContext !== false)) };
+    const notes = input.syncContext !== false;
+    return { stopped: true, ...(await this.close(s, notes && !input.interrupted, notes)) };
   }
   private close(s: ActiveSession, userEnd: boolean, notes = true): Promise<CloseSummary> {
     if (s.closingPromise) return s.closingPromise;
@@ -1017,7 +1072,7 @@ export class VoiceSessionManager {
         clearTimeout(timer);
         if (j.sending.size) {
           this.finishing.set(s.id, j);
-          void work.finally(() => {
+          void Promise.allSettled([work, s.submissions]).then(() => {
             if (!j.sending.size) this.finishing.delete(s.id);
           });
         }
@@ -1177,6 +1232,8 @@ export class VoiceSessionManager {
       if (input.speaking && !was) this.inform(s, true);
     }
     if (input.mode && input.mode !== s.mode) {
+      // A sentence that is open across a mode change may hold Brainstorm speech.
+      for (const role of s.captions) s.privateCaptions.add(role);
       s.mode = input.mode;
       s.modeRevision++;
       s.speech.clearProgress();
@@ -1255,8 +1312,10 @@ export class VoiceSessionManager {
     if (!turnId) {
       this.scheduleBriefingRefresh(s);
       // A provider without turn identities still owes its answer.
+      // The host may wait for this hook before it confirms a stop.
       const settled = outcome === "completed" || outcome === "canceled" ? outcome : "failed";
-      return this.settleUnidentified(s, settled);
+      void this.settleUnidentified(s, settled, true).catch(() => {});
+      return;
     }
     const generation = s.generation;
     const page = await s.journal.handle.timeline
@@ -1443,6 +1502,8 @@ export class VoiceSessionManager {
       sendAlert();
       while (replies.size) sendReply();
       speech.hold(false, () => {});
+      // Leave the usual gap before any optional notice follows.
+      if (overdue) speech.emitted();
       return;
     }
     speech.schedule(() => {

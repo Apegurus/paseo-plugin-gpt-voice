@@ -240,7 +240,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               <SettingsSwitch
                 label="Sync discussion notes on hang-up"
                 disabled={settings.saving}
-                hint="Queue a debrief of eligible speech, including live requests. Ending in Brainstorm skips the debrief."
+                hint="When a call ends or drops, queue notes of what was said in Voice mode, including live requests. Brainstorm is never included."
                 value={draft.syncContextOnHangup}
                 onValueChange={(value) => update("syncContextOnHangup", value)}
               />

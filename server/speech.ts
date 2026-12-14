@@ -138,6 +138,7 @@ export class Speech {
     );
   }
   emitted() {
+    this.unschedule();
     this.quietAfter = Date.now() + 1800;
     this.clearProgress();
   }

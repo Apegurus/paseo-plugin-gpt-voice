@@ -1,7 +1,9 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { historyRpc, type Receipt } from "../shared/delivery";
 type Owner = { agentId: string; sessionId: string; owner: string };
-type Stop = (input: Owner & { syncContext?: false }) => Promise<{ stopped: boolean; receipt?: Receipt }>;
+type Stop = (
+  input: Owner & { syncContext?: false; interrupted?: true },
+) => Promise<{ stopped: boolean; receipt?: Receipt }>;
 import { useSyncExternalStore } from "react";
 import {
   voiceControlRpc,
@@ -78,7 +80,7 @@ export class VoiceClientStore {
   attach(client: PluginClientContext) {
     this.client = client;
     this.pageExit = onPageExit(
-      () => void this.stopActive((i) => client.rpc(voiceStopRpc, i), { syncContext: false }),
+      () => void this.stopActive((i) => client.rpc(voiceStopRpc, i), { interrupted: true }),
     );
   }
   subscribeMedia = (f: () => void) => {
@@ -248,7 +250,7 @@ export class VoiceClientStore {
     if (this.owner !== ref) return;
     const replacement = this.replacement();
     this.teardownPeerOnly();
-    void this.refreshInterrupted(ref, this.client?.rpc(voiceStopRpc, { ...ref, syncContext: false }));
+    void this.refreshInterrupted(ref, this.client?.rpc(voiceStopRpc, { ...ref, interrupted: true }));
     this.closeAutoOpenedTabs();
     this.update({
       replacement,
@@ -581,7 +583,7 @@ export class VoiceClientStore {
             error: message,
           });
           if (activeId && ref) {
-            void this.refreshInterrupted(ref, rpcStop({ ...ref, syncContext: false }));
+            void this.refreshInterrupted(ref, rpcStop({ ...ref, interrupted: true }));
           }
         },
       });
@@ -660,7 +662,7 @@ export class VoiceClientStore {
     }
   }
 
-  async stopActive(rpcStop: Stop, options?: { syncContext?: false }): Promise<void> {
+  async stopActive(rpcStop: Stop, options?: { interrupted?: true }): Promise<void> {
     const ref = this.owner;
     const attempt = (this.activeAttemptId = ++this.attemptCounter);
     const result = ref ? rpcStop({ ...ref, ...options }) : null;
@@ -710,7 +712,7 @@ export class VoiceClientStore {
   dispose(): void {
     this.activeAttemptId = ++this.attemptCounter;
     if (this.owner && this.client)
-      void this.client.rpc(voiceStopRpc, { ...this.owner, syncContext: false }).catch(() => {});
+      void this.client.rpc(voiceStopRpc, { ...this.owner, interrupted: true }).catch(() => {});
     this.pageExit?.();
     this.pageExit = undefined;
     this.closeAutoOpenedTabs();
