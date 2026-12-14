@@ -6,16 +6,17 @@ const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
 const agentId = "agent_test_1";
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-async function setup(provider = "codex", mode = "ordinary", page) {
+async function setup(provider = "codex", mode = "ordinary", hooks = {}) {
   const canceled = [],
     sent = [];
   const host = createFakePaseo({
     provider,
-    page,
+    page: hooks.page,
     send(text, opts) {
       sent.push({ text, opts });
+      return hooks.send?.(opts);
     },
-    runHandler: () => new Promise(() => {}),
+    runHandler: hooks.runHandler ?? (() => new Promise(() => {})),
   });
   const transport = createFakeTransport();
   const manager = new VoiceSessionManager(transport.adapter, {
@@ -26,6 +27,7 @@ async function setup(provider = "codex", mode = "ordinary", page) {
     canceler: {
       async cancel(id) {
         canceled.push(id);
+        if (hooks.cancel) return hooks.cancel();
         return { canceled: true, message: "Stopped" };
       },
     },
@@ -245,9 +247,9 @@ test("permission responses never swallow the next delegation before its final tr
 for (const missing of ["gap", "staleCursor", "error", "identity"]) {
   test("no false readiness on missing evidence · " + missing, async () => {
     let flag = false;
-    const x = await setup("antigravity", "ordinary", () =>
-      flag && missing !== "identity" ? { [missing]: true } : {},
-    );
+    const x = await setup("antigravity", "ordinary", {
+      page: () => (flag && missing !== "identity" ? { [missing]: true } : {}),
+    });
     await x.start();
     await x.control({ watch: true, workId: "w1", speaking: false });
     if (missing === "identity") x.timeline(tool("unattributed", { type: "write", filePath: "x.ts" }), null);
@@ -317,4 +319,153 @@ test("targeted cancel clears a correlated delivery observed before the active tu
   assert.equal(x.state().activeDelegations, 0);
   assert.equal(x.state().receipt.operations[0].execution, "canceled");
   assert.equal((await x.manager.stop(x.ref)).receipt.call.work, "idle");
+});
+
+for (const timing of ["before cancel", "during cancel", "after cancel", "after completion"]) {
+  test("canceling earlier work preserves the next answer · acceptance " + timing, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const ack = Promise.withResolvers();
+    const stop = Promise.withResolvers();
+    const x = await setup("codex", "ordinary", {
+      send: () => ack.promise,
+      cancel: () => stop.promise,
+    });
+    t.after(() => x.manager.dispose());
+    await x.start("earlier");
+    await x.control({ speaking: true });
+    x.request("Draft a short invitation.");
+    await settle();
+    const { text, opts } = x.sent[0];
+    const next = "turn-" + opts.messageId;
+    if (timing === "before cancel") {
+      ack.resolve();
+      await settle();
+    }
+    const cancel = x.manager.cancelWork(x.ref.sessionId, x.ref, "earlier");
+    await settle();
+    assert.deepEqual(x.canceled, [agentId]);
+    if (timing !== "during cancel") {
+      stop.resolve({ canceled: true, message: "Stopped" });
+      await cancel;
+    }
+    if (timing === "after completion") {
+      x.timeline({ type: "user_message", text, clientMessageId: opts.messageId }, next);
+    } else {
+      ack.resolve();
+      await settle();
+    }
+    await x.start(next);
+    const answer = "The party is Saturday.";
+    x.timeline({ type: "assistant_message", text: answer }, next);
+    await x.manager.onAgentTurnEnded(agentId, "completed", next);
+    stop.resolve({ canceled: true, message: "Stopped" });
+    assert.equal((await cancel).canceled, true);
+    ack.resolve();
+    await settle();
+    const spoken = () => x.transport.delegationContexts.filter((c) => c.channel === "speakable");
+    assert.deepEqual(spoken(), []);
+    assert.equal(x.state().lastAgentReply, answer);
+    await x.control({ speaking: false });
+    t.mock.timers.tick(1500);
+    await settle();
+    assert.deepEqual(spoken(), [{ id: "d1", channel: "speakable", text: answer }]);
+    // Late or repeated hooks must not replace the answer or speak a second time.
+    await x.manager.onAgentTurnEnded(agentId, "completed", next);
+    x.timeline({ type: "assistant_message", text: "Stale response." }, "earlier");
+    await x.manager.onAgentTurnEnded(agentId, "completed", "earlier");
+    t.mock.timers.tick(4000);
+    await settle();
+    assert.equal(x.state().lastAgentReply, answer);
+    assert.equal(spoken().length, 1);
+    assert.equal(x.sent.length, 1);
+    assert.equal(x.state().activeDelegations, 0);
+    assert.equal(x.state().receipt.operations[0].execution, "completed");
+    assert.doesNotMatch(JSON.stringify(x.transport.briefings), /party is Saturday/);
+  });
+}
+
+test("a late acceptance on the canceled turn cannot revive its answer", async (t) => {
+  const ack = Promise.withResolvers();
+  const x = await setup("codex", "ordinary", {
+    send: () => ack.promise,
+    runHandler: () => ({ status: "idle", reply: "Stale response." }),
+  });
+  t.after(() => x.manager.dispose());
+  x.request("Draft a short invitation.");
+  await settle();
+  const workId = "turn-" + x.sent[0].opts.messageId;
+  await x.start(workId);
+  assert.equal((await x.manager.cancelWork(x.ref.sessionId, x.ref, workId)).canceled, true);
+  ack.resolve();
+  await settle();
+  x.timeline({ type: "assistant_message", text: "Stale response." }, workId);
+  await x.manager.onAgentTurnEnded(agentId, "completed", workId);
+  assert.equal(x.state().receipt.operations[0].execution, "canceled");
+  assert.equal(x.state().activeDelegations, 0);
+  assert.equal(x.state().activity.outcome, "canceled");
+  assert.ok(!x.state().lastAgentReply);
+  assert.ok(!x.transport.delegationContexts.some((c) => c.channel === "speakable"));
+});
+
+for (const canceled of [true, false]) {
+  test(
+    "a completion during its own cancellation waits for " + (canceled ? "success" : "failure"),
+    async (t) => {
+      const stop = Promise.withResolvers();
+      const result = Promise.withResolvers();
+      const x = await setup("codex", "ordinary", {
+        runHandler: () => result.promise,
+        cancel: () => stop.promise,
+      });
+      t.after(() => x.manager.dispose());
+      x.request("Prepare the itinerary.");
+      await settle();
+      const turn = "turn-" + x.sent[0].opts.messageId;
+      await x.start(turn);
+      const cancel = x.manager.cancelWork(x.ref.sessionId, x.ref, turn);
+      await settle();
+      const reply = "The tour starts at noon.";
+      result.resolve({ status: "idle", reply });
+      await settle();
+      // Paseo must be able to finish the hook before its stop command returns.
+      await x.manager.onAgentTurnEnded(agentId, "completed", turn);
+      const answers = () =>
+        x.transport.delegationContexts.filter((c) => c.channel === "speakable").map((c) => c.text);
+      assert.deepEqual(answers(), []);
+      stop.resolve({ canceled, message: canceled ? "Stopped" : "Already finished" });
+      await cancel;
+      await settle();
+      assert.deepEqual(answers(), canceled ? [] : [reply]);
+      assert.equal(x.state().receipt.operations[0].execution, canceled ? "canceled" : "completed");
+      assert.equal(x.state().activeDelegations, 0);
+    },
+  );
+}
+
+test("a delayed stop cannot clear a newer turn's watch or start an unsent request", async (t) => {
+  const stop = Promise.withResolvers();
+  const ack = Promise.withResolvers();
+  const x = await setup("codex", "ordinary", {
+    send: () => ack.promise,
+    cancel: () => stop.promise,
+  });
+  t.after(() => x.manager.dispose());
+  await x.start("earlier");
+  x.request("Write an outline.");
+  x.request("Draft the final report.");
+  await settle();
+  const cancel = x.manager.cancelWork(x.ref.sessionId, x.ref, "earlier");
+  await settle();
+  ack.resolve();
+  await settle();
+  const next = "turn-" + x.sent[0].opts.messageId;
+  await x.start(next);
+  await x.control({ watch: true, workId: next });
+  stop.resolve({ canceled: true, message: "Stopped" });
+  await cancel;
+  assert.equal(x.state().workState, "working");
+  assert.equal(x.state().activity.id, next);
+  assert.equal(x.state().activity.watching, true);
+  assert.equal(x.sent.length, 1);
+  assert.equal(x.state().receipt.operations[0].status, "held");
 });

@@ -43,6 +43,8 @@ import { createCandidate, dispatch, Reviews } from "./delivery";
 import type { CallRef, ReviewInput, Receipt, Delivery, Turn } from "../shared/delivery";
 
 type Mode = VoiceSessionSnapshot["mode"];
+type TurnOutcome = "completed" | "failed" | "canceled";
+type PendingRelay = { end?: { turnId: string; outcome: TurnOutcome; reply: string } };
 interface CloseSummary {
   contextSynced: boolean;
   unsyncedTurns: number;
@@ -83,9 +85,10 @@ interface ActiveSession {
   modeRevision: number;
   seen: Set<string>;
   submissions: Promise<void>;
-  canceling: boolean;
+  canceling?: { workId?: string; done: Promise<void> };
+  cancelAllAt: number;
   active: Map<string, string>;
-  relayMessages: Set<string>;
+  relayMessages: Map<string, PendingRelay | null>;
   speech: Speech;
   syncAtStart: boolean;
   activity: Activity;
@@ -97,7 +100,7 @@ interface ActiveSession {
   latestUser?: Turn;
   handoffsPaused?: boolean;
   lastAgentReply?: { seq: number; turn: string; text: string };
-  repliedTurns: Map<string, "completed" | "failed">;
+  settledTurns: Map<string, TurnOutcome>;
   awaitingPrivateSpeech?: boolean;
   blockedSignals: { prompt: string; until: number; permission: boolean }[];
   claimed?: number;
@@ -108,7 +111,8 @@ interface ActiveSession {
   deadline: number;
   degraded: boolean;
 }
-type TimelineEntry = Awaited<ReturnType<Handle["timeline"]["refetch"]>>["entries"][number];
+type TimelinePage = Awaited<ReturnType<Handle["timeline"]["refetch"]>>;
+type TimelineEntry = TimelinePage["entries"][number];
 
 // The live delegation already carries the request and owns its reply. Filter
 // before budgeting so neither can return through history or an updated outline.
@@ -117,8 +121,8 @@ function briefingRows(entries: TimelineEntry[], live?: ActiveSession): RawTimeli
   const turns = new Set<string>();
   if (live) {
     // The original request may already be outside the fetched page.
-    for (const id of live.relayMessages) {
-      const turn = live.journal.deliveries.get(id)?.turnId;
+    for (const [id, pending] of live.relayMessages) {
+      const turn = pending?.end?.turnId ?? live.journal.deliveries.get(id)?.turnId;
       if (turn) turns.add(turn);
     }
   }
@@ -323,11 +327,11 @@ export class VoiceSessionManager {
         generation: 0,
         modeRevision: 0,
         seen: new Set(),
-        repliedTurns: new Map(),
+        settledTurns: new Map(),
         submissions: Promise.resolve(),
-        canceling: false,
+        cancelAllAt: 0,
         active: new Map(),
-        relayMessages: new Set(),
+        relayMessages: new Map(),
         deadline: Infinity,
         degraded: false,
         syncAtStart: settings.syncContextOnHangup,
@@ -776,18 +780,30 @@ export class VoiceSessionManager {
     };
     // Keep a single source of identity across acknowledgement, playback and
     // cancellation. A later manual retry or reconciliation has no live relay.
-    s.relayMessages.add(op.id);
+    const pending: PendingRelay = {};
+    s.relayMessages.set(op.id, pending);
     s.submissions = dispatch(s.journal, candidate, allowed, s.submissions)
       .then(() => {
+        s.relayMessages.set(op.id, null);
         this.update(s);
-        if (!this.current(s) || s.generation !== generation) return;
+        // A targeted cancel invalidates preflight. Keep following a different
+        // turn that Paseo has already accepted.
+        if (!this.current(s) || generation < s.cancelAllAt) return;
         if (op.status !== "accepted") {
+          if (s.generation !== generation) return;
           this.reply(s, d.delegationId, "No confirmed handoff. " + op.reason, op.id);
           return;
         }
         if (s.lastError === RESUME_MISSED) s.lastError = null;
         s.missedResume = undefined;
         s.active.set(op.id, d.delegationId);
+        if (pending.end) {
+          const { turnId, outcome, reply } = pending.end;
+          op.turnId = turnId;
+          this.finish(s, op, d.delegationId, outcome, reply);
+          this.update(s);
+          return;
+        }
         if (!s.degraded)
           s.transport?.sendDelegationContext(
             d.delegationId,
@@ -807,9 +823,14 @@ export class VoiceSessionManager {
     this.update(s);
   }
 
+  private cancelBarrier(s: ActiveSession, turnId: string) {
+    const cancel = s.canceling;
+    return cancel && (!cancel.workId || cancel.workId === turnId) ? cancel.done : undefined;
+  }
+
   private async follow(s: ActiveSession, op: Delivery, id: string) {
     // Mode switches block new sends. They do not cancel already accepted work.
-    const valid = () => this.current(s) && !s.canceling && s.active.has(op.id);
+    const valid = () => this.current(s) && s.active.has(op.id);
     if (!valid()) return;
     const h = s.journal.handle;
     const page = await h.timeline.refetch({ direction: "tail", projection: "projected", limit: 120 });
@@ -825,7 +846,7 @@ export class VoiceSessionManager {
       return;
     }
     op.turnId = row.turnId;
-    const answered = s.repliedTurns.get(row.turnId);
+    const answered = s.settledTurns.get(row.turnId);
     if (answered) {
       this.finish(s, op, id, answered, "");
       this.update(s);
@@ -843,6 +864,8 @@ export class VoiceSessionManager {
       if (!valid() || result.status === "permission") return;
       if (result.status === "timeout") continue;
       const tail = await h.timeline.refetch({ direction: "tail", projection: "projected", limit: 120 });
+      const cancel = this.cancelBarrier(s, row.turnId);
+      if (cancel) await cancel;
       if (!valid() || tail.epoch !== page.epoch) return;
       if (tail.gap || tail.error || tail.staleCursor) {
         s.activity.gap();
@@ -889,13 +912,7 @@ export class VoiceSessionManager {
     return last.text;
   }
 
-  private finish(
-    s: ActiveSession,
-    op: Delivery,
-    id: string,
-    outcome: "completed" | "canceled" | "failed",
-    reply: string,
-  ) {
+  private finish(s: ActiveSession, op: Delivery, id: string, outcome: TurnOutcome, reply: string) {
     if (!s.active.delete(op.id)) return;
     if (
       !s.active.size &&
@@ -907,9 +924,12 @@ export class VoiceSessionManager {
     void s.journal.save(op);
     // Paseo can group several user messages in one turn. Record every
     // delivery, but announce that turn's answer just once.
-    if (outcome === "canceled") return;
     const turn = op.turnId ?? op.id;
-    if (s.repliedTurns.has(turn)) {
+    if (outcome === "canceled") {
+      s.settledTurns.set(turn, outcome);
+      return;
+    }
+    if (s.settledTurns.has(turn)) {
       s.transport?.sendDelegationContext(
         id,
         "commentary",
@@ -917,7 +937,7 @@ export class VoiceSessionManager {
       );
       return;
     }
-    s.repliedTurns.set(turn, outcome);
+    s.settledTurns.set(turn, outcome);
     if (s.activity.state.id === turn) s.speech.clearProgress();
     const text =
       boundSidebandContextText(redactVoiceText(reply)) || "The agent finished without a public answer.";
@@ -964,7 +984,7 @@ export class VoiceSessionManager {
       if (
         (event.type === "turn_started" || event.type === "timeline") &&
         event.turnId &&
-        (s.repliedTurns.has(event.turnId) ||
+        (s.settledTurns.has(event.turnId) ||
           (s.activity.state.outcome && event.turnId === s.activity.state.id))
       )
         return;
@@ -1028,7 +1048,7 @@ export class VoiceSessionManager {
           a.availableModes.find((m) => m.id === a.currentModeId)?.label ?? a.currentModeId ?? null;
         if (a.pendingPermissions.length && !s.pendingPermissions.size) this.boundary(s);
         s.pendingPermissions = new Map(a.pendingPermissions.map((p) => [p.id, approval(p)]));
-        const stale = a.activeTurn && s.repliedTurns.has(a.activeTurn.turnId);
+        const stale = a.activeTurn && s.settledTurns.has(a.activeTurn.turnId);
         // An older turn's final upsert cannot demote newer confirmed work.
         if (
           stale &&
@@ -1166,7 +1186,8 @@ export class VoiceSessionManager {
     if (!s || s.id !== sessionId || !this.live(s) || s.canceling)
       return { canceled: false, message: "No active voice call." };
     this.boundary(s);
-    s.canceling = true;
+    let release!: () => void;
+    s.canceling = { workId, done: new Promise<void>((resolve) => (release = resolve)) };
     try {
       if (ref) {
         const agent = (await s.journal.handle.refresh())?.agent;
@@ -1184,6 +1205,11 @@ export class VoiceSessionManager {
       const result = await this.canceler.cancel(s.agentId);
       if (result.canceled) {
         s.generation++;
+        if (workId) s.settledTurns.set(workId, "canceled");
+        else {
+          s.cancelAllAt = s.generation;
+          s.active.clear();
+        }
         for (const op of s.journal.deliveries.values()) {
           if (
             !workId ||
@@ -1196,16 +1222,18 @@ export class VoiceSessionManager {
           s.active.delete(op.id);
           void s.journal.save(op);
         }
-        if (!workId) s.active.clear();
-        s.speech.clearProgress();
-        s.activity.watch(false);
-        if (workId) s.activity.end(workId, "canceled");
-        s.workState = "idle";
+        if (!workId || s.activity.state.id === workId) {
+          s.speech.clearProgress();
+          s.activity.watch(false);
+          if (workId) s.activity.end(workId, "canceled");
+          s.workState = "idle";
+        }
         this.update(s);
       }
       return result;
     } finally {
-      s.canceling = false;
+      s.canceling = undefined;
+      release();
     }
   }
   private async load(paseo: PaseoApi, input: CallRef) {
@@ -1360,12 +1388,24 @@ export class VoiceSessionManager {
   }
   async onAgentTurnEnded(agentId: string, outcome: string, turnId?: string | null) {
     const s = this.session;
-    if (!s || s.agentId !== agentId || !this.current(s) || s.canceling) return;
+    if (!s || s.agentId !== agentId || !this.current(s)) return;
     if (!turnId) return this.scheduleBriefingRefresh(s);
+    const generation = s.generation;
     const page = await s.journal.handle.timeline
       .refetch({ direction: "tail", limit: 120, wholeTurns: true, projection: "projected" })
       .catch(() => null);
-    if (!this.current(s) || s.canceling) return;
+    // The host may be waiting for this hook to return before confirming
+    // cancellation. Defer only the affected turn and release the hook now.
+    const apply = () => {
+      if (this.current(s) && generation >= s.cancelAllAt) this.applyTurnEnd(s, turnId, outcome, page);
+    };
+    const cancel = this.cancelBarrier(s, turnId);
+    if (cancel) void cancel.then(apply).catch(() => {});
+    else apply();
+  }
+
+  private applyTurnEnd(s: ActiveSession, turnId: string, outcome: string, page: TimelinePage | null) {
+    if (s.settledTurns.get(turnId) === "canceled") outcome = "canceled";
     if (!page || s.journal.epoch !== page.epoch || page.gap || page.staleCursor || page.error) {
       if (s.activity.state.id === turnId) {
         s.activity.gap();
@@ -1397,8 +1437,10 @@ export class VoiceSessionManager {
       }
     }
     this.scheduleBriefingRefresh(s);
+    const execution = outcome === "completed" ? "completed" : outcome === "canceled" ? "canceled" : "failed";
+    const reply = execution === "failed" ? "The task failed." : (finalReply ?? "The agent finished.");
     for (const op of s.journal.deliveries.values()) {
-      if (op.purpose !== "request" || op.status !== "accepted" || s.active.has(op.id)) continue;
+      if (op.purpose !== "request") continue;
       if (
         !entries.some(
           ({ item }) =>
@@ -1406,27 +1448,24 @@ export class VoiceSessionManager {
         )
       )
         continue;
-      op.execution = outcome === "completed" ? "completed" : outcome === "canceled" ? "canceled" : "failed";
-      void s.journal.save(op);
-      this.update(s);
-    }
-    for (const [key, id] of s.active) {
-      if (
-        !entries.some(
-          ({ item }) =>
-            item.type === "user_message" && (item.messageId === key || item.clientMessageId === key),
-        )
-      )
+      // An early result belongs to this message only. Wait for acceptance.
+      const pending = s.relayMessages.get(op.id);
+      if (pending) {
+        pending.end ??= {
+          turnId,
+          outcome: execution,
+          reply: boundSidebandContextText(redactVoiceText(reply)),
+        };
         continue;
-      const op = s.journal.deliveries.get(key)!;
+      }
+      if (op.status !== "accepted") continue;
       op.turnId = turnId;
-      this.finish(
-        s,
-        op,
-        id,
-        outcome === "failed" ? "failed" : outcome === "canceled" ? "canceled" : "completed",
-        outcome === "failed" ? "The task failed." : (finalReply ?? "The agent finished."),
-      );
+      const id = s.active.get(op.id);
+      if (id !== undefined) this.finish(s, op, id, execution, reply);
+      else if (op.execution !== execution) {
+        op.execution = execution;
+        void s.journal.save(op);
+      }
     }
     this.inform(s);
     this.update(s);

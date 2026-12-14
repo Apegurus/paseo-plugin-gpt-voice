@@ -518,7 +518,7 @@ test("one proposal can span multiple anonymous fragments", async (t) => {
   const x = await open(t);
   await x.start();
   for (const text of ["I'll", " keep", " the old code."]) x.timeline({ type: "assistant_message", text });
-  assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /existing peer muted/);
+  assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /old code/);
   x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /I'll keep the old code\./);
