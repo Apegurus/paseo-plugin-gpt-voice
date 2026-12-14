@@ -466,6 +466,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     let bodyCanceled = 0;
     let refreshCount = 0;
 
+    let socket;
+    const finals = [];
     class FakeWs extends EventEmitter {
       static CONNECTING = 0;
       static OPEN = 1;
@@ -474,6 +476,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       sent = [];
       constructor(url, opts) {
         super();
+        socket = this;
         this.url = url;
         this.opts = opts;
         queueMicrotask(() => {
@@ -546,7 +549,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       ],
       callbacks: {
         onTranscriptDelta() {},
-        onTranscriptDone() {},
+        onTranscriptDone(role, text) { finals.push([role, text]); },
         onDelegation() {},
         onError() {},
         onClosed() {},
@@ -556,6 +559,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(refreshCount, 1);
     assert.equal(bodyCanceled, 2);
     assert.equal(session.callId, "rtc_ok_99");
+    socket.emit("message", JSON.stringify({ type: "turn.done", turn: { role: "user", transcript: " " } }));
+    assert.deepEqual(finals, [["user", ""]]);
     assert.equal(session.seed.count,1);assert.equal(session.seed.trimmed,1);
     session.close();
 

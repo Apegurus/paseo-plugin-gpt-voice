@@ -1,5 +1,5 @@
 import { Activity, approval, fact } from "./activity";
-import { matchesSpeech, permissionReply, queryKind } from "./routing";
+import { blockedSpeech, matchesSpeech, permissionReply, queryKind } from "./routing";
 import type { Approval } from "../shared/activity";
 import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -92,6 +92,8 @@ interface ActiveSession {
   lastNotice?: string;
   facts?: string;
   pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout> };
+  latestUser?: Turn;
+  blockedSignals: { prompt: string; until: number; permission: boolean }[];
   claimed?: number;
   boundary: number;
   captions: Set<Turn["role"]>;
@@ -298,6 +300,7 @@ export class VoiceSessionManager {
         boundary: 0,
         captions: new Set(),
         privateCaptions: new Set(),
+        blockedSignals: [],
       };
       if (agent.activeTurn) active.activity.start(agent.activeTurn.turnId, agent.activeTurn.startedAt);
       this.session = s = active;
@@ -393,7 +396,29 @@ export class VoiceSessionManager {
     });
   }
   private turn(s: ActiveSession, role: "user" | "assistant", text: string) {
-    if (this.session !== s || s.status !== "live" || !text.trim()) return;
+    if (this.session !== s || s.status !== "live") return;
+    // The microphone and playback transcripts finalize independently. A spoken
+    // acknowledgement is never the end of the user's pending utterance.
+    const pending = role === "user" ? this.takePending(s) : undefined;
+    const privateCaption = s.privateCaptions.delete(role);
+    s.captions.delete(role);
+    if (s.liveCaptionRole === role) {
+      s.liveCaptionText = "";
+      s.liveCaptionRole = null;
+    }
+    const blocked =
+      role === "user" &&
+      s.blockedSignals
+        .splice(0)
+        .some(
+          (signal) => signal.until >= Date.now() && blockedSpeech(text, signal.prompt, signal.permission),
+        );
+    if (!text.trim()) {
+      if (role === "user") s.latestUser = undefined;
+      if (pending) this.unmatched(s, pending);
+      this.update(s);
+      return;
+    }
     const question = role === "user" ? queryKind(text) : undefined;
     if (question === "watch") s.activity.watch(true);
     if (question && s.activity.canAnswer(question)) this.inform(s, question);
@@ -408,27 +433,22 @@ export class VoiceSessionManager {
       private:
         s.mode !== "ordinary" ||
         !this.live(s) ||
-        s.privateCaptions.has(role) ||
+        privateCaption ||
+        blocked ||
         s.pendingPermissions.size > 0 ||
         (role === "user" && permissionReply(text)) ||
         scrubVoiceText(text) !== text,
       pinned: false,
       bookmarked: false,
     };
-    s.privateCaptions.delete(role);
-    s.captions.delete(role);
-    if (s.liveCaptionRole === role) {
-      s.liveCaptionText = "";
-      s.liveCaptionRole = null;
-    }
+    if (role === "user") s.latestUser = turn;
     void s.journal.append(turn).then(() => {
       if (s.journal.failed) this.update(s);
     });
     this.emit(s, { type: "transcript_done", sessionId: s.id, agentId: s.agentId, entry: turn });
     this.update(s);
-    const pending = this.takePending(s);
     if (pending) {
-      if (role === "user" && matchesSpeech(turn.text, pending.prompt)) this.relay(s, pending, turn);
+      if (matchesSpeech(turn.text, pending.prompt)) this.relay(s, pending, turn);
       else this.unmatched(s, pending);
     }
   }
@@ -448,29 +468,39 @@ export class VoiceSessionManager {
     );
   }
 
+  // An actual partial caption keeps its privacy flag through the next final.
+  // A signal alone can only protect matching late speech in the pairing window.
+  private protectLateSpeech(s: ActiveSession, prompt: string, permission = false) {
+    if (s.captions.has("user")) {
+      s.privateCaptions.add("user");
+      return;
+    }
+    s.blockedSignals.push({ prompt, permission, until: Date.now() + SPEECH_WINDOW_MS });
+    if (s.blockedSignals.length > 8) s.blockedSignals.shift();
+  }
+
   private boundary(s: ActiveSession) {
     s.boundary = s.journal.turns.size;
     for (const role of s.captions) s.privateCaptions.add(role);
-    if (this.takePending(s)) s.privateCaptions.add("user");
+    const pending = this.takePending(s);
+    if (pending) {
+      this.protectLateSpeech(s, pending.prompt);
+      this.reply(s, pending.delegationId, "Nothing sent. The call changed before the request was complete.");
+    }
   }
 
   private delegate(s: ActiveSession, d: VoiceDelegationEvent) {
     if (this.session !== s || s.status !== "live" || s.seen.has(d.delegationId)) return;
     s.seen.add(d.delegationId);
-    const last = s.journal.turns.get(s.id + ":" + s.journal.turns.size);
-    const adjacent = last?.role === "user" && !s.captions.has("user") && matchesSpeech(last.text, d.prompt);
-    if (
-      !this.live(s) ||
-      s.mode !== "ordinary" ||
-      s.canceling ||
-      s.pendingPermissions.size ||
-      permissionReply(d.prompt)
-    ) {
-      if (!adjacent) s.privateCaptions.add("user");
+    const last = s.latestUser;
+    const adjacent = last && !s.captions.has("user") && matchesSpeech(last.text, d.prompt);
+    const permission = s.pendingPermissions.size > 0 || permissionReply(d.prompt);
+    if (!this.live(s) || s.mode !== "ordinary" || s.canceling || permission) {
+      if (!adjacent) this.protectLateSpeech(s, d.prompt, permission);
       this.reply(
         s,
         d.delegationId,
-        s.pendingPermissions.size || permissionReply(d.prompt)
+        permission
           ? "Nothing sent. Use the permission card in Paseo."
           : "Nothing sent. This call is not accepting agent requests.",
       );
@@ -483,7 +513,7 @@ export class VoiceSessionManager {
       return;
     }
     // The usual wire order is delegation.created followed by turn.done.
-    // Collapse split proposals, never wait through another turn or a call boundary.
+    // Collapse split proposals, never wait through another user turn or a call boundary.
     if (s.pending) {
       s.transport?.sendDelegationContext(
         d.delegationId,
@@ -524,7 +554,7 @@ export class VoiceSessionManager {
       return;
     }
     const generation = s.generation;
-    const candidate = createCandidate(s.journal, "queue", turn.text, undefined, "live");
+    const candidate = createCandidate(s.journal, "queue", turn.text, undefined, { userSeq: turn.seq });
     const op = candidate.delivery;
     // Manual sends, discards and older unresolved requests also own their sources.
     if (op.source !== turn.id) {
@@ -778,7 +808,11 @@ export class VoiceSessionManager {
     const j = s.journal;
     const reachedLive = s.status === "live";
     const sync = userEnd && s.syncAtStart && this.live(s) && s.mode === "ordinary";
-    j.call.syncHeld = userEnd && s.syncAtStart && !sync;
+    j.call.syncHeld =
+      userEnd &&
+      s.syncAtStart &&
+      !sync &&
+      j.view(true).some((t) => t.role === "user" && !t.manual && !t.held && t.offset < t.text.length);
     j.call.ended = new Date().toISOString();
     j.call.interrupted = !userEnd;
     j.call.incomplete = !!s.captions.size || !!s.pending;
@@ -804,14 +838,12 @@ export class VoiceSessionManager {
           const candidate = createCandidate(j, "queue", undefined, undefined, "debrief");
           const allowed = async () =>
             !this.disposed && (await this.readSettings()).syncContextOnHangup && !j.retired;
-          if (
-            candidate.delivery.included.some((span) => j.turns.get(span.id)?.role === "user") &&
-            (await allowed().catch(() => false))
-          ) {
+          const eligible = candidate.delivery.included.some((span) => j.turns.get(span.id)?.role === "user");
+          if (eligible && (await allowed().catch(() => false))) {
             await j.save(candidate.delivery);
             await dispatch(j, candidate, allowed);
             contextSynced = candidate.delivery.status === "accepted";
-          } else if (j.turns.size) j.call.syncHeld = true;
+          } else if (eligible) j.call.syncHeld = true;
         }
         if (reachedLive || j.call.firstSeq || j.turns.size || j.deliveries.size) await j.saveCall();
         if (j.sending.size) {
@@ -976,8 +1008,8 @@ export class VoiceSessionManager {
     }
     if (input.concise !== undefined) s.concise = input.concise;
     if (input.degraded !== undefined && s.degraded !== input.degraded) {
-      if (input.degraded) this.boundary(s);
       s.degraded = input.degraded;
+      if (s.degraded) this.boundary(s);
       if (!s.degraded) {
         for (const [id, { text, reviewId }] of s.pendingResults) {
           s.pendingResults.delete(id);

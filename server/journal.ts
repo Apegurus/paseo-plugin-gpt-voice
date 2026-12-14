@@ -173,6 +173,7 @@ export class Journal {
     return [...turns.values()].sort((a, b) => a.seq - b.seq);
   }
   receipt(compact = false): Receipt {
+    const turns = this.view();
     const operations = [...this.deliveries.values()].map((op) =>
       !this.call.ended && this.sending.has(op.id) && op.status === "held"
         ? { ...op, status: "submitting" as const, reason: "Preparing to send." }
@@ -183,7 +184,8 @@ export class Journal {
       revision: this.revision,
       total: this.turns.size,
       unavailable: this.failed || this.retired,
-      pending: this.view().filter((t) => t.offset < t.text.length).length,
+      hasUserSpeech: turns.some((t) => t.role === "user"),
+      pending: turns.filter((t) => t.offset < t.text.length).length,
       drafts: operations.filter((o) => o.status === "held" || o.status === "rejected").length,
       uncertain: operations.filter(
         (o) => (o.status === "submitting" && !!this.call.ended) || o.status === "unknown",

@@ -12,20 +12,19 @@ export function createCandidate(
   mode: Mode,
   request?: string,
   ids?: string[],
-  origin?: Delivery["origin"],
+  automatic?: "debrief" | { userSeq: number },
 ): Candidate {
-  const debrief = origin === "debrief";
-  const available = j.view(debrief).filter((t) => !t.held && t.offset < t.text.length);
+  const debrief = automatic === "debrief";
+  // A spoken preamble may have finalized after the user turn. Only include
+  // context up to that user turn, and still require an exact eligible source.
+  const end = typeof automatic === "object" ? automatic.userSeq : j.turns.size;
+  const available = j.view(debrief).filter((t) => t.seq <= end && !t.held && t.offset < t.text.length);
   const selected = available.filter((t) => (ids ? ids.includes(t.id) : !t.manual));
   if (ids && new Set(ids).size !== selected.length) throw new Error(changed);
   const latest = selected.at(-1);
   // Only the adjacent, exact instruction can stand in for this single turn.
   const source =
-    request &&
-    latest?.role === "user" &&
-    latest.seq === j.turns.size &&
-    latest.offset === 0 &&
-    latest.text === request
+    request && latest?.role === "user" && latest.seq === end && latest.offset === 0 && latest.text === request
       ? latest.id
       : undefined;
   const formatted = composeDelivery(
@@ -40,7 +39,7 @@ export function createCandidate(
       id: messageId(!request),
       at: new Date().toISOString(),
       purpose: request ? "request" : "sync",
-      origin,
+      origin: debrief ? "debrief" : automatic ? "live" : undefined,
       status: "held",
       execution: "unknown",
       preview: formatted.preview,

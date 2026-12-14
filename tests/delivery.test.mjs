@@ -622,3 +622,27 @@ test("in-flight Voice sends never offer recovery or retry while waiting for the 
   assert.equal(result.receipt.drafts + result.receipt.uncertain, 0);
   assert.equal(x.host.runCalls.length, 2);
 });
+
+test("no debrief warning when there was no user speech or everything was accounted for", async () => {
+  for (const method of ["assistant", "discard", "manual"]) {
+    const x = await setup();
+    if (method === "assistant") x.cb.onTranscriptDone("assistant", "Hi there.");
+    else {
+      x.cb.onTranscriptDone("user", "A note.");
+      const initial = await x.history();
+      const input = { ...x.ref, revision: initial.receipt.revision };
+      const review = (action) => x.manager.review(x.host.api, { ...input, action });
+      const ids = [initial.turns[0].id];
+      if (method === "discard") await review({ type: "discard", ids });
+      else {
+        const { preview } = await review({ type: "preview", ids });
+        await review({ type: "send", previewId: preview.id, text: preview.text });
+      }
+    }
+    const result = await x.stop();
+    assert.equal(result.contextSynced, false);
+    assert.ok(!result.receipt.call.syncHeld, method);
+    assert.equal(result.receipt.hasUserSpeech, method !== "assistant");
+    assert.equal(x.host.sentMessages.length, method === "manual" ? 1 : 0);
+  }
+});

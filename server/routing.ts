@@ -51,9 +51,13 @@ export function queryKind(text: string) {
 }
 export type Question = ReturnType<typeof queryKind>;
 
-export function permissionReply(text: string) {
+export function permissionReply(text: string, pending = false) {
   const t = words(text);
   return (
+    (pending &&
+      /^(?:yes|sure|no|ok(?:ay)?|go ahead|do it|proceed|sí|si|vale|dale|adelante|de acuerdo|correcto|claro|continúa|hazlo|aprobado|autorizo|denegado|acepto|confirmo)(?:,? (?:please|go ahead|do it|proceed|adelante|hazlo))?$/u.test(
+        t,
+      )) ||
     /^(?:aprueba|autoriza|permite|rechaza|deniega)(?: (?:ese |esa |este |esta |el |la )?(?:permiso|solicitud|acción|comando))?$/u.test(
       t,
     ) ||
@@ -70,17 +74,32 @@ export function matchesSpeech(speech: string, prompt: string) {
     text
       .normalize("NFC")
       .toLowerCase()
+      .replace(/[.,!?¿¡…，、。！？،;:；：]/gu, " ")
       .trim()
-      .replace(/\s+/gu, " ")
-      .replace(/[.?!。？！]+$/u, "");
+      .replace(/\s+/gu, " ");
   const full = clean(speech);
   const part = clean(prompt);
   if (!/[\p{L}\p{N}]/u.test(part)) return false;
   if (full === part) return true;
   // Accept a whole prefix or suffix, never a few letters inside an unrelated word.
-  const separator = /[\s\p{P}]/u;
+  const unspaced = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+  const boundary = (outside: string, inside: string) =>
+    /[\s\p{P}]/u.test(outside) || (part.length >= 2 && unspaced.test(outside) && unspaced.test(inside));
   return (
-    (full.startsWith(part) && separator.test(full[part.length])) ||
-    (full.endsWith(part) && separator.test(full[full.length - part.length - 1]))
+    (full.startsWith(part) && boundary(full[part.length], part[part.length - 1])) ||
+    (full.endsWith(part) && boundary(full[full.length - part.length - 1], part[0]))
+  );
+}
+
+// Privacy matching may recognize a rephrased late signal. Never use these
+// looser comparisons to authorize a live request.
+export function blockedSpeech(speech: string, prompt: string, permission: boolean) {
+  const request = words(prompt).replace(/^the user (?:wants|asked) you to /, "");
+  const answer = words(speech).replace(/,? please$/, "");
+  return (
+    matchesSpeech(speech, prompt) ||
+    matchesSpeech(request, answer) ||
+    matchesSpeech(answer, request) ||
+    (permission && permissionReply(speech, true))
   );
 }

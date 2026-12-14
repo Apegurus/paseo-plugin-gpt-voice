@@ -72,6 +72,7 @@ export const receiptSchema = z.object({
   revision: z.number().int(),
   total: z.number().int(),
   pending: z.number().int(),
+  hasUserSpeech: z.boolean().optional(),
   drafts: z.number().int(),
   uncertain: z.number().int(),
   unavailable: z.boolean(),

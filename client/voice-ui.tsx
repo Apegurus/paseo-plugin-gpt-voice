@@ -518,7 +518,7 @@ function VoiceSurface({
     receipt.call.syncHeld ||
     (last?.origin === "debrief" && (last.omitted.length > 0 || last.partial > 0)) ||
     receipt.unavailable ||
-    receipt.pending > 0 ||
+    (receipt.pending > 0 && receipt.hasUserSpeech !== false) ||
     receipt.drafts > 0 ||
     receipt.uncertain > 0 ||
     receipt.call.work === "unknown";

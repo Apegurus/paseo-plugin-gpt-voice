@@ -226,7 +226,8 @@ function parseSidebandMessage(raw: string, callbacks: VoiceTransportCallbacks): 
     const turn = msg.turn as { role?: unknown; transcript?: unknown } | undefined;
     const role = turn?.role === "user" || turn?.role === "assistant" ? turn.role : null;
     const text = typeof turn?.transcript === "string" ? turn.transcript.trim() : "";
-    if (role && text) {
+    // An empty final still closes a partial caption. Never create an empty turn.
+    if (role) {
       callbacks.onTranscriptDone(role, text);
     }
     return;

@@ -595,3 +595,118 @@ test("mode changes keep the answer to an already accepted message", async (t) =>
   await x.manager.stop(x.ref);
   assert.doesNotMatch(x.host.sentMessages[0].text, /Private idea/);
 });
+
+test("an assistant preamble between the delegation and user transcript never consumes the request", async (t) => {
+  for (const speechFirst of [true, false]) {
+    const x = await open(t);
+    const prompt = "Check the files, then summarize them.";
+    if (speechFirst) x.say(prompt);
+    else await x.ask(prompt);
+    x.cb.onTranscriptDone("assistant", "I'll check.");
+    if (speechFirst) await x.ask(prompt);
+    else x.say(prompt);
+    await settle();
+    assert.equal(x.host.runCalls.length, 1, String(speechFirst));
+    assert.ok(x.host.runCalls[0].text.endsWith(prompt));
+    assert.deepEqual(x.replies(), []);
+    const { turns } = await x.history();
+    assert.ok(turns.find((v) => v.role === "user").delegated);
+    assert.ok(!turns.find((v) => v.role === "assistant").delegated);
+    await x.manager.stop(x.ref);
+    assert.match(x.host.sentMessages[0].text, /I'll check\./);
+  }
+});
+test("paraphrased blocked signals never claim the next unrelated Voice turn", async (t) => {
+  for (const reason of ["permission", "brainstorm", "connection", "pending"]) {
+    const x = await open(t);
+    if (reason === "pending") await x.ask("A missing proposal");
+    if (reason === "permission") await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+    else if (reason === "connection") await x.control({ degraded: true });
+    else await x.control({ mode: "brainstorm" });
+    if (reason !== "pending") {
+      x.say("Yes, go ahead");
+      x.cb.onTranscriptDone("assistant", "I'll wait.");
+      await x.ask(reason === "permission" ? "Approve this permission" : "Implement that change");
+    }
+    if (reason === "permission") await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
+    else if (reason === "connection") await x.control({ degraded: false });
+    else await x.control({ mode: "ordinary" });
+    const prompt = "Run unit tests.";
+    x.say(prompt);
+    await x.ask(prompt);
+    assert.equal(x.host.runCalls.length, 1, reason);
+    assert.ok(x.host.runCalls[0].text.endsWith(prompt));
+    const { contextSynced } = await x.manager.stop(x.ref);
+    assert.equal(contextSynced, true, reason);
+    assert.match(x.host.sentMessages[0].text, /Run unit tests/);
+    assert.doesNotMatch(x.host.sentMessages[0].text, /go ahead|I'll wait|missing proposal/);
+  }
+});
+test("empty final clears an interrupted caption and never reuses prior user speech", async (t) => {
+  const x = await open(t);
+  x.say("A prior turn");
+  await x.control({ mode: "brainstorm" });
+  x.cb.onTranscriptDelta("user", "A partial");
+  x.cb.onTranscriptDone("user", " ");
+  assert.equal(x.state().liveCaptionText, "");
+  await x.control({ mode: "ordinary" });
+  x.say("Ask about the status");
+  await x.ask("Ask about the status");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.equal((await x.history()).turns.length, 2);
+});
+test("speech punctuation and whole words in Chinese and Japanese can match a partial signal", async (t) => {
+  for (const [text, signal] of [
+    ["First, get two reports, then check in.", "First get two reports then check in"],
+    ["この変更の理由を調べてください。", "理由を調べてください"],
+    ["请问这次修改的原因是什么？", "修改的原因是什么"],
+  ]) {
+    const x = await open(t);
+    await x.ask(signal);
+    x.say(text);
+    await settle();
+    assert.equal(x.host.runCalls.length, 1);
+    assert.ok(x.host.runCalls[0].text.endsWith(text));
+  }
+});
+test("interruption acknowledges a dropped signal and keeps late speech private", async (t) => {
+  for (const cause of ["connection", "mode", "approval"]) {
+    const x = await open(t);
+    await x.ask("Check the old task");
+    if (cause === "connection") {
+      await x.control({ degraded: true });
+      assert.deepEqual(x.replies(), []);
+      await x.control({ degraded: false });
+    } else if (cause === "mode") {
+      await x.control({ mode: "brainstorm" });
+      await x.control({ mode: "ordinary" });
+    } else {
+      await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+      await x.manager.onAgentPermissionResolved(agentId, "p", "deny");
+    }
+    assert.match(x.replies().at(-1), /Nothing sent/);
+    x.say("Check the old task, please.");
+    x.say("New speech.");
+    await x.manager.stop(x.ref);
+    assert.doesNotMatch(x.host.sentMessages[0].text, /old task/);
+  }
+});
+
+test("late permission speech and a rephrased blocked request cannot enter the debrief", async (t) => {
+  for (const [prompt, speech] of [
+    ["Approve this permission", "Yes, go ahead."],
+    ["The user wants you to run the linter.", "Run the linter please"],
+  ]) {
+    const x = await open(t);
+    await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+    await x.ask(prompt);
+    await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
+    x.say(speech);
+    x.say("Now check the documentation.");
+    await x.ask("Now check the documentation.");
+    await x.manager.stop(x.ref);
+    assert.equal(x.host.runCalls.length, 1);
+    assert.equal(x.host.sentMessages.length, 1);
+    for (const m of [...x.host.runCalls, ...x.host.sentMessages]) assert.ok(!m.text.includes(speech));
+  }
+});
