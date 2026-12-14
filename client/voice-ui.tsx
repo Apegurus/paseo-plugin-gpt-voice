@@ -160,10 +160,10 @@ function Sharing({
         <Label theme={theme} small>
           {!ready
             ? "Check settings before starting."
-            : mode !== "ordinary"
-              ? "Nothing said in Brainstorm is sent. Notes from Voice mode still go out when the call ends."
-              : !auto
-                ? "Automatic sync is off."
+            : !auto
+              ? "Automatic sync is off."
+              : mode !== "ordinary"
+                ? "Nothing said in Brainstorm is sent. Notes from Voice mode still go out when the call ends."
                 : "When the call ends, notes of what was said in Voice mode go to the agent."}
         </Label>
       </Pair>

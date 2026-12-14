@@ -24,6 +24,8 @@ export const MAX_HOLD_MS = 7000;
 // the pause. Repeated host snapshots must never push a quiet deadline out.
 export class Speech {
   active?: boolean;
+  // Playback is blocked. The ceiling on waiting does not run meanwhile.
+  muted = false;
   private timer?: ReturnType<typeof setTimeout>;
   private held?: { since: number; timer: ReturnType<typeof setTimeout> };
   private captionTimers = new Map<"user" | "assistant", ReturnType<typeof setTimeout>>();

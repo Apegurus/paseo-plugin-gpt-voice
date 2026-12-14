@@ -128,10 +128,13 @@ export function estimateItemsTokens(items: readonly VoiceHistoryItem[]): number 
 // Only credential shapes are removed. File paths are what the conversation
 // is about and stay readable.
 export function scrubVoiceText(text: string) {
-  return text
-    .replace(/Bearer\s+[\w.~+/=-]{16,}/gi, "Bearer [redacted]")
-    .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, "[redacted]")
-    .replace(/\b(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]");
+  return (
+    text
+      // A short token counts once it holds a digit. Prose after "bearer" stays.
+      .replace(/Bearer\s+(?:[\w.~+/=-]{16,}|(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,})/gi, "Bearer [redacted]")
+      .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, "[redacted]")
+      .replace(/\b(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+  );
 }
 
 export function normalizePromptText(text: string): string {

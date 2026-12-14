@@ -612,6 +612,8 @@ test("live call keeps a two-column transcript and three controls in both panel s
   assert.equal(await button("Draft").count(), 0);
   await click("Transcript");
   const prompt = "Cambia el mensaje de error, por favor";
+  // Speech heard right after leaving Brainstorm still counts as private.
+  await page.waitForTimeout(1600);
   cb.onDelegation({ delegationId: "direct", prompt });
   cb.onTranscriptDone("user", prompt);
   await page

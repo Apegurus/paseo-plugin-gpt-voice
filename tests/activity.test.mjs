@@ -181,7 +181,8 @@ test("missing speech information, cancellation and unconfirmed handoffs stay qui
     assert.equal(x.state(), null);
   }
 });
-test("Brainstorm blocks delegation, and speech that began there stays private after a mode change", async () => {
+test("Brainstorm blocks delegation, and speech that began there stays private after a mode change", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const x = await setup("codex", "brainstorm");
   x.cb.onTranscriptDone("user", "Keep this secret decision private");
   x.ask("Change the product");
@@ -192,6 +193,8 @@ test("Brainstorm blocks delegation, and speech that began there stays private af
   x.ask("Change the private text");
   await settle();
   assert.equal(x.sent.length, 0);
+  // A transcript can trail its speech, so the switch needs a moment to settle.
+  t.mock.timers.tick(1600);
   x.cb.onTranscriptDone("user", "Run tests");
   x.ask("Run tests");
   await settle();

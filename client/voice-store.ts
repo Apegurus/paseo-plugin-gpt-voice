@@ -96,7 +96,12 @@ export class VoiceClientStore {
   async changeDevice(patch: Partial<Devices>) {
     await this.peer?.changeDevice(patch);
   }
-  private sendSignal(update: { interrupt?: boolean; speaking?: boolean | null; degraded?: boolean }) {
+  private sendSignal(update: {
+    interrupt?: boolean;
+    speaking?: boolean | null;
+    degraded?: boolean;
+    playback?: boolean;
+  }) {
     if (this.owner && this.client)
       void this.client.rpc(voiceControlRpc, { ...this.owner, ...update }).catch(() => {});
   }
@@ -106,6 +111,7 @@ export class VoiceClientStore {
     if (status) {
       if (!!was?.reconnectUntil !== !!status.reconnectUntil)
         this.sendSignal({ degraded: !!status.reconnectUntil });
+      if (!!was?.blocked !== status.blocked) this.sendSignal({ playback: !status.blocked });
       if (status.deviceLost && !was?.deviceLost) this.update({ muted: true });
     }
     for (const f of this.listenersMedia) f();
@@ -178,6 +184,7 @@ export class VoiceClientStore {
           ...ref,
           renew: true,
           degraded: !!this.media?.reconnectUntil,
+          playback: !this.media?.blocked,
           speaking: this.speaking,
         })
         .then((snapshot) => {

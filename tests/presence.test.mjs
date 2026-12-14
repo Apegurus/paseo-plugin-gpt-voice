@@ -424,6 +424,7 @@ test("mode changes keep the answer to an already accepted message", async (t) =>
 });
 
 test("empty final clears an interrupted caption and never reuses prior user speech", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const x = await open(t);
   x.say("A prior turn");
   await x.control({ mode: "brainstorm" });
@@ -431,6 +432,7 @@ test("empty final clears an interrupted caption and never reuses prior user spee
   x.cb.onTranscriptDone("user", " ");
   assert.equal(x.state().liveCaptionText, "");
   await x.control({ mode: "ordinary" });
+  t.mock.timers.tick(1600);
   x.say("Ask about the status");
   await x.ask("Ask about the status");
   assert.equal(x.host.runCalls.length, 1);

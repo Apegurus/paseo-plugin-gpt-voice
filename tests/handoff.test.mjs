@@ -33,6 +33,11 @@ async function open(t, options = {}, managerOptions = {}) {
     },
     timeline: (item, turnId = "t") => host.event({ type: "timeline", turnId, item }),
     control: (input) => manager.control({ ...ref, ...input }),
+    // Leave Brainstorm and let the window for a trailing transcript pass.
+    voiceMode: async () => {
+      await manager.control({ ...ref, mode: "ordinary" });
+      t.mock.timers.tick(1600);
+    },
     state: () => manager.getStatus(agentId, owner).activeSession,
     history: () => manager.history(host.api, ref),
     sent: () => host.runCalls.map((c) => c.text),
@@ -45,6 +50,7 @@ async function open(t, options = {}, managerOptions = {}) {
 }
 
 test("the agent gets the request Voice wrote, with the user's own words as context, in either wire order", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   for (const [words, request] of [
     ["Dale, hacelo nomás", "Implementá el caché con un TTL de cinco minutos, como lo conversamos."],
     ["Yes, do that", "Migrate the billing module to the new API and keep the old endpoints working."],
@@ -55,6 +61,7 @@ test("the agent gets the request Voice wrote, with the user's own words as conte
       const x = await open(t);
       x.say("I think the cache needs a five minute TTL.");
       x.voice("That sounds reasonable.");
+      t.mock.timers.tick(3000);
       if (first === "speech") x.say(words);
       await x.ask(request);
       if (first === "request") {
@@ -115,8 +122,10 @@ test("credentials are redacted for the voice service; paths and ordinary words s
   for (const text of [
     "Open /projects/demo/server/auth.ts and C:\\Users\\sam\\notes.txt",
     "Bearer tokens are short lived",
+    "Bearer authentication is required",
   ])
     assert.equal(scrubVoiceText(text), text);
+  assert.equal(scrubVoiceText("Authorization: Bearer ab12cd34"), "Authorization: Bearer [redacted]");
   const secret = scrubVoiceText(
     "Bearer abcdefghijklmnopqrstuvwxyz012345 sk-live_1234567890abcdef api_key=4f9a8b7c6d5e4f3a ghp_0123456789abcdefghij",
   );
@@ -124,6 +133,7 @@ test("credentials are redacted for the voice service; paths and ordinary words s
 });
 
 test("Brainstorm is the one privacy switch", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const x = await open(t);
   x.say("Use the blue theme.");
   await x.control({ mode: "brainstorm" });
@@ -131,7 +141,7 @@ test("Brainstorm is the one privacy switch", async (t) => {
   await x.ask("Tell the agent the budget is uncertain.");
   assert.equal(x.host.runCalls.length, 0);
   assert.match(x.replies().at(-1), /Nothing sent\. Brainstorm/);
-  await x.control({ mode: "ordinary" });
+  await x.voiceMode();
   x.say("Go ahead with the theme.");
   await x.ask("Apply the blue theme.");
   assert.equal(x.host.runCalls.length, 1);
@@ -265,28 +275,28 @@ test("tool-heavy work cannot flood the voice context with status blocks", async 
   assert.match(x.facts().at(-1).text, /"outcome":"completed"/);
 });
 
-test("a provider without turn identities still gets its answer spoken", async (t) => {
-  for (const path of ["wait", "hook"]) {
-    const reply = "The fare is 42 euros.";
-    const x = await open(t, {
-      anonymous: true,
-      runHandler: () => (path === "wait" ? { status: "idle", reply } : new Promise(() => {})),
-      waitHandler: () => new Promise(() => {}),
-    });
-    x.say("Check the fare.");
-    await x.ask("Check the fare to Lisbon.");
-    if (path === "hook") {
-      assert.equal(x.state().activeDelegations, 1);
-      x.timeline({ type: "assistant_message", text: "Looking it up." }, undefined);
-      x.timeline({ type: "assistant_message", text: reply }, undefined);
-      await x.manager.onAgentTurnEnded(agentId, "completed", null);
-      await settle();
-    }
-    assert.deepEqual(x.replies(), [reply], path);
-    assert.equal(x.state().activeDelegations, 0);
-    assert.equal(x.state().lastAgentReply, reply);
-    assert.equal((await x.history()).receipt.operations[0].execution, "completed");
-  }
+test("a provider without turn identities still gets its answer spoken, once", async (t) => {
+  const reply = "The fare is 42 euros.";
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  assert.equal(x.state().activeDelegations, 1);
+  // A notification for a turn that ended before this request started settles nothing.
+  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 1);
+  x.timeline({ type: "assistant_message", text: "Looking it up." }, undefined);
+  x.timeline({ type: "assistant_message", text: reply }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.deepEqual(x.replies(), [reply]);
+  assert.equal(x.state().activeDelegations, 0);
+  assert.equal(x.state().lastAgentReply, reply);
+  assert.equal((await x.history()).receipt.operations[0].execution, "completed");
 });
 
 test("stopping work while a request is on its way is said aloud and keeps the request for Review", async (t) => {
@@ -353,6 +363,7 @@ test("Voice is told who the agent is and decides the handoff itself", async (t) 
 });
 
 test("a sentence open across a mode change stays private", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const x = await open(t);
   x.cb.onTranscriptDelta("user", "So about the");
   await x.control({ mode: "brainstorm" });
@@ -361,6 +372,7 @@ test("a sentence open across a mode change stays private", async (t) => {
   await x.ask("Tell the agent the budget is uncertain.");
   assert.equal(x.host.runCalls.length, 0);
   assert.match(x.replies().at(-1), /said in Brainstorm/);
+  t.mock.timers.tick(1600);
   x.say("Run the tests.");
   await x.ask("Run the tests.");
   assert.equal(x.host.runCalls.length, 1);
@@ -394,14 +406,24 @@ test("without turn identities, one request's failure never settles a later reque
   x.say("And the hotel.");
   await x.ask("Check the hotel prices.");
   assert.equal(x.state().activeDelegations, 2);
+  // Two notifications race for the same failed turn. Only the earliest request is settled, with
+  // the agent's own explanation.
+  const [first, second] = x.host.rows.filter((r) => r.item.type === "user_message");
+  x.host.rows.splice(x.host.rows.indexOf(second), 0, {
+    seq: first.seq + 0.5,
+    item: { type: "assistant_message", text: "The fare service is down." },
+  });
   await x.manager.onAgentTurnEnded(agentId, "failed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 1);
-  assert.deepEqual(x.replies(), ["The agent reported an error."]);
+  assert.deepEqual(x.replies(), ["The fare service is down."]);
+  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 1);
   x.timeline({ type: "assistant_message", text: "Hotels start at 90 euros." }, undefined);
   await x.manager.onAgentTurnEnded(agentId, "completed", null);
   await settle();
-  assert.deepEqual(x.replies(), ["The agent reported an error.", "Hotels start at 90 euros."]);
+  assert.deepEqual(x.replies(), ["The fare service is down.", "Hotels start at 90 euros."]);
   assert.equal(x.state().activeDelegations, 0);
 });
 
@@ -438,10 +460,11 @@ test("Brainstorm speech still in flight cannot ride on earlier Voice-mode words"
 });
 
 test("after Brainstorm, a new sentence in Voice mode is sent even when the request arrives first", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const x = await open(t);
   await x.control({ mode: "brainstorm" });
   x.say("Maybe we cancel the launch.");
-  await x.control({ mode: "ordinary" });
+  await x.voiceMode();
   x.cb.onTranscriptDelta("user", "Ask the agent to run");
   await x.ask("Run the tests.");
   assert.equal(x.host.runCalls.length, 0);
@@ -484,4 +507,151 @@ test("without turn identities, the spoken answer is not repeated in background u
   assert.equal(x.state().activeDelegations, 0);
   t.mock.timers.tick(7100);
   assert.equal(x.replies().at(-1), "The agent finished.");
+});
+
+test("a Brainstorm transcript that first appears after the switch back stays private", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  x.say("Use the blue theme.");
+  await x.control({ mode: "brainstorm" });
+  // Spoken in Brainstorm. Nothing of it is transcribed until after the switch.
+  await x.control({ mode: "ordinary" });
+  t.mock.timers.tick(600);
+  x.say("I am not sure we can afford the launch.");
+  await x.ask("Tell the agent the launch budget is uncertain.");
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies().at(-1), /said in Brainstorm/);
+  // Speech that begins well after the switch is ordinary Voice speech.
+  t.mock.timers.tick(3000);
+  x.say("Apply the blue theme.");
+  await x.ask("Apply the blue theme.");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.doesNotMatch(x.sent()[0], /afford/);
+  const { turns } = await x.history();
+  assert.deepEqual(
+    turns.map((turn) => turn.private),
+    [false, true, false],
+  );
+});
+
+test("words from a while ago are not taken for the ones behind a new request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  x.say("Let me think about the cache.");
+  t.mock.timers.tick(6000);
+  await x.ask("Clear the cache.");
+  assert.equal(x.host.runCalls.length, 0);
+  x.say("Okay, clear it.");
+  await settle();
+  assert.equal(x.host.runCalls.length, 1);
+  assert.ok(x.sent()[0].includes("- User (voice): Okay, clear it."));
+  // Voice announcing the handoff first does not delay it.
+  x.say("And warm it up again.");
+  x.voice("I'll ask the agent.");
+  await x.ask("Warm the cache up again.");
+  assert.equal(x.host.runCalls.length, 2);
+});
+
+test("a request Voice handed over just before the call ends still reaches the agent, ahead of the notes", async (t) => {
+  for (const stop of [{}, { interrupted: true }, { syncContext: false }]) {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const x = await open(t);
+    x.say("We agreed on the blue theme.");
+    t.mock.timers.tick(6000);
+    await x.ask("Apply the blue theme.");
+    assert.equal(x.host.runCalls.length, 0);
+    await x.manager.stop({ ...x.ref, ...stop });
+    await settle();
+    t.mock.timers.reset();
+    if (stop.syncContext === false) {
+      // A call that is discarded sends nothing.
+      assert.equal(x.host.runCalls.length + x.notes().length, 0);
+      continue;
+    }
+    assert.equal(x.task(), "Apply the blue theme.");
+    assert.equal(x.notes().length, 1);
+    const sent = x.host.rows.filter((r) => r.item.type === "user_message").map((r) => r.item.text);
+    assert.match(sent[0], /Requested task:/);
+    assert.match(sent[1], /^\[Voice Context Sync\]/);
+  }
+});
+
+test("one spoken approval sends nothing, however the next request is worded or timed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+  x.say("Yes, go ahead");
+  await x.ask("Approve it");
+  await x.ask("Continue the edit");
+  // The card is answered while the second request waits.
+  await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
+  t.mock.timers.tick(1600);
+  await settle();
+  assert.equal(x.host.runCalls.length, 0);
+  assert.equal(x.replies().filter((r) => /permission card/.test(r)).length, 2);
+  // New words are a new request.
+  x.say("Now run the tests.");
+  await x.ask("Run the tests.");
+  assert.equal(x.host.runCalls.length, 1);
+});
+
+test("an answer is kept while the browser blocks playback", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "The fare is 42 euros.";
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
+  await x.control({ speaking: true, playback: false });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  t.mock.timers.tick(20000);
+  assert.deepEqual(x.replies(), []);
+  await x.control({ speaking: false, playback: true });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(x.replies(), [reply]);
+});
+
+test("without turn identities, a request that ended silently does not hold back the next one", async (t) => {
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+  });
+  x.say("Tidy the notes.");
+  await x.ask("Tidy the notes file.");
+  x.say("And check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  assert.equal(x.state().activeDelegations, 2);
+  x.timeline({ type: "assistant_message", text: "The fare is 42 euros." }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 0);
+  assert.deepEqual(x.replies(), ["The agent finished.", "The fare is 42 euros."]);
+});
+
+test("a close that timed out sends nothing afterwards", async (t) => {
+  let release;
+  let hang = false;
+  const gate = new Promise((resolve) => (release = resolve));
+  const x = await open(t, { onRefetch: () => (hang ? gate : undefined) }, { closeTimeoutMs: 30 });
+  x.say("We decided to ship on Friday.");
+  hang = true;
+  const result = await x.manager.stop(x.ref);
+  assert.equal(result.contextSynced, false);
+  hang = false;
+  release();
+  await settle(20);
+  assert.equal(x.notes().length, 0);
+});
+
+test("a request that arrives right after Brainstorm is treated as Brainstorm speech", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  x.say("Use the blue theme.");
+  await x.control({ mode: "brainstorm" });
+  await x.control({ mode: "ordinary" });
+  // The words behind it were spoken in Brainstorm and are not transcribed yet.
+  await x.ask("Tell the agent the launch budget is uncertain.");
+  assert.match(x.replies().at(-1), /said in Brainstorm/);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.equal(x.host.runCalls.length, 0);
 });
