@@ -53,10 +53,15 @@ export function Summary({ theme, r, compact = false }: { theme: Theme; r: Receip
         <>
           <Label theme={theme} small accent={last.status === "accepted"}>
             {last.status === "accepted"
-              ? "Paseo accepted the " + (last.purpose === "sync" ? "notes" : "request")
+              ? "Paseo accepted the " +
+                (last.origin === "debrief" ? "debrief" : last.purpose === "sync" ? "notes" : "request")
               : "Latest delivery · " + last.status}
           </Label>
-          {(!compact || last.edited || !!last.partial || !!last.omitted.length) && (
+          {(!compact ||
+            last.origin === "debrief" ||
+            last.edited ||
+            !!last.partial ||
+            !!last.omitted.length) && (
             <Label theme={theme} small muted>
               {counts(last)}
             </Label>
@@ -66,7 +71,7 @@ export function Summary({ theme, r, compact = false }: { theme: Theme; r: Receip
       {!!(r.drafts + r.uncertain) && (
         <Label theme={theme} warn>
           {[
-            r.drafts ? r.drafts + (r.drafts === 1 ? " draft" : " drafts") : "",
+            r.drafts ? r.drafts + (r.drafts === 1 ? " unsent request" : " unsent requests") : "",
             r.uncertain ? r.uncertain + " awaiting confirmation" : "",
           ]
             .filter(Boolean)
@@ -80,7 +85,7 @@ export function Summary({ theme, r, compact = false }: { theme: Theme; r: Receip
       )}
       {r.call.syncHeld && (
         <Label theme={theme} warn>
-          Automatic sync paused. Review any unsent notes here.
+          No automatic debrief sent. Review unsent notes here.
         </Label>
       )}
       {r.call.incomplete && (
@@ -388,8 +393,9 @@ export function CallReview({
   const operation = (op: Delivery) => (
     <View key={op.id} style={{ gap: 6 }}>
       <Label theme={theme} bold>
-        {op.purpose === "sync" ? "Notes" : "Instruction"} · {op.status}
+        {op.origin === "debrief" ? "Debrief" : op.purpose === "sync" ? "Notes" : "Instruction"} · {op.status}
         {op.execution !== "unknown" ? " · " + op.execution : ""}
+        {receipt.call.ended && (op.execution === "running" || op.execution === "queued") ? " at hang-up" : ""}
       </Label>
       <Label theme={theme} small>
         {op.reason}
@@ -404,14 +410,14 @@ export function CallReview({
         {((op.checked && op.status === "unknown") || ["rejected", "held"].includes(op.status)) &&
           actionButton("Review request", { type: "preview", ids: [], retryOf: op.id }, disabled)}
         {["held", "rejected"].includes(op.status) &&
-          actionButton("Discard draft", { type: "discard", ids: [], deliveryId: op.id })}
+          actionButton("Discard unsent request", { type: "discard", ids: [], deliveryId: op.id })}
       </Row>
     </View>
   );
   const held = disabled && (
     <Label theme={theme} warn small>
       {disabledReason === "brainstorm"
-        ? "Brainstorm blocks sending. Choose Voice or Draft in Call options to send after review."
+        ? "Brainstorm blocks sending. Choose Voice in Call options to send after review."
         : "Sharing is unavailable here. You can still copy text."}
     </Label>
   );
@@ -422,7 +428,7 @@ export function CallReview({
       <View style={{ gap: 12 }}>
         <Label theme={theme} bold>
           {discard.deliveryId
-            ? "Discard this draft?"
+            ? "Discard this unsent request?"
             : "Exclude " + discard.ids.length + " selected turns from delivery?"}
         </Label>
         {op && <Label theme={theme}>{op.request || op.preview}</Label>}
@@ -506,7 +512,7 @@ export function CallReview({
           theme={theme}
           multiline
           value={prompt}
-          accessibilityLabel="Instruction draft"
+          accessibilityLabel="Instruction text"
           placeholder="Optional steps and constraints"
           editable={!busy}
           onChangeText={setPrompt}
@@ -548,7 +554,7 @@ export function CallReview({
               setEditing(false);
             }}
           />
-          {!!prompt && <Button theme={theme} quiet label="Copy draft" onPress={() => copy(prompt)} />}
+          {!!prompt && <Button theme={theme} quiet label="Copy instruction" onPress={() => copy(prompt)} />}
         </Row>
         {!!selected.length && (
           <Section theme={theme} title={"Selected turns · " + selected.length}>
@@ -624,7 +630,7 @@ export function CallReview({
                 icon="Pencil"
                 label={
                   prompt
-                    ? "Continue draft"
+                    ? "Continue writing"
                     : selected.length
                       ? "Review selection · " + selected.length
                       : "Prepare instruction"
@@ -730,7 +736,7 @@ export function CallReview({
             {!decisions && (
               <Button
                 theme={theme}
-                label="Draft quote"
+                label="Use quote"
                 onPress={() => {
                   setSteer(false);
                   setPrompt((p) => [p, t.text].filter(Boolean).join("\n"));

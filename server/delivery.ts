@@ -12,9 +12,10 @@ export function createCandidate(
   mode: Mode,
   request?: string,
   ids?: string[],
-  retryOf?: string,
+  origin?: Delivery["origin"],
 ): Candidate {
-  const available = j.view(retryOf).filter((t) => !t.held && t.offset < t.text.length);
+  const debrief = origin === "debrief";
+  const available = j.view(debrief).filter((t) => !t.held && t.offset < t.text.length);
   const selected = available.filter((t) => (ids ? ids.includes(t.id) : !t.manual));
   if (ids && new Set(ids).size !== selected.length) throw new Error(changed);
   const latest = selected.at(-1);
@@ -31,6 +32,7 @@ export function createCandidate(
     j.call.sessionId,
     selected.filter((t) => t.id !== source),
     request,
+    debrief,
   );
   return {
     text: formatted.prompt,
@@ -38,13 +40,13 @@ export function createCandidate(
       id: messageId(!request),
       at: new Date().toISOString(),
       purpose: request ? "request" : "sync",
+      origin,
       status: "held",
       execution: "unknown",
       preview: formatted.preview,
       request,
       source,
       mode,
-      retryOf,
       included: formatted.included,
       omitted: formatted.omitted,
       partial: formatted.partial,
@@ -95,10 +97,17 @@ export async function reconcile(j: Journal, op: Delivery) {
 }
 
 // There is just one submission boundary. Guard again after every asynchronous preflight.
-export async function dispatch(j: Journal, { delivery: op, text }: Candidate, allowed: Guard) {
+export async function dispatch(
+  j: Journal,
+  { delivery: op, text }: Candidate,
+  allowed: Guard,
+  after?: Promise<void>,
+) {
   if (op.status !== "held" || j.sending.has(op.id)) return;
   j.sending.add(op.id);
   try {
+    // Reserve queued speech immediately, even while a prior host acknowledgement is outstanding.
+    if (after) await after;
     await submit(j, op, text, allowed);
   } finally {
     j.sending.delete(op.id);

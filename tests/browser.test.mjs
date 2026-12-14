@@ -22,8 +22,9 @@ function browserPath() {
 }
 test("real server entry isolates observers, validates contracts, rejects invalid settings and releases hooks", async () => {
   const b = await boot(dir);
-  const start = { agentId: "agent_test_1", offerSdp: "v=0", protocol: 2 };
+  const start = { agentId: "agent_test_1", offerSdp: "v=0", protocol: 3 };
   await assert.rejects(b.rpc("voice.start", { ...start, protocol: 1 }));
+  await assert.rejects(b.rpc("voice.start", { ...start, protocol: 2 }));
   const { sessionId, owner } = await b.rpc("voice.start", start);
   const ref = { agentId: start.agentId, sessionId };
   b.transport.getCallbacks().onTranscriptDone("user", "owner only");
@@ -39,8 +40,20 @@ test("real server entry isolates observers, validates contracts, rejects invalid
   assert.equal(b.hooks.size, 0);
 });
 
-async function browserFixture(t, hasTouch = false) {
-  const b = await boot(dir);
+function rejectFirst() {
+  let first = true;
+  return {
+    send() {
+      if (first) {
+        first = false;
+        throw Error("sendAgentMessage rejected");
+      }
+    },
+  };
+}
+
+async function browserFixture(t, hasTouch = false, options = {}) {
+  const b = await boot(dir, options);
   const browser = await chromium.launch({
     executablePath: browserPath(),
     args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
@@ -334,8 +347,8 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await button("Unbookmark").first().waitFor();
   await click("Search");
   await click("Bookmarks");
-  await button("Draft quote").first().click();
-  assert.ok((await page.getByLabel("Instruction draft").inputValue()).length > 0);
+  await button("Use quote").first().click();
+  assert.ok((await page.getByLabel("Instruction text").inputValue()).length > 0);
   assert.equal(b.host.runCalls.length, 0);
   await click("Call options");
   await click("Open chat");
@@ -370,7 +383,7 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await click("Keep current call");
   await click("Switch voice here");
   await click("End call and review");
-  await click("Keep drafts there and continue");
+  await click("Keep notes there and continue");
   await click("Start voice");
   await button("Hang up").waitFor();
   await page.getByText(/Test turn 27/).waitFor({ state: "hidden" });
@@ -562,7 +575,7 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await button("Actions for turn 1").click();
   await button("Select").first().click();
   await click("Review selection · 1");
-  const draft = page.getByLabel("Instruction draft");
+  const draft = page.getByLabel("Instruction text");
   await draft.fill("Keep this draft when I leave Brainstorm");
   assert.ok(await button("Review instruction").isDisabled());
   const review = page.getByLabel("Review", { exact: true });
@@ -591,16 +604,17 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await click("Back to turns");
   await button("Selected").waitFor();
   await click("Call options");
-  await click("Draft");
+  assert.equal(await button("Draft").count(), 0);
+  await click("Transcript");
+  const prompt = "Cambia el mensaje de error, por favor";
+  cb.onDelegation({ delegationId: "direct", prompt });
+  cb.onTranscriptDone("user", prompt);
   await page
-    .getByText(/Draft · Holding/)
+    .getByText(/Sent to Paseo/)
     .first()
     .waitFor();
-  await click("Transcript");
-  cb.onDelegation({ delegationId: "held", prompt: "Change the error message" });
-  await click("Unsent drafts · Review");
-  await button("Review request").waitFor();
-  assert.equal(b.host.runCalls.length, 0);
+  assert.equal(b.host.runCalls.length, 1);
+  assert.equal(await button("Unsent requests · Review").count(), 0);
   await click("Hang up");
   await button("Start voice").waitFor();
   assert.ok(await page.evaluate(() => window.mics.every((t) => t.readyState === "ended")));
@@ -824,8 +838,8 @@ test("secondary screens keep the call controls, protect drafts and return new ca
   await page.getByText(question, { exact: true }).filter({ visible: true }).waitFor();
   await checkSurface(page, true);
   await click("Review transcript");
-  await click("Draft quote");
-  const field = page.getByLabel("Instruction draft");
+  await click("Use quote");
+  const field = page.getByLabel("Instruction text");
   assert.equal(await field.inputValue(), "Offer a fresh link on the same screen.");
   await checkSurface(page, true);
   await screen("draft");
@@ -841,7 +855,7 @@ test("secondary screens keep the call controls, protect drafts and return new ca
   assert.equal(await field.inputValue(), "Offer a fresh link on the same screen.");
   await click("Back to turns");
   await click("Selected");
-  await click("Continue draft");
+  await click("Continue writing");
   await click("Review instruction");
   assert.equal(b.host.sentMessages.length + b.host.runCalls.length, 0);
   await click("Send to Paseo");
@@ -919,7 +933,7 @@ test("closed call review preserves drafts on collapse and refreshes the matching
   await click("Actions for turn 1");
   await click("Select");
   await click("Review selected · 1");
-  const input = page.getByLabel("Instruction draft");
+  const input = page.getByLabel("Instruction text");
   await input.fill("Keep the demo local.");
   await click("Back to call summary");
   await click("Review transcript");
@@ -965,7 +979,7 @@ test("observer shortcuts expire with the other call and setup distinguishes devi
   await page.getByText("Device", { exact: true }).waitFor();
   await page.getByText(/Setup check unavailable/).waitFor();
   await page.getByText(/Microphone (permission|allowed)/).waitFor();
-  const active = await b.rpc("voice.start", { agentId: "agent_test_1", offerSdp: "v=0", protocol: 2 });
+  const active = await b.rpc("voice.start", { agentId: "agent_test_1", offerSdp: "v=0", protocol: 3 });
   await render("addWorkspacePanel:voice");
   await page.getByText("Voice in another window").waitFor();
   await page.evaluate(() => window.action("show-work"));
@@ -997,14 +1011,14 @@ test("observer shortcuts expire with the other call and setup distinguishes devi
 });
 
 test("Steer overrides confirmations, and a failed reload drops confirmations but keeps the instruction", async (t) => {
-  const { page, render, click, button, b, errors } = await browserFixture(t);
+  const { page, render, click, button, b, errors } = await browserFixture(t, false, rejectFirst());
   await page.evaluate(() => {
     const rpc = window.bridge;
     window.bridge = async (name, input) => {
       if (name === "voice.history" && window.offline) throw Error("offline");
       const result = await rpc(name, input);
       if (name === "voice.history") {
-        const op = result.receipt.operations.find((item) => item.status === "held");
+        const op = result.receipt.operations.find((item) => item.status === "rejected");
         if (op)
           window.discardElsewhere = () =>
             rpc("voice.review", {
@@ -1049,15 +1063,15 @@ test("Steer overrides confirmations, and a failed reload drops confirmations but
   await button("Confirm discard").waitFor();
   await steer();
   await click("Back to turns");
-  await click("Draft quote");
+  await click("Use quote");
   assert.equal(await button("Queue").getAttribute("aria-pressed"), "true");
   await click("Review instruction");
   await button("Send to Paseo").waitFor();
   await steer();
-  const field = page.getByLabel("Instruction draft");
+  const field = page.getByLabel("Instruction text");
   assert.equal(await field.inputValue(), "A detail to review.");
   await click("Back to turns");
-  await click("Continue draft");
+  await click("Continue writing");
   assert.equal(await button("Queue").getAttribute("aria-pressed"), "true");
   await click("Review instruction");
   await button("Send to Paseo").waitFor();
@@ -1079,17 +1093,17 @@ test("Steer overrides confirmations, and a failed reload drops confirmations but
   await field.fill("A new independent instruction");
   await click("Review instruction");
   await button("Send to Paseo").waitFor();
-  // An ambiguous utterance is held with its source. Resolve it in another view.
-  assert.equal(b.host.runCalls.length, 0);
+  // A failed send is retained with its source. Resolve it in another view.
+  assert.equal(b.host.runCalls.length, 1);
   await click("Back to selection");
   await click("Back to turns");
-  await click("Discard draft");
+  await click("Discard unsent request");
   await button("Confirm discard").waitFor();
   await page.evaluate(async () => {
     await window.discardElsewhere();
   });
   await button("Confirm discard").waitFor({ state: "hidden" });
-  await button("Discard draft").waitFor({ state: "hidden" });
+  await button("Discard unsent request").waitFor({ state: "hidden" });
   cb.onTranscriptDone("user", "Run checks");
   await click("Actions for turn 2");
   await click("Select");
@@ -1101,7 +1115,7 @@ test("Steer overrides confirmations, and a failed reload drops confirmations but
     .getByText(/Paseo accepted/)
     .filter({ visible: true })
     .waitFor();
-  assert.equal(b.host.runCalls.length, 1);
+  assert.equal(b.host.runCalls.length, 2);
   assert.equal(b.host.sentMessages.length, 0);
   await click("Hang up");
   assert.deepEqual(errors, []);
@@ -1137,11 +1151,12 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   await button("Brainstorm").hover();
   await text(/Brainstorm · Talk it through/).waitFor();
   assert.equal(await isSelected("Voice"), "true");
+  assert.equal(await button("Draft").count(), 0);
   assert.equal(
-    await button("Draft").evaluate(
+    await button("Voice").evaluate(
       (el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent,
     ),
-    "Requests wait for you to review and send.",
+    "Speak naturally. Voice can send your requests directly to your agent.",
   );
   await click("Compare modes");
   await text(/What reaches your agent/).waitFor();
@@ -1155,16 +1170,14 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   await text(/Brainstorm · Talk it through/).waitFor();
   assert.equal(await isSelected("Voice"), "true");
   assert.deepEqual(await focusRings(page), [["Brainstorm", "outer", "solid"]]);
-  await page.keyboard.press("Tab");
-  await text(/Draft · Requests wait/).waitFor();
-  await click("Draft");
+  await click("Brainstorm");
   assert.deepEqual(await focusRings(page), []);
   await click("Voice");
   await click("Start voice");
   await click("Resume audio");
   await page.evaluate(() => window.slash());
-  await button("Draft").hover();
-  await text(/Draft · Requests wait/).waitFor();
+  await button("Brainstorm").hover();
+  await text(/Brainstorm · Talk it through/).waitFor();
   await click("Compare modes");
   await text(/What reaches your agent/).waitFor();
   assert.equal(await isSelected("Voice"), "true");
@@ -1219,7 +1232,7 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   await click("Edit built-in prompt");
   assert.match(
     await page.getByRole("textbox", { name: "Voice instructions" }).inputValue(),
-    /Delegate to the bound Paseo agent/,
+    /involve the bound Paseo agent.*follow-up answers/,
   );
   assert.equal(await page.evaluate(() => window.hostSettings.values.customInstructions), "");
   assert.deepEqual(errors, []);
@@ -1251,14 +1264,14 @@ test("the timeline explains why Brainstorm blocks sending while the call is live
   await page.keyboard.press("Enter");
   await click("Prepare instruction");
   await page.getByText(/Brainstorm blocks sending/).waitFor();
-  await page.getByLabel("Instruction draft").fill("Run tests");
+  await page.getByLabel("Instruction text").fill("Run tests");
   assert.ok(await button("Review instruction").isDisabled());
   assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
   assert.deepEqual(errors, []);
 });
 
-test("touch users can compare modes before starting, then review a held request", async (t) => {
-  const { page, render, button, screen, b, errors } = await browserFixture(t, true);
+test("touch users can compare modes before starting, then recover a rejected request", async (t) => {
+  const { page, render, button, screen, b, errors } = await browserFixture(t, true, rejectFirst());
   await page.setViewportSize({ width: 320, height: 430 });
   await page.evaluate(() => {
     window.base = 17;
@@ -1272,27 +1285,24 @@ test("touch users can compare modes before starting, then review a held request"
   assert.deepEqual(await focusRings(page), []);
   await checkSurface(page);
   await tap("Compare modes");
-  await tap("Draft");
-  await page.getByText("Notes held for review").waitFor();
-  assert.equal(await button("Draft").getAttribute("aria-pressed"), "true");
+  assert.equal(await button("Draft").count(), 0);
   await tap("Start voice");
   await tap("Resume audio");
   const cb = b.transport.getCallbacks();
   cb.onTranscriptDone("user", "Run tests");
   cb.onDelegation({ delegationId: "d", prompt: "Run tests" });
-  await button("Unsent drafts · Review").waitFor();
+  await button("Unsent requests · Review").waitFor();
   await tap("Hang up");
   await button("Start voice").waitFor();
-  await page.getByText("1 draft", { exact: true }).waitFor();
-  assert.equal(await page.getByText("Latest delivery · held").count(), 0);
-  assert.ok((await button("Review transcript").boundingBox()).y < (await button("Draft").boundingBox()).y);
+  await page.getByText("1 unsent request", { exact: true }).waitFor();
+  assert.ok((await button("Review transcript").boundingBox()).y < (await button("Voice").boundingBox()).y);
   await checkSurface(page);
   await page.setViewportSize({ width: 390, height: 820 });
   await screen("held");
   await tap("Review transcript");
-  await page.getByText("Latest delivery · held").waitFor();
+  await page.getByText("Latest delivery · rejected").waitFor();
   await button("Review request").waitFor();
-  assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
+  assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 1);
   assert.deepEqual(errors, []);
 });
 

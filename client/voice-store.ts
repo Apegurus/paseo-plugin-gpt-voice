@@ -469,9 +469,9 @@ export class VoiceClientStore {
     rpcStart: (input: {
       agentId: string;
       offerSdp: string;
-      protocol: 2;
+      protocol: 3;
       concise?: boolean;
-      mode?: "ordinary" | "brainstorm" | "draft";
+      mode?: "ordinary" | "brainstorm";
     }) => Promise<{
       owner: string;
       sessionId: string;
@@ -484,7 +484,7 @@ export class VoiceClientStore {
       autoOpenExplorer?: boolean;
       workspaceId?: string | null;
       concise?: boolean;
-      mode?: "ordinary" | "brainstorm" | "draft";
+      mode?: "ordinary" | "brainstorm";
     },
   ): Promise<boolean> {
     if (this.state.connectingAgentId) return false;
@@ -579,7 +579,7 @@ export class VoiceClientStore {
       const started = await rpcStart({
         agentId,
         offerSdp: localPeer.offerSdp,
-        protocol: 2,
+        protocol: 3,
         concise: options?.concise ?? readDevices().quiet,
         mode: options?.mode ?? replacement?.mode,
       });

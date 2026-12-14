@@ -135,7 +135,7 @@ export class Journal {
       bookmarked: turn.bookmarked,
     });
   }
-  view(ignore?: string) {
+  view(debrief = false) {
     const turns = new Map(
       [...this.turns].map(([id, t]) => [
         id,
@@ -143,7 +143,10 @@ export class Journal {
       ]),
     );
     for (const op of this.deliveries.values()) {
-      if (op.id === ignore) continue;
+      // A confirmed live handoff only consumes the compact live context budget.
+      // Rebuild the debrief from the original eligible speech, even if an earlier
+      // request shortened it. Never bypass discard, manual edits or failed sends.
+      if (debrief && op.origin === "live" && op.status === "accepted" && !op.edited && !op.retryOf) continue;
       for (const id of op.omitted) {
         const t = turns.get(id);
         if (t) t.manual = true;
@@ -170,7 +173,11 @@ export class Journal {
     return [...turns.values()].sort((a, b) => a.seq - b.seq);
   }
   receipt(compact = false): Receipt {
-    const operations = [...this.deliveries.values()];
+    const operations = [...this.deliveries.values()].map((op) =>
+      !this.call.ended && this.sending.has(op.id) && op.status === "held"
+        ? { ...op, status: "submitting" as const, reason: "Preparing to send." }
+        : op,
+    );
     return {
       call: { ...this.call },
       revision: this.revision,
@@ -178,7 +185,9 @@ export class Journal {
       unavailable: this.failed || this.retired,
       pending: this.view().filter((t) => t.offset < t.text.length).length,
       drafts: operations.filter((o) => o.status === "held" || o.status === "rejected").length,
-      uncertain: operations.filter((o) => o.status === "submitting" || o.status === "unknown").length,
+      uncertain: operations.filter(
+        (o) => (o.status === "submitting" && !!this.call.ended) || o.status === "unknown",
+      ).length,
       operations: compact
         ? operations.slice(-1).map(({ pendingText, request, ...summary }) => summary)
         : operations.map((o) => ({ ...o })),

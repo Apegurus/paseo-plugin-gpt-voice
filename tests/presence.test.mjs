@@ -41,86 +41,61 @@ async function open(t, options = {}) {
   };
 }
 
-// Delegations from the 26-phrase PR review. Each uses a fresh call, with and
-// without the voice model paraphrasing the original utterance.
-const requests = [
-  ["Run the unit tests", "accepted"],
-  ["Fix the failing test in auth.ts", "accepted"],
-  ["Please fix the typo in the header.", "accepted"],
-  ["Update the README to mention the new endpoint", "accepted"],
-  ["Run the unit tests and report failures", "held"],
-  ["Create a new branch and push it", "held"],
-  ["Refactor the session manager into smaller modules", "accepted"],
-  ["Remove the unused imports in auth.ts", "accepted"],
-  ["Rename the function getUser to fetchUser", "accepted"],
-  ["Commit the changes", "held"],
-  ["Install the dependencies", "held"],
-  ["Build the project", "accepted"],
-  ["Investigate why CI is failing", "accepted"],
-  ["Look at the build log", "accepted"],
-  ["Summarize the README", "accepted"],
-  ["Can you run the tests?", "accepted"],
-  ["The user wants you to run the linter.", "held"],
-  ["Check the deployment status and report back", "held"],
-  ["Summarize the progress in a comment on the PR", "held"],
-  ["Tell me what changed in the last commit", "held"],
-  ["Explain why the login test failed", "held"],
-  ["Read the failed test output and fix it", "held"],
-  ["Show me the plan for the migration", "held"],
-  ["Allow CORS for localhost in the dev server", "held"],
-  ["Approve the pull request with gh", "held"],
-  ["Reject null inputs in the parser", "held"],
-];
-test("natural work requests always reach Paseo or an actionable draft", async (t) => {
-  for (const [prompt, expected] of requests) {
-    for (const speech of [prompt, prompt.replace(/\.$/, "").toLowerCase() + " please"]) {
+// A delegation is the model's decision to consult the agent, regardless of
+// the language or complexity of the request. The final speech is authoritative.
+test("ordinary Voice relays natural work and questions in either event order", async (t) => {
+  for (const prompt of [
+    "Run the unit tests and report failures",
+    "Fix the failing test in auth.ts",
+    "Please draft a plan to replace the cache",
+    "Create a branch, update docs, then run tests",
+    "Check the deployment status and report back",
+    "Explain the failure and propose a fix",
+    "Why did the last attempt fail?",
+    "Can you check if the tests passed?",
+    "Run the tests, please.",
+    "Approve the pull request with gh",
+    "Reject null inputs in the parser",
+    "Revisá los tres puntos, por favor, y preguntame si falta algo.",
+    "この変更の理由を調べてください。",
+    "أخبرني إذا كانت لديك أسئلة",
+  ]) {
+    for (const first of ["voice", "agent"]) {
       const x = await open(t);
-      x.say(speech);
+      if (first === "voice") x.say(prompt);
       await x.ask(prompt);
+      if (first === "agent") {
+        assert.equal(x.host.runCalls.length, 0);
+        x.say(prompt);
+        await settle();
+      }
       const { receipt } = await x.history();
       assert.deepEqual(
         receipt.operations.map((op) => op.status),
-        [expected],
+        ["accepted"],
         prompt,
       );
-      const sent = x.host.sentMessages.length + x.host.runCalls.length;
-      assert.equal(sent, expected === "accepted" ? 1 : 0, prompt);
-      if (expected === "held") {
-        const [draft] = receipt.operations;
-        assert.equal(draft.request, prompt);
-        assert.notEqual(draft.reason, "Review before sending.");
-        assert.match(x.replies().at(-1), /review/i);
-      }
+      assert.equal(x.host.runCalls.length, 1);
+      assert.equal(x.host.runCalls[0].text.split("Requested task:\n").at(-1), prompt);
       await x.manager.stop(x.ref);
-      assert.equal(x.host.sentMessages.length + x.host.runCalls.length, sent, prompt);
+      assert.equal(x.host.runCalls.length, 1);
     }
   }
 });
-test("local questions do not latch draft capture or silently swallow a task suffix", async (t) => {
+test("local evidence answers status, a work suffix reaches Paseo and missing evidence invites a lookup", async (t) => {
   const x = await open(t);
-  for (const text of [
-    "What approach would you take here?",
-    "Do we have a plan for the release?",
-    "Can you explain the proposed solution?",
-    "Show me the status.",
-  ]) {
-    x.say(text);
-    await x.ask(text);
-    assert.equal(x.state().holding, false);
-  }
-  assert.equal(x.host.runCalls.length, 0);
-  await x.ask("What is it doing? Then fix the failure.");
-  assert.equal(
-    (await x.history()).receipt.operations.at(-1)?.request,
-    "What is it doing? Then fix the failure.",
-  );
-  x.say("Run the tests");
-  await x.ask("Run the tests");
+  x.say("What is it doing?");
+  await x.ask("What is it doing?");
   assert.equal(x.host.runCalls.length, 1);
-  x.say("Include this note later.");
-  assert.equal((await x.manager.stop(x.ref)).contextSynced, true);
+  await x.start();
+  x.say("Show me the status.");
+  await x.ask("Show me the status.");
+  assert.equal(x.host.runCalls.length, 1);
+  x.say("What is it doing? Then fix the failure.");
+  await x.ask("What is it doing? Then fix the failure.");
+  assert.equal(x.host.runCalls.length, 2);
 });
-test("resuming Voice accepts fresh punctuation variations without authorizing stale or rewritten work", async (t) => {
+test("a private-mode boundary invalidates outstanding speech and proposals, fresh work resumes", async (t) => {
   const x = await open(t);
   x.say("Run stale checks");
   await x.control({ mode: "brainstorm" });
@@ -129,28 +104,20 @@ test("resuming Voice accepts fresh punctuation variations without authorizing st
   x.say("run the type checker.");
   await x.ask("Run the type checker");
   await x.ask("Run the type checker");
-  x.say("Run tests for UserID");
-  await x.ask("Run tests for userid");
-  assert.deepEqual(
-    (await x.history()).receipt.operations.map((o) => o.status),
-    ["held", "accepted", "held", "held"],
-  );
   assert.equal(x.host.runCalls.length, 1);
+  assert.match(x.host.runCalls[0].text, /run the type checker\./);
 });
-test("an explicit plan still holds the full capture and standalone permission answers stay in Paseo", async (t) => {
+test("permission answers stay in Paseo, including in Spanish", async (t) => {
   const x = await open(t);
   await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
-  x.say("Yes, go ahead");
-  await x.ask("Approve this permission");
-  assert.equal(x.state().receipt.drafts, 0);
-  await x.ask("Allow CORS for localhost in the dev server");
+  for (const prompt of ["Yes, go ahead", "Sí", "Aprobado", "Continue the edit"]) {
+    x.say(prompt);
+    await x.ask(prompt);
+  }
   await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
-  x.say("Please draft a plan to replace the cache");
-  await x.ask("Edit cache.ts");
-  await x.ask("Run checks");
-  assert.equal(x.state().receipt.drafts, 3);
-  assert.equal(x.state().holding, true);
-  assert.equal((await x.manager.stop(x.ref)).contextSynced, false);
+  x.say("Aprueba el permiso");
+  await x.ask("Aprueba el permiso");
+  await x.manager.stop(x.ref);
   assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 0);
 });
 
@@ -159,6 +126,7 @@ test("public results use the voice budget with secrets removed and the end prese
     const reply =
       "Report. token=EXAMPLE_ONLY /projects/demo/local.txt " + "x".repeat(size) + " Final recommendation.";
     const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
+    x.say("Run checks");
     await x.ask("Run checks");
     const result = x.replies().at(-1);
     assert.ok(result.length <= 12000);
@@ -182,6 +150,7 @@ test("streamed fragments yield an intelligible proposal without repeatedly fetch
     t.mock.timers.tick(280);
     await settle();
   }
+  x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /I'll keep the existing peer muted\./);
   assert.equal(reads - baseline, 0);
@@ -257,6 +226,7 @@ test("changed files use safe project-relative labels and conceal outside and sen
       status: "completed",
     });
   }
+  x.say("Which files changed and why?");
   await x.ask("Which files changed and why?");
   assert.deepEqual(x.state().activity.changes, [
     "src/core.ts",
@@ -279,6 +249,7 @@ test("a completed delegation during a connection gap updates its receipt and rep
         resolve = r;
       }),
   });
+  x.say("Run tests");
   await x.ask("Run tests");
   const turnId = x.state().receipt.operations[0].turnId;
   assert.ok(turnId);
@@ -313,31 +284,52 @@ test("a short reconnect preserves outstanding approval alerts but never reads a 
   }
 });
 
-test("a compound utterance cannot be split into direct sends", async (t) => {
-  const x = await open(t);
-  x.say("Fix the bug in auth.ts and run tests");
-  await x.ask("Fix the bug in auth.ts");
-  await x.ask("Run tests");
-  assert.equal(x.state().receipt.drafts, 2);
-  assert.equal(x.state().holding, true);
-  await x.manager.stop(x.ref);
-  assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 0);
-});
-test("a late transcript for held work stays reviewable in either event order", async (t) => {
-  for (const transcriptFirst of [true, false]) {
+test("split proposals cannot execute half an utterance, in either event order", async (t) => {
+  for (const first of [true, false]) {
     const x = await open(t);
-    const speak = () => x.say("Could you reject null inputs in the parser?");
-    if (transcriptFirst) speak();
-    await x.ask("Reject null inputs in the parser");
-    if (!transcriptFirst) speak();
-    const result = await x.manager.stop(x.ref);
-    assert.equal(result.receipt.drafts, 1);
-    assert.equal(result.contextSynced, false);
-    assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 0);
-    const [turn] = (await x.history()).turns;
-    assert.ok(turn.manual || turn.held);
-    assert.equal(turn.offset, 0);
+    const speech = "Fix auth.ts and please run tests";
+    if (first) x.say(speech);
+    await x.ask("Fix auth.ts");
+    await x.ask("Run tests");
+    if (!first) {
+      assert.equal(x.host.runCalls.length, 0);
+      x.say(speech);
+      await settle();
+    }
+    await x.ask("Run tests");
+    assert.equal(x.host.runCalls.length, 1);
+    assert.ok(x.host.runCalls[0].text.endsWith(speech));
+    assert.deepEqual(x.replies(), []);
+    assert.equal(x.state().receipt.drafts, 0);
+    await x.manager.stop(x.ref);
   }
+});
+test("a delegation without speech expires, never borrows a later turn or starts work at close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const x = await open(t);
+  await x.ask("Edit something");
+  t.mock.timers.tick(6000);
+  assert.match(x.replies().at(-1), /Nothing sent/);
+  x.say("Edit something");
+  await x.ask("Unheard");
+  await x.manager.stop(x.ref);
+  x.say("Unheard");
+  assert.equal(x.host.runCalls.length, 0);
+  assert.equal(x.host.sentMessages.length, 1);
+  assert.doesNotMatch(x.host.sentMessages[0].text, /Unheard/);
+});
+test("an unmatched proposal leaves the real discussion eligible for the debrief", async (t) => {
+  const x = await open(t);
+  x.say("We prefer dark blue.");
+  await x.ask("A model invention");
+  x.say("Actually, green is better.");
+  x.say("Run checks");
+  await x.ask("Run checks");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.match(x.host.runCalls[0].text, /green is better/);
+  await x.manager.stop(x.ref);
+  assert.equal(x.host.sentMessages.length, 1);
+  assert.doesNotMatch(x.host.sentMessages[0].text, /invention/);
 });
 test("the wait callback alone can settle a receipt offline without replay, even when recovery never comes", async (t) => {
   for (const resume of [true, false]) {
@@ -348,6 +340,7 @@ test("the wait callback alone can settle a receipt offline without replay, even 
           finish = r;
         }),
     });
+    x.say("Run checks");
     await x.ask("Run checks");
     await x.control({ degraded: true });
     finish({ status: "idle", reply: "Final line." });
@@ -382,20 +375,17 @@ test("a permission or canceled watch suppresses a pending review announcement", 
   }
 });
 
-test("a held delegation cannot leak a late, directly actionable transcript into notes", async (t) => {
-  for (const reason of ["paraphrase", "permission", "switch", "connection", "brainstorm"]) {
+test("a call boundary cannot leak the matching late speech into notes", async (t) => {
+  for (const reason of ["permission", "switch", "connection", "brainstorm"]) {
     const x = await open(t);
+    if (reason === "switch") await x.ask("Run the linter");
     if (reason === "permission") await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
-    if (reason === "switch") {
-      await x.control({ mode: "draft" });
-      await x.control({ mode: "ordinary" });
-    }
     if (reason === "connection") await x.control({ degraded: true });
-    if (reason === "brainstorm") await x.control({ mode: "brainstorm" });
-    await x.ask(reason === "paraphrase" ? "The user wants you to run the linter." : "Run the linter");
+    if (reason === "brainstorm" || reason === "switch") await x.control({ mode: "brainstorm" });
+    if (reason !== "switch") await x.ask("Run the linter");
     if (reason === "permission") await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
     if (reason === "connection") await x.control({ degraded: false });
-    if (reason === "brainstorm") await x.control({ mode: "ordinary" });
+    if (reason === "brainstorm" || reason === "switch") await x.control({ mode: "ordinary" });
     x.say("Run the linter please");
     x.say("Discussion can be sent.");
     await x.manager.stop(x.ref);
@@ -405,20 +395,6 @@ test("a held delegation cannot leak a late, directly actionable transcript into 
     assert.doesNotMatch(x.host.sentMessages[0].text, /linter/, reason);
     assert.equal((await x.history()).turns[0].manual, true, reason);
   }
-});
-test("a transcript-first request does not reserve the next matching utterance", async (t) => {
-  const x = await open(t);
-  await x.control({ mode: "draft" });
-  await x.control({ mode: "ordinary" });
-  for (const speech of ["run the type checker.", "Run the type checker."]) {
-    x.say(speech);
-    await x.ask("Run the type checker");
-  }
-  assert.equal(x.host.runCalls.length, 2);
-  assert.deepEqual(
-    (await x.history()).receipt.operations.map((op) => op.status),
-    ["accepted", "accepted"],
-  );
 });
 test("the first fragment publishes a working snapshot and independent proposals never join", async (t) => {
   const x = await open(t);
@@ -437,28 +413,24 @@ test("the first fragment publishes a working snapshot and independent proposals 
   assert.equal(snapshots.at(-1).activity.proposal, undefined);
   x.timeline({ type: "assistant_message", text: "A".repeat(2200) + "." });
   x.timeline({ type: "assistant_message", text: "Here is my plan:\n- Extract routing\n- Add tests" });
+  x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /^Here is my plan: - Extract routing - Add tests/);
   x.timeline({ type: "assistant_message", text: "I will change the binding." });
+  x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /^I will change the binding\./);
   x.timeline({ type: "assistant_message", text: "My approach is to retry once" });
+  x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /In progress. My approach is to retry once/);
-});
-test("polite follow-up clauses keep the whole spoken instruction in review", async (t) => {
-  const x = await open(t);
-  x.say("Fix auth.ts and please run tests");
-  await x.ask("Fix auth.ts");
-  await x.ask("Run tests");
-  assert.equal(x.state().receipt.drafts, 2);
-  assert.equal(x.host.runCalls.length, 0);
 });
 test("an error from the completion waiter ends the observed turn without a separate hook", async (t) => {
   const x = await open(t, {
     runHandler: () => ({ status: "timeout" }),
     waitHandler: () => ({ status: "error" }),
   });
+  x.say("Run checks");
   await x.ask("Run checks");
   assert.equal(x.state().activity.outcome, "failed");
   assert.equal(x.state().workState, "failed");
@@ -480,20 +452,11 @@ test("public handoffs recognize markdown and punctuation following a private pat
     assert.equal(x.state().activity.ready, ready, text);
   }
 });
-test("an earlier unrelated note cannot stand in for the late transcript of a held request", async (t) => {
-  const x = await open(t);
-  x.say("We prefer dark blue.");
-  await x.ask("The user wants you to run the linter.");
-  x.say("Run the linter please");
-  const result = await x.manager.stop(x.ref);
-  assert.equal(result.receipt.drafts, 1);
-  assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 0);
-  assert.equal((await x.history()).turns.at(-1).manual, true);
-});
 test("one proposal can span multiple anonymous fragments", async (t) => {
   const x = await open(t);
   await x.start();
   for (const text of ["I'll", " keep", " the old code."]) x.timeline({ type: "assistant_message", text });
+  x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /I'll keep the old code\./);
 });
@@ -522,6 +485,7 @@ test("reconnect announces a refused submission once and never retries it", async
         refuse = reject;
       }),
   });
+  x.say("Run tests");
   await x.ask("Run tests");
   await x.control({ degraded: true });
   refuse(new Error("sendAgentMessage rejected"));
@@ -533,26 +497,101 @@ test("reconnect announces a refused submission once and never retries it", async
   assert.equal(x.replies().length, 1);
   assert.match(x.replies()[0], /rejected/);
   assert.equal(x.host.runCalls.length, 1);
-  x.say("Please run those tests");
   await x.manager.stop(x.ref);
   assert.equal(x.host.sentMessages.length, 0);
 });
-test("a polite closing comma still allows a single action; conditionals and alternatives stay held", async (t) => {
-  const x = await open(t);
-  for (const prompt of [
-    "Run the unit tests, please.",
-    "Check if the server is running",
-    "Run tests, deploy",
-    "Deploy if tests pass",
-    "Run this or that",
-  ]) {
-    x.say(prompt);
-    await x.ask(prompt);
+
+test("a hands-free check-in passes full answers to the worker and queues one chronological debrief", async (t) => {
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply: "Worker follow-up." }) });
+  const expected = [],
+    requests = [];
+  for (let i = 1; i <= 15; i++) {
+    const relayed = i >= 4 && i !== 13;
+    const speech =
+      i === 10
+        ? "No cambies los archivos todavía."
+        : i === 12
+          ? "Por favor, pregunta qué estamos revisando."
+          : "Answer number " + i;
+    if (relayed) {
+      await x.ask(i === 10 ? "cambies los archivos todavía" : i === 12 ? "revisando" : speech);
+      assert.equal(x.host.runCalls.length, requests.length);
+      requests.push(speech);
+    }
+    x.say(speech);
+    await settle();
+    const response =
+      i === 6 ? "A long answer. " + "x".repeat(1850) + " End of answer." : "Response number " + i;
+    x.cb.onTranscriptDone("assistant", response);
+    expected.push("- User (voice): " + speech, "- Voice Assistant: " + response);
   }
+  assert.equal(x.state().receipt.drafts, 0);
+  assert.equal(requests.length, 11);
   assert.deepEqual(
-    (await x.history()).receipt.operations.map((op) => op.status),
-    ["accepted", "accepted", "held", "held", "held"],
+    x.host.runCalls.map((m) => m.text.split("Requested task:\n").at(-1)),
+    requests,
   );
-  await x.ask("What failed?");
-  assert.match(x.replies().at(-1), /No confirmed error/);
+  assert.deepEqual(x.replies(), Array(11).fill("Worker follow-up."));
+  const [a, b] = await Promise.all([x.manager.stop(x.ref), x.manager.stop(x.ref)]);
+  assert.equal(a.contextSynced && b.contextSynced, true);
+  assert.equal(x.host.sentMessages.length, 1);
+  const [notes] = x.host.sentMessages;
+  assert.equal(notes.options.activeTurnBehavior, "queue");
+  assert.match(notes.text, /^\[Voice Context Sync\]/);
+  assert.match(notes.text, /Do not use tools, edit files or start work/);
+  assert.deepEqual(notes.text.split("\n").slice(-expected.length), expected);
+  assert.equal(a.receipt.operations.at(-1).included.length, 30);
+  assert.equal(a.unsyncedTurns, 0);
+  assert.equal((await x.history()).turns.filter((t) => t.delegated).length, 11);
+});
+test("an active turn alone is not evidence for a missing explanation", async (t) => {
+  const x = await open(t);
+  await x.start();
+  x.say("Explain the proposed solution");
+  await x.ask("Explain the proposed solution");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.equal(x.replies().length, 0);
+});
+test("a word fragment inside an unrelated word cannot authorize work", async (t) => {
+  const x = await open(t);
+  await x.ask("test");
+  x.say("The contest ended.");
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies()[0], /Nothing sent/);
+});
+test("switching modes while Paseo acknowledges a message retains the eventual answer", async (t) => {
+  let release;
+  const x = await open(t, {
+    send: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    runHandler: () => ({ status: "idle", reply: "Checks passed." }),
+  });
+  x.say("Run checks");
+  await x.ask("Run checks");
+  await x.control({ mode: "brainstorm" });
+  release();
+  await settle();
+  assert.deepEqual(x.replies(), ["Checks passed."]);
+  assert.equal((await x.manager.stop(x.ref)).contextSynced, false);
+});
+test("mode changes keep the answer to an already accepted message", async (t) => {
+  let finish;
+  const x = await open(t, {
+    runHandler: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  x.say("Run checks");
+  await x.ask("Run checks");
+  await x.control({ mode: "brainstorm" });
+  x.say("Private idea");
+  await x.control({ mode: "ordinary" });
+  finish({ status: "idle", reply: "Tests passed." });
+  await settle();
+  assert.deepEqual(x.replies(), ["Tests passed."]);
+  await x.manager.stop(x.ref);
+  assert.doesNotMatch(x.host.sentMessages[0].text, /Private idea/);
 });

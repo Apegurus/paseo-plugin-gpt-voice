@@ -35,12 +35,16 @@ async function setup(provider = "codex", mode = "ordinary", page) {
   const cb = transport.getCallbacks();
   let count = 0;
   const ask = (prompt) => cb.onDelegation({ delegationId: "d" + ++count, prompt });
+  const request = (prompt) => {
+    cb.onTranscriptDone("user", prompt);
+    ask(prompt);
+  };
   const state = () => manager.getStatus(agentId, owner).activeSession;
   const control = (data) => manager.control({ ...ref, ...data });
   const timeline = (item, turnId = "w1") => host.event({ type: "timeline", turnId, item });
   const start = (turnId = "w1") =>
     host.update({ status: "running", activeTurn: { turnId, startedAt: new Date().toISOString() } });
-  return { host, transport, manager, canceled, sent, ask, state, control, timeline, start, ref, cb };
+  return { host, transport, manager, canceled, sent, ask, request, state, control, timeline, start, ref, cb };
 }
 const tool = (callId, detail, status = "completed", error = null) => ({
   type: "tool_call",
@@ -63,11 +67,11 @@ for (const provider of ["codex", "claude", "antigravity", "omp"]) {
       " fixture · observe bound work, review native permission, cancel only the verified turn and leave other work active",
     async () => {
       const x = await setup(provider);
-      x.ask("Run checks");
+      x.request("Run checks");
       await settle();
       const id = "turn-" + x.sent[0].opts.messageId;
       await x.start(id);
-      x.ask("Update the documentation");
+      x.request("Update the documentation");
       await settle();
       x.host.setQueue([{ id: x.sent[1].opts.messageId }]);
       assert.equal(x.sent.length, 2);
@@ -130,7 +134,7 @@ test("all six live questions are grounded, with one review notice after silence 
   x.timeline(tool("next", check, "running"));
   x.timeline({ type: "assistant_message", text: "I propose keeping the old peer muted." });
   const answer = (prompt) => {
-    x.ask(prompt);
+    x.request(prompt);
     return x.transport.delegationContexts.at(-1).text;
   };
   assert.match(answer("What is it doing? How far along is it?"), /retried/);
@@ -193,16 +197,14 @@ test("Brainstorm blocks delegation and requires explicit selection after mode ch
   assert.equal(x.sent.length, 1);
   assert.doesNotMatch(x.sent[0].text, /private/);
   const result = await x.manager.stop(x.ref);
-  assert.equal(result.contextSynced, false);
-  assert.equal(result.receipt.drafts, 1);
+  assert.equal(result.contextSynced, true);
+  assert.doesNotMatch(x.sent.at(-1).text, /secret decision|private text/);
+  assert.equal(result.receipt.drafts, 0);
   assert.ok(result.unsyncedTurns >= 2);
 });
-test("a draft stays inert across multiple delegation events until one reviewed submission", async () => {
+test("an optional manual instruction needs one confirmed submission", async () => {
   const x = await setup();
-  x.cb.onTranscriptDone("user", "Draft a plan to update both modules");
-  x.ask("Edit module one");
-  x.ask("Edit module two");
-  await settle();
+  x.cb.onTranscriptDone("user", "Discussion only");
   assert.equal(x.sent.length, 0);
   const review = (action) =>
     x.manager.review(x.host.api, { ...x.ref, revision: x.state().receipt.revision, action });
@@ -214,7 +216,7 @@ test("a draft stays inert across multiple delegation events until one reviewed s
   };
   await review(submit);
   await review(submit);
-  await x.manager.stop(x.ref);
+  await x.manager.stop({ ...x.ref, syncContext: false });
   assert.equal(x.sent.length, 1);
   assert.match(x.sent[0].text, /Verify each/);
 });
@@ -228,11 +230,14 @@ test("permission responses never swallow the next delegation before its final tr
   assert.equal(x.state().workState, "working");
   x.ask("Run checks");
   await settle();
+  assert.equal(x.sent.length, 0);
+  x.cb.onTranscriptDone("user", "Run checks");
+  await settle();
   assert.equal(x.sent.length, 1);
   assert.doesNotMatch(x.sent[0].text, /go ahead/);
-  x.cb.onTranscriptDone("user", "Run checks");
   await x.manager.stop(x.ref);
-  assert.equal(x.sent.length, 1);
+  assert.equal(x.sent.length, 2);
+  assert.doesNotMatch(x.sent[1].text, /go ahead/);
 });
 
 for (const missing of ["gap", "staleCursor", "error", "identity"]) {
@@ -257,11 +262,11 @@ for (const missing of ["gap", "staleCursor", "error", "identity"]) {
 
 test("cancel correlates one delivery and leaves the queued follow-up alone", async () => {
   const x = await setup();
-  x.ask("Run checks");
+  x.request("Run checks");
   await settle();
   const workId = "turn-" + x.sent[0].opts.messageId;
   await x.start(workId);
-  x.ask("Update docs");
+  x.request("Update docs");
   await settle();
   x.host.setQueue([{ id: x.sent[1].opts.messageId }]);
   await x.manager.cancelWork(x.ref.sessionId, x.ref, workId);
@@ -290,8 +295,7 @@ test("one spoken yes cannot send a second, reworded action while a native decisi
     assert.equal(x.sent.length, 0);
     assert.equal(x.state().approvals.length, 1);
     const history = await x.manager.history(x.host.api, x.ref);
-    assert.equal(history.receipt.drafts, 1);
-    assert.equal(history.receipt.operations[0].request, "Continue the edit");
+    assert.equal(history.receipt.drafts, 0);
     await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
     await x.manager.stop(x.ref);
     assert.equal(x.sent.length, 0);
@@ -300,7 +304,7 @@ test("one spoken yes cannot send a second, reworded action while a native decisi
 test("targeted cancel clears a correlated delivery observed before the active turn switched", async () => {
   const x = await setup();
   await x.start("earlier-work");
-  x.ask("Run checks");
+  x.request("Run checks");
   await settle();
   const workId = "turn-" + x.sent[0].opts.messageId;
   assert.equal(x.state().activeDelegations, 1);

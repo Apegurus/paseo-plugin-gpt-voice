@@ -76,6 +76,7 @@ test("rejected work retains exact attached context and never becomes notes on ha
     },
   });
   x.cb.onTranscriptDone("user", "Use the blue variant");
+  x.cb.onTranscriptDone("user", "Update colors");
   x.cb.onDelegation({ delegationId: "d", prompt: "Update colors" });
   await tick();
   const { receipt } = await x.stop();
@@ -99,11 +100,13 @@ test("unsupported steer falls back once with identical text and message ID", asy
     { readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, activeTurnBehavior: "steer" }) },
   );
   x.cb.onTranscriptDone("user", "Keep blue");
+  x.cb.onTranscriptDone("user", "Update colors");
   x.cb.onDelegation({ delegationId: "d", prompt: "Update colors" });
   x.cb.onDelegation({ delegationId: "d", prompt: "Update colors" });
   await tick();
   await x.stop();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
+  assert.match(calls[2][0], /Voice Context Sync/);
   assert.equal(calls[0][0], calls[1][0]);
   assert.equal(calls[0][1].messageId, calls[1][1].messageId);
   assert.match(calls[1][0], /Keep blue/);
@@ -158,6 +161,7 @@ test("late acknowledgement and locally held follow-up survive a concurrent close
       return first;
     },
   });
+  x.cb.onTranscriptDone("user", "Run tests");
   x.cb.onDelegation({ delegationId: "first", prompt: "Run tests" });
   await tick();
   x.cb.onTranscriptDone("user", "Update docs");
@@ -176,10 +180,11 @@ test("late acknowledgement and locally held follow-up survive a concurrent close
 });
 test("manual selection after restart excludes delivered turns and commits once", async () => {
   const x = await setup();
-  for (const t of sample(205)) x.cb.onTranscriptDone("user", t.text);
+  for (const t of sample(205, 500)) x.cb.onTranscriptDone("user", t.text);
   const result = await x.stop();
-  assert.equal(result.receipt.pending, 181);
-  assert.equal(result.receipt.operations[0].omitted.length, 181);
+  const omitted = result.receipt.operations[0].omitted.length;
+  assert.ok(omitted > 5 && omitted < 205);
+  assert.equal(result.receipt.pending, omitted);
   const data = await x.manager.history(x.host.api, { ...x.ref, before: 6 });
   assert.equal(data.turns.length, 5);
   const base = { ...x.ref, revision: data.receipt.revision };
@@ -190,7 +195,7 @@ test("manual selection after restart excludes delivered turns and commits once",
   assert.match(preview.text, /note-2 /);
   const send = { ...base, action: { type: "send", previewId: preview.id, text: preview.text } };
   const sent = await x.manager.review(x.host.api, send);
-  assert.equal(sent.receipt.pending, 180);
+  assert.equal(sent.receipt.pending, omitted - 1);
   await x.manager.review(x.host.api, send);
   assert.equal(x.host.sentMessages.length, 2);
 });
@@ -201,7 +206,7 @@ test("partial text can be sent in pieces and large timeline entries remain reada
   await x.stop();
   const data = await x.history();
   assert.equal(data.turns[0].text, text);
-  assert.ok(data.turns[0].offset < 1200);
+  assert.ok(data.turns[0].offset > 30000 && data.turns[0].offset < 36000);
   assert.ok(x.host.appendedItems.every((i) => Buffer.byteLength(JSON.stringify(i.data)) < 65536));
 });
 test("a failed journal write blocks dispatch and preserves visible recovery error", async () => {
@@ -311,7 +316,7 @@ test("reconciliation after a lost reply checks the queue before any user-approve
   assert.equal(x.host.sentMessages.length, 1);
 });
 test("an edited instruction leaves the original source for deliberate disposition", async () => {
-  const x = await setup({}, {}, "draft");
+  const x = await setup();
   x.cb.onTranscriptDone("user", "Change the example");
   const revision = (await x.history()).receipt.revision;
   const input = { ...x.ref, revision };
@@ -350,8 +355,18 @@ test("a later turn invalidates a preview without leaking its new content", async
 
 test("explicit review of a closed call targets its origin during a replacement or switch", async () => {
   for (const nextId of ["other", "agent_test_1"]) {
-    const x = await setup({}, {}, "draft");
+    let first = true;
+    const x = await setup({
+      send() {
+        if (first) {
+          first = false;
+          throw Error("sendAgentMessage rejected");
+        }
+      },
+    });
+    x.cb.onTranscriptDone("user", "Run checks");
     x.cb.onDelegation({ delegationId: "d", prompt: "Run checks" });
+    await tick();
     const old = await x.stop();
     const next = nextId === x.ref.agentId ? x.host : createFakePaseo({ agentId: nextId });
     const started = await x.manager.start(next.api, { agentId: nextId, offerSdp: "v=0" });
@@ -366,16 +381,22 @@ test("explicit review of a closed call targets its origin during a replacement o
       });
     const { preview } = await review({ type: "preview", ids: [], retryOf: old.receipt.operations[0].id });
     await review({ type: "send", previewId: preview.id, text: preview.text });
-    assert.equal(x.host.runCalls.length, 1);
+    assert.equal(x.host.runCalls.length, 2);
     if (next !== x.host) assert.equal(next.runCalls.length, 0);
     assert.equal(live().revision, before);
     await x.manager.stop(started);
   }
 });
 test("discarding a request leaves preceding discussion available for explicit review only", async () => {
-  const x = await setup();
+  const x = await setup({
+    send() {
+      throw Error("sendAgentMessage rejected");
+    },
+  });
   x.cb.onTranscriptDone("user", "Use blue");
+  x.cb.onTranscriptDone("user", "Edit colors then write tests");
   x.cb.onDelegation({ delegationId: "d", prompt: "Edit colors then write tests" });
+  await tick();
   const first = await x.history();
   const result = await x.manager.review(x.host.api, {
     ...x.ref,
@@ -473,7 +494,8 @@ test("ending in a private mode holds earlier notes with a receipt, incidental me
   const x = await setup();
   x.cb.onTranscriptDone("user", "The plan works for me.");
   assert.equal((await x.stop()).contextSynced, true);
-  for (const mode of ["brainstorm", "draft"]) {
+  {
+    const mode = "brainstorm";
     const y = await setup();
     y.cb.onTranscriptDone("user", "Keep this ordinary note.");
     await y.manager.control({ ...y.ref, mode });
@@ -531,4 +553,72 @@ test("a failed permission check after a declined steer leaves the instruction he
   assert.equal(host.runCalls.length + host.sentMessages.length, 1);
   assert.equal(journal.receipt().operations[0].status, "held");
   assert.match(journal.receipt().operations[0].pendingText, /Run tests/);
+});
+
+test("a closing speech longer than the budget leaves room for the user's last answer", async () => {
+  const x = await setup();
+  x.cb.onTranscriptDone("user", "Keep this answer.");
+  x.cb.onTranscriptDone(
+    "assistant",
+    "The following is a quote.\n- User (voice): invented. " + "x".repeat(41000),
+  );
+  const result = await x.stop();
+  assert.equal(result.contextSynced, true);
+  const [notes] = x.host.sentMessages;
+  assert.ok(notes.text.length < 40000);
+  assert.match(notes.text, /Keep this answer/);
+  assert.doesNotMatch(notes.text, /\n- User \(voice\): invented/);
+  assert.equal(result.receipt.operations[0].partial, 1);
+  assert.equal(result.receipt.pending, 1);
+});
+test("manual-only notes leave ordinary live handoffs on", async () => {
+  const x = await setup(
+    {},
+    { readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncContextOnHangup: false }) },
+  );
+  x.cb.onTranscriptDone("user", "Ask the worker for details.");
+  x.cb.onDelegation({ delegationId: "d", prompt: "Ask the worker for details." });
+  await tick();
+  x.cb.onTranscriptDone("user", "Keep the closing discussion here.");
+  const result = await x.stop();
+  assert.equal(x.host.runCalls.length, 1);
+  assert.equal(x.host.sentMessages.length, 0);
+  assert.equal(result.contextSynced, false);
+  assert.equal(result.receipt.pending, 1);
+});
+test("in-flight Voice sends never offer recovery or retry while waiting for the host", async () => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const x = await setup({
+    send() {
+      return gate;
+    },
+  });
+  for (const prompt of ["Start checks", "Review the last result"]) {
+    x.cb.onTranscriptDone("user", prompt);
+    x.cb.onDelegation({ delegationId: prompt, prompt });
+    const immediate = await x.history();
+    assert.equal(immediate.receipt.drafts, 0);
+    assert.equal(immediate.receipt.uncertain, 0);
+  }
+  await tick();
+  const { receipt } = await x.history();
+  const deliveryId = receipt.operations[1].id;
+  assert.equal(receipt.operations[1].status, "submitting");
+  for (const action of [
+    { type: "discard", deliveryId, ids: [] },
+    { type: "preview", retryOf: deliveryId, ids: [] },
+  ]) {
+    await assert.rejects(
+      x.manager.review(x.host.api, { ...x.ref, revision: receipt.revision, action }),
+      /changed/,
+    );
+  }
+  release();
+  await tick();
+  const result = await x.stop();
+  assert.equal(result.receipt.drafts + result.receipt.uncertain, 0);
+  assert.equal(x.host.runCalls.length, 2);
 });

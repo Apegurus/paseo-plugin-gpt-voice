@@ -20,7 +20,7 @@ export const MAX_CUSTOM_INSTRUCTIONS_CHARS = 2500;
 export const DEFAULT_VOICE_BEHAVIOR_PROMPT = [
   "You already have this conversation's context in initial_items.",
   "Handle ordinary conversation, brainstorming, clarifications, and walking through any information, questions, or options already in initial_items directly in voice—clearly and with enough context rather than cryptic shorthand.",
-  "Delegate to the bound Paseo agent only when the user wants it to take an action, use its tools, apply or record decisions, or retrieve details not present in initial_items.",
+  "In Voice mode, involve the bound Paseo agent for requested work, verification, missing information and follow-up answers the user wants relayed.",
   "Keep talking naturally while delegated work runs, alert clearly if Paseo permission approval is needed, and summarize results concisely.",
 ].join(" ");
 

@@ -1,12 +1,5 @@
 import { Activity, approval, fact } from "./activity";
-import {
-  draftIntent,
-  permissionReply,
-  queryKind,
-  reviewReason,
-  sameInstruction,
-  spokenSequence,
-} from "./routing";
+import { matchesSpeech, permissionReply, queryKind } from "./routing";
 import type { Approval } from "../shared/activity";
 import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -39,11 +32,12 @@ import {
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
+const SPEECH_WINDOW_MS = 5000;
 const MAX_TIMELINE_PAGES = 5;
 const TIMELINE_PAGE_LIMIT = 120;
 import { Journal, type Handle } from "./journal";
 import { createCandidate, dispatch, Reviews } from "./delivery";
-import type { CallRef, ReviewInput, Receipt, Delivery } from "../shared/delivery";
+import type { CallRef, ReviewInput, Receipt, Delivery, Turn } from "../shared/delivery";
 
 type Mode = VoiceSessionSnapshot["mode"];
 interface CloseSummary {
@@ -83,13 +77,13 @@ interface ActiveSession {
   mode: Mode;
   concise: boolean;
   generation: number;
+  modeRevision: number;
   seen: Set<string>;
   submissions: Promise<void>;
   canceling: boolean;
   active: Map<string, string>;
   pendingResults: Map<string, { text: string; reviewId?: string }>;
   syncAtStart: boolean;
-  approvalPending: boolean;
   activity: Activity;
   updates: NonNullable<VoiceSessionSnapshot["updates"]>;
   speech?: boolean;
@@ -97,13 +91,14 @@ interface ActiveSession {
   noticeTimer?: ReturnType<typeof setTimeout>;
   lastNotice?: string;
   facts?: string;
-  nextPrompt?: { text: string; operation?: Delivery };
-  holdCapture: boolean;
-  privateCaption: boolean;
+  pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout> };
+  claimed?: number;
+  boundary: number;
+  captions: Set<Turn["role"]>;
+  privateCaptions: Set<Turn["role"]>;
   lease?: ReturnType<typeof setTimeout>;
   deadline: number;
   degraded: boolean;
-  modeBoundary?: number;
 }
 type Subscriber = { agentId?: string; owner?: string; push: (event: VoiceEvent) => Promise<void> };
 export interface VoiceSessionManagerOptions {
@@ -186,9 +181,8 @@ export class VoiceSessionManager {
       activeDelegations: own ? s.active.size : 0,
       liveCaptionRole: own ? s.liveCaptionRole : null,
       liveCaptionText: own ? s.liveCaptionText : "",
-      recentTranscript: own ? [...s.journal.turns.values()].slice(-20) : [],
+      recentTranscript: own ? s.journal.view().slice(-20) : [],
       lastError: own ? s.lastError : null,
-      holding: own && s.holdCapture,
       activity: own ? { ...s.activity.state } : undefined,
       approvals: own ? [...s.pendingPermissions.values()] : undefined,
       updates: own ? s.updates : undefined,
@@ -290,6 +284,7 @@ export class VoiceSessionManager {
         mode: input.mode ?? "ordinary",
         concise: !!input.concise,
         generation: 0,
+        modeRevision: 0,
         seen: new Set(),
         submissions: Promise.resolve(),
         canceling: false,
@@ -297,12 +292,12 @@ export class VoiceSessionManager {
         deadline: Infinity,
         degraded: false,
         syncAtStart: settings.syncContextOnHangup,
-        approvalPending: false,
         activity: new Activity(agent.cwd),
         pendingResults: new Map(),
         updates: "milestones",
-        holdCapture: false,
-        privateCaption: false,
+        boundary: 0,
+        captions: new Set(),
+        privateCaptions: new Set(),
       };
       if (agent.activeTurn) active.activity.start(agent.activeTurn.turnId, agent.activeTurn.startedAt);
       this.session = s = active;
@@ -324,7 +319,11 @@ export class VoiceSessionManager {
       });
       const transport = await this.transportAdapter.open({
         offerSdp: input.offerSdp,
-        instructions: instructions + " Initial mode " + active.mode + ".",
+        instructions:
+          instructions +
+          (active.mode === "ordinary"
+            ? " Voice mode is active."
+            : " Brainstorm mode is active. Never delegate."),
         initialItems: briefing.initialItems,
         voice: input.voice ?? (settings.voice === "account-default" ? undefined : settings.voice),
         signal: s.abort.signal,
@@ -378,8 +377,10 @@ export class VoiceSessionManager {
     }
   }
   private delta(s: ActiveSession, role: "user" | "assistant", delta: string) {
+    if (this.session !== s || s.status !== "live") return;
+    s.captions.add(role);
+    if (s.mode !== "ordinary" || !this.live(s) || s.pendingPermissions.size) s.privateCaptions.add(role);
     if (!this.live(s)) return;
-    if (s.mode !== "ordinary") s.privateCaption = true;
     s.liveCaptionText = ((s.liveCaptionRole === role ? s.liveCaptionText : "") + delta).slice(-2000);
     s.liveCaptionRole = role;
     this.emit(s, {
@@ -394,18 +395,11 @@ export class VoiceSessionManager {
   private turn(s: ActiveSession, role: "user" | "assistant", text: string) {
     if (this.session !== s || s.status !== "live" || !text.trim()) return;
     const question = role === "user" ? queryKind(text) : undefined;
-    if (role === "user") s.approvalPending = permissionReply(text, s.pendingPermissions.size);
     if (question === "watch") s.activity.watch(true);
-    if (question) this.inform(s, question);
-    if (role === "user" && s.mode === "ordinary" && !s.privateCaption && !s.degraded) {
-      if (draftIntent(text) || (!question && spokenSequence(text))) s.holdCapture = true;
-    }
-    s.liveCaptionText = "";
-    s.liveCaptionRole = null;
+    if (question && s.activity.canAnswer(question)) this.inform(s, question);
     const seq = s.journal.turns.size + 1;
-    const id = s.id + ":" + seq;
     const turn = {
-      id,
+      id: s.id + ":" + seq,
       sessionId: s.id,
       seq,
       role,
@@ -413,104 +407,131 @@ export class VoiceSessionManager {
       observedAt: new Date().toISOString(),
       private:
         s.mode !== "ordinary" ||
-        s.degraded ||
-        s.holdCapture ||
-        s.privateCaption ||
-        s.approvalPending ||
-        !!question ||
+        !this.live(s) ||
+        s.privateCaptions.has(role) ||
+        s.pendingPermissions.size > 0 ||
+        (role === "user" && permissionReply(text)) ||
         scrubVoiceText(text) !== text,
       pinned: false,
       bookmarked: false,
     };
-    // A late transcript can follow its delegation. Hold it instead of implicitly resending.
-    if (role === "user") {
-      if (
-        s.nextPrompt &&
-        (s.nextPrompt.operation?.status !== "accepted" || sameInstruction(turn.text, s.nextPrompt.text))
-      )
-        turn.private = true;
-      s.nextPrompt = undefined;
+    s.privateCaptions.delete(role);
+    s.captions.delete(role);
+    if (s.liveCaptionRole === role) {
+      s.liveCaptionText = "";
+      s.liveCaptionRole = null;
     }
-    s.privateCaption = false;
     void s.journal.append(turn).then(() => {
       if (s.journal.failed) this.update(s);
     });
     this.emit(s, { type: "transcript_done", sessionId: s.id, agentId: s.agentId, entry: turn });
     this.update(s);
-  }
-  private holdReason(s: ActiveSession, prompt: string, op: Delivery) {
-    if (!this.live(s)) return "Connection interrupted. Check the request before sending.";
-    if (s.mode === "draft" || s.holdCapture) return "Draft capture is active.";
-    if (s.canceling) return "Work is being canceled.";
-    if (s.approvalPending || (s.pendingPermissions.size && !op.source))
-      return "Check the request separately from the permission in Paseo.";
-    // The adapter supplies no trusted source ID. Require a fresh, eligible
-    // utterance after a mode change, even when a late delegation arrives first.
-    if (s.modeBoundary !== undefined) {
-      const latest = s.journal.view().at(-1);
-      if (
-        !latest ||
-        latest.seq <= s.modeBoundary ||
-        latest.role !== "user" ||
-        latest.held ||
-        latest.manual ||
-        latest.offset !== 0 ||
-        !sameInstruction(latest.text, prompt)
-      )
-        return "The request does not match fresh speech after the mode change.";
+    const pending = this.takePending(s);
+    if (pending) {
+      if (role === "user" && matchesSpeech(turn.text, pending.prompt)) this.relay(s, pending, turn);
+      else this.unmatched(s, pending);
     }
-    return reviewReason(prompt);
   }
+
+  private takePending(s: ActiveSession) {
+    const pending = s.pending;
+    if (pending) clearTimeout(pending.timer);
+    s.pending = undefined;
+    return pending?.event;
+  }
+
+  private unmatched(s: ActiveSession, d: VoiceDelegationEvent) {
+    this.reply(
+      s,
+      d.delegationId,
+      "Nothing sent. I couldn't match the request to your speech. Please repeat it.",
+    );
+  }
+
+  private boundary(s: ActiveSession) {
+    s.boundary = s.journal.turns.size;
+    for (const role of s.captions) s.privateCaptions.add(role);
+    if (this.takePending(s)) s.privateCaptions.add("user");
+  }
+
   private delegate(s: ActiveSession, d: VoiceDelegationEvent) {
     if (this.session !== s || s.status !== "live" || s.seen.has(d.delegationId)) return;
     s.seen.add(d.delegationId);
-    // The transport can deliver either half first. Only a matching adjacent
-    // utterance can rule out a late transcript. A prior discussion note
-    // included as context is not evidence that the instruction has arrived.
     const last = s.journal.turns.get(s.id + ":" + s.journal.turns.size);
-    const matched = last?.role === "user" && sameInstruction(last.text, d.prompt);
-    if (s.mode === "brainstorm") {
-      if (!matched) s.nextPrompt = { text: d.prompt };
+    const adjacent = last?.role === "user" && !s.captions.has("user") && matchesSpeech(last.text, d.prompt);
+    if (
+      !this.live(s) ||
+      s.mode !== "ordinary" ||
+      s.canceling ||
+      s.pendingPermissions.size ||
+      permissionReply(d.prompt)
+    ) {
+      if (!adjacent) s.privateCaptions.add("user");
+      this.reply(
+        s,
+        d.delegationId,
+        s.pendingPermissions.size || permissionReply(d.prompt)
+          ? "Nothing sent. Use the permission card in Paseo."
+          : "Nothing sent. This call is not accepting agent requests.",
+      );
+      return;
+    }
+    // A delegation signals that the user wants the agent involved. Its text
+    // can be an incomplete fragment. Only a final user turn supplies the request.
+    if (adjacent && last.seq > s.boundary && Date.now() - Date.parse(last.observedAt) <= SPEECH_WINDOW_MS) {
+      this.relay(s, d, last);
+      return;
+    }
+    // The usual wire order is delegation.created followed by turn.done.
+    // Collapse split proposals, never wait through another turn or a call boundary.
+    if (s.pending) {
       s.transport?.sendDelegationContext(
         d.delegationId,
         "commentary",
-        "Brainstorm is active. No agent message was sent.",
+        "Waiting for the whole spoken turn. Do not send it again.",
       );
       return;
     }
-    if (permissionReply(d.prompt, s.pendingPermissions.size)) {
-      s.transport?.sendDelegationContext(
-        d.delegationId,
-        "speakable",
-        "Open the permission card in Paseo. No approval was sent.",
-      );
+    s.pending = {
+      event: d,
+      timer: setTimeout(() => {
+        if (this.takePending(s)) this.unmatched(s, d);
+      }, SPEECH_WINDOW_MS),
+    };
+  }
+
+  private relay(s: ActiveSession, d: VoiceDelegationEvent, turn: Turn) {
+    if (turn.seq === s.claimed) return;
+    if (
+      !this.live(s) ||
+      s.mode !== "ordinary" ||
+      s.canceling ||
+      s.pendingPermissions.size ||
+      turn.private ||
+      turn.seq <= s.boundary
+    ) {
+      this.reply(s, d.delegationId, "Nothing sent. This turn is private or blocked.");
       return;
     }
-    if (draftIntent(d.prompt)) s.holdCapture = true;
-    const question = queryKind(d.prompt);
-    if (question) {
-      if (question === "watch") s.activity.watch(true);
-      s.transport?.sendDelegationContext(
+    s.claimed = turn.seq;
+    const question = queryKind(turn.text);
+    if (s.activity.canAnswer(question)) {
+      this.reply(
+        s,
         d.delegationId,
-        "speakable",
         s.activity.answer(question, s.pendingPermissions.size, s.workState === "working"),
       );
-      this.update(s);
       return;
     }
     const generation = s.generation;
-    const candidate = createCandidate(s.journal, "queue", d.prompt);
+    const candidate = createCandidate(s.journal, "queue", turn.text, undefined, "live");
     const op = candidate.delivery;
-    const reason = this.holdReason(s, d.prompt, op);
-    if (!matched && (!s.nextPrompt || s.nextPrompt.operation?.status === "accepted"))
-      s.nextPrompt = { text: d.prompt, operation: op };
-    if (reason) op.reason = reason;
-    void s.journal.save(op);
-    this.update(s);
-    if (reason) {
-      this.reply(s, d.delegationId, "Saved for review. " + reason, op.id);
+    // Manual sends, discards and older unresolved requests also own their sources.
+    if (op.source !== turn.id) {
+      this.unmatched(s, d);
       return;
     }
+    void s.journal.save(op);
     const allowed = async () => {
       const settings = await this.readSettings();
       if (op.status === "held") op.mode = settings.activeTurnBehavior;
@@ -518,38 +539,39 @@ export class VoiceSessionManager {
         this.live(s) &&
         s.generation === generation &&
         !s.canceling &&
-        !s.holdCapture &&
         s.mode === "ordinary" &&
-        !s.approvalPending &&
-        (!s.pendingPermissions.size || !!op.source)
+        !s.pendingPermissions.size &&
+        turn.seq > s.boundary
       );
     };
-    const submit = async () => {
-      await dispatch(s.journal, candidate, allowed);
-      this.update(s);
-      if (!this.current(s) || s.generation !== generation) return;
-      if (op.status !== "accepted") {
-        this.reply(s, d.delegationId, "Review the request in Voice. " + op.reason, op.id);
-        return;
-      }
-      s.active.set(op.id, d.delegationId);
-      if (!s.degraded)
-        s.transport?.sendDelegationContext(
-          d.delegationId,
-          "commentary",
-          "Paseo accepted this message. Completion has not been confirmed.",
-        );
-      this.update(s);
-      void this.follow(s, op, d.delegationId, generation).catch(() => {});
-    };
-    s.submissions = s.submissions.then(submit, submit).catch(() => {
-      s.lastError = "Review the unsent request.";
-      this.update(s);
-    });
+    s.submissions = dispatch(s.journal, candidate, allowed, s.submissions)
+      .then(() => {
+        this.update(s);
+        if (!this.current(s) || s.generation !== generation) return;
+        if (op.status !== "accepted") {
+          this.reply(s, d.delegationId, "No confirmed handoff. " + op.reason, op.id);
+          return;
+        }
+        s.active.set(op.id, d.delegationId);
+        if (!s.degraded)
+          s.transport?.sendDelegationContext(
+            d.delegationId,
+            "commentary",
+            "Paseo accepted this message. You can confirm it was sent. Wait for the agent's response before reporting an answer.",
+          );
+        this.update(s);
+        void this.follow(s, op, d.delegationId).catch(() => {});
+      })
+      .catch(() => {
+        s.lastError = "Review the unsent request.";
+        this.update(s);
+      });
+    this.update(s);
   }
 
-  private async follow(s: ActiveSession, op: Delivery, id: string, generation: number) {
-    const valid = () => this.current(s) && s.generation === generation && !s.canceling && s.active.has(op.id);
+  private async follow(s: ActiveSession, op: Delivery, id: string) {
+    // Mode switches block new sends. They do not cancel already accepted work.
+    const valid = () => this.current(s) && !s.canceling && s.active.has(op.id);
     if (!valid()) return;
     const h = s.journal.handle;
     const page = await h.timeline.refetch({ direction: "tail", projection: "projected", limit: 120 });
@@ -707,8 +729,8 @@ export class VoiceSessionManager {
         s.model = a.runtimeInfo?.model ?? a.model ?? null;
         s.modeLabel =
           a.availableModes.find((m) => m.id === a.currentModeId)?.label ?? a.currentModeId ?? null;
+        if (a.pendingPermissions.length && !s.pendingPermissions.size) this.boundary(s);
         s.pendingPermissions = new Map(a.pendingPermissions.map((p) => [p.id, approval(p)]));
-        if (!s.pendingPermissions.size) s.approvalPending = false;
         if (a.activeTurn) this.beginWork(s, a.activeTurn.turnId, a.activeTurn.startedAt);
         const working = s.workState === "working";
         s.workState = s.pendingPermissions.size
@@ -755,11 +777,12 @@ export class VoiceSessionManager {
     if (s.closingPromise) return s.closingPromise;
     const j = s.journal;
     const reachedLive = s.status === "live";
-    const sync = userEnd && s.syncAtStart && this.live(s) && s.mode === "ordinary" && !s.holdCapture;
+    const sync = userEnd && s.syncAtStart && this.live(s) && s.mode === "ordinary";
     j.call.syncHeld = userEnd && s.syncAtStart && !sync;
     j.call.ended = new Date().toISOString();
     j.call.interrupted = !userEnd;
-    j.call.incomplete = !!s.liveCaptionText;
+    j.call.incomplete = !!s.captions.size || !!s.pending;
+    this.takePending(s);
     j.call.work =
       s.workState === "working" || s.pendingPermissions.size
         ? "active"
@@ -777,20 +800,18 @@ export class VoiceSessionManager {
     s.closingPromise = Promise.resolve()
       .then(async () => {
         let contextSynced = false;
-        if (
-          sync &&
-          j.view().some((t) => t.role === "user" && !t.manual && !t.held && t.offset < t.text.length)
-        ) {
-          const candidate = createCandidate(j, "queue");
-          if (candidate.delivery.included.some((span) => j.turns.get(span.id)?.role === "user")) {
-            const allowed = async () =>
-              !this.disposed && (await this.readSettings()).syncContextOnHangup && !j.retired;
-            if (await allowed().catch(() => false)) {
-              await j.save(candidate.delivery);
-              await dispatch(j, candidate, allowed);
-              contextSynced = candidate.delivery.status === "accepted";
-            }
-          }
+        if (sync) {
+          const candidate = createCandidate(j, "queue", undefined, undefined, "debrief");
+          const allowed = async () =>
+            !this.disposed && (await this.readSettings()).syncContextOnHangup && !j.retired;
+          if (
+            candidate.delivery.included.some((span) => j.turns.get(span.id)?.role === "user") &&
+            (await allowed().catch(() => false))
+          ) {
+            await j.save(candidate.delivery);
+            await dispatch(j, candidate, allowed);
+            contextSynced = candidate.delivery.status === "accepted";
+          } else if (j.turns.size) j.call.syncHeld = true;
         }
         if (reachedLive || j.call.firstSeq || j.turns.size || j.deliveries.size) await j.saveCall();
         if (j.sending.size) {
@@ -831,6 +852,7 @@ export class VoiceSessionManager {
     const s = ref ? this.assertOwner(ref) : this.session;
     if (!s || s.id !== sessionId || !this.live(s) || s.canceling)
       return { canceled: false, message: "No active voice call." };
+    this.boundary(s);
     s.canceling = true;
     try {
       if (ref) {
@@ -893,6 +915,7 @@ export class VoiceSessionManager {
   async review(paseo: PaseoApi, input: ReviewInput) {
     const s = this.session?.id === input.sessionId ? this.session : null;
     const gen = s?.generation;
+    const modeRevision = s?.modeRevision;
     const result = await this.reviews.run(
       input,
       () => this.load(paseo, input),
@@ -911,6 +934,7 @@ export class VoiceSessionManager {
         return (
           this.live(this.assertOwner(input)) &&
           s.generation === gen &&
+          s.modeRevision === modeRevision &&
           s.mode !== "brainstorm" &&
           !s.canceling
         );
@@ -938,20 +962,21 @@ export class VoiceSessionManager {
     const s = this.assertOwner(input);
     if (s.status !== "live") throw new Error("Voice is closing.");
     if (input.renew) this.renew(s);
-    if (input.mode && (input.mode !== s.mode || s.holdCapture)) {
-      if (s.liveCaptionText) s.privateCaption = true;
+    if (input.mode && input.mode !== s.mode) {
+      this.boundary(s);
       s.mode = input.mode;
-      s.generation++;
-      s.modeBoundary = s.journal.turns.size;
-      s.holdCapture = false;
+      s.modeRevision++;
       this.clearSpeech(s);
       s.transport?.sendSessionContext(
         "commentary",
-        "Mode changed to " + input.mode + ". Hold pending requests for explicit review.",
+        input.mode === "ordinary"
+          ? "Voice mode resumed. Delegate only new requests. Never share private discussion."
+          : "Brainstorm mode is active. Never delegate.",
       );
     }
     if (input.concise !== undefined) s.concise = input.concise;
     if (input.degraded !== undefined && s.degraded !== input.degraded) {
+      if (input.degraded) this.boundary(s);
       s.degraded = input.degraded;
       if (!s.degraded) {
         for (const [id, { text, reviewId }] of s.pendingResults) {
@@ -970,7 +995,6 @@ export class VoiceSessionManager {
       const current = (await s.journal.handle.refresh())?.agent;
       if (!this.live(s) || !current || current.archivedAt) throw new Error("Conversation unavailable.");
       s.pendingPermissions = new Map(current.pendingPermissions.map((p) => [p.id, approval(p)]));
-      if (!s.pendingPermissions.size) s.approvalPending = false;
       s.workState = s.pendingPermissions.size
         ? "awaiting_permission"
         : current.status === "running"
@@ -1001,6 +1025,7 @@ export class VoiceSessionManager {
   async onAgentPermissionRequested(agentId: string, requestId: string, toolName: string, details?: Approval) {
     const s = this.session;
     if (!s || s.agentId !== agentId || !this.current(s)) return;
+    this.boundary(s);
     s.pendingPermissions.set(requestId, details ?? approval({ id: requestId, name: toolName }));
     s.workState = "awaiting_permission";
     this.inform(s);
@@ -1012,11 +1037,10 @@ export class VoiceSessionManager {
     s.pendingPermissions.delete(requestId);
     this.clearSpeech(s);
     if (!s.pendingPermissions.size) {
-      s.approvalPending = false;
       s.workState = s.active.size || (s.activity.state.id && !s.activity.state.outcome) ? "working" : "idle";
       for (const [key, id] of s.active) {
         const op = s.journal.deliveries.get(key);
-        if (op) void this.follow(s, op, id, s.generation).catch(() => {});
+        if (op) void this.follow(s, op, id).catch(() => {});
       }
     }
     this.inform(s);

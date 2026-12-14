@@ -240,7 +240,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               <SettingsSwitch
                 label="Sync discussion notes on hang-up"
                 disabled={settings.saving}
-                hint="Send eligible notes to the agent. Ending in Brainstorm or with draft capture active holds all unsent notes for review."
+                hint="Queue a debrief of eligible speech, including live requests. Ending in Brainstorm skips the debrief."
                 value={draft.syncContextOnHangup}
                 onValueChange={(value) => update("syncContextOnHangup", value)}
               />
@@ -256,15 +256,15 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 }}
               />
               <Label theme={theme} muted small>
-                Manual sync still stores transcripts and recovery drafts in the chat. Direct requests can
-                include discussion context.
+                Manual sync still saves the transcript in the chat. Direct requests can include discussion
+                context.
               </Label>
             </Fold>
             <Fold
               theme={theme}
               label="Voice instructions"
               icon="TextQuote"
-              detail="Voice, Brainstorm and Draft"
+              detail="Voice and Brainstorm"
               value={draft.customInstructions.trim() ? "Custom" : "Built-in"}
             >
               <Label theme={theme}>

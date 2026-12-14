@@ -49,13 +49,12 @@ export const voiceSessionSnapshotSchema = z.object({
   liveCaptionText: z.string(),
   lastError: z.string().nullable(),
   recentTranscript: z.array(voiceTranscriptEntrySchema),
-  holding: z.boolean().optional(),
   activity: activitySchema.optional(),
   approvals: z.array(approvalSchema).optional(),
   updates: z.enum(["on-demand", "important", "milestones", "detailed"]).optional(),
   receipt: receiptSchema.optional(),
   revision: z.number().default(0),
-  mode: z.enum(["ordinary", "brainstorm", "draft"]).default("ordinary"),
+  mode: z.enum(["ordinary", "brainstorm"]).default("ordinary"),
   concise: z.boolean().default(false),
 });
 export type VoiceSessionSnapshot = z.infer<typeof voiceSessionSnapshotSchema>;
@@ -65,8 +64,8 @@ export const voiceStartRpc = defineRpc({
   input: z.object({
     agentId: z.string().min(1),
     offerSdp: z.string().min(1),
-    protocol: z.literal(2),
-    mode: z.enum(["ordinary", "brainstorm", "draft"]).optional(),
+    protocol: z.literal(3),
+    mode: z.enum(["ordinary", "brainstorm"]).optional(),
     concise: z.boolean().optional(),
     voice: z.string().min(1).optional(),
   }),
@@ -186,7 +185,7 @@ export const voiceControlRpc = defineRpc({
   name: "voice.control",
   input: callRef.extend({
     owner: z.string().min(1),
-    mode: z.enum(["ordinary", "brainstorm", "draft"]).optional(),
+    mode: z.enum(["ordinary", "brainstorm"]).optional(),
     concise: z.boolean().optional(),
     interrupt: z.boolean().optional(),
     workId: z.string().optional(),

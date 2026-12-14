@@ -12,19 +12,17 @@ These screenshots use the browser test host and synthetic examples. Paseo suppli
 
 Use Paseo desktop or secure web (HTTPS or localhost) with plugins enabled. The manifest requires Paseo 0.20.3 or later. The daemon needs `codex` and `paseo` on its command path, a valid ChatGPT sign-in in Codex and access to the private voice service. Check **Settings → Plugins → GPT Voice → Check setup**. A local login check cannot establish upstream access.
 
-OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Ending in Brainstorm or with draft capture active holds all unsent notes for review, including earlier discussion. For manual sync, open **Sharing and history**, turn off **Sync discussion notes on hang-up** and save changes before starting. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
+OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Ending in Brainstorm skips the entire debrief. Returning to Voice keeps Brainstorm turns out of automatic delivery. For manual sync, open **Sharing and history**, turn off **Sync discussion notes on hang-up** and save changes before starting. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
 
 ## Choose how voice works
 
-Hover over a mode or tab to it for a preview. The selected mode stays highlighted. On touch, tap the information icon to compare all three without switching.
+Hover over a mode or tab to it for a preview. The selected mode stays highlighted. On touch, tap the information icon to compare both modes without switching.
 
 | Mode | A request such as “Run tests” | Sending from review |
 | --- | --- | --- |
-| Voice | Can go straight to your agent. Check the transcript for held requests. | Available |
+| Voice | Voice can ask the agent, pass on answers and start work hands-free. **Sent to Paseo** confirms acceptance. | Available |
 | Brainstorm | Stays in the transcript. No new request goes to your agent. | Switch modes or end the call first |
-| Draft | The plugin saves proposed requests as drafts. | Preview, edit and send explicitly |
-
-Switching modes leaves existing work running and keeps unsent drafts for review. In any mode, a tool that needs approval still goes through Paseo.
+Switching modes leaves accepted work running. Approvals happen in Paseo. While a permission is pending, Voice blocks new spoken requests. Resolve the card and repeat the request if needed.
 
 **Voice instructions** apply to new calls across all modes and conversations on this host. Custom text replaces the built-in behavior prompt. Choose **Edit built-in prompt** to keep its guidance and add your preferences. These settings leave your coding agent's instructions and permissions unchanged.
 
@@ -35,12 +33,18 @@ The live view keeps **Mute**, **Interrupt** and **Hang up** in reach. The bars f
 Open **Voice live · Options** in the sidebar footer or type `/voice` in the bound chat during a call. Here you can choose devices, set large captions, change modes, inspect work and review older turns. Choose **Transcript** to return. Alerts appear in the live view when something needs attention.
 
 1. Choose **Brainstorm** before starting to discuss an idea without sending work or notes. Its transcript stays in the conversation. Return to **Voice** and explicitly select anything you want to share.
-2. Use **Draft** for a multi-step instruction. In **Review transcript**, expand a turn using its timestamp. Select context or choose **Draft quote**. Edit one instruction, verify the chat, queue or steer mode and outgoing text, then send once. The existing composer stays intact. A clear single request in ordinary mode can go straight to the bound agent.
+2. In **Voice**, try “Ask the agent which tests failed and explain the options.” Follow up in your own language. Voice can answer from confirmed context or consult the agent and relay the result. If it cannot match a proposed request to your finalized speech, it asks you to repeat it.
 3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, confirmed edits, the agent's public explanation when available, queue evidence and unresolved approvals. Choose one of four **Spoken updates** levels to hear progress on request, at important events, at milestones or in detail. This choice lasts for the call. Each new call starts at **Milestones**. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
 4. **Mute** disables input. **Interrupt** stops playback. **Cancel work** requires a separate target check and confirmation. **Hang up** ends voice and leaves accepted work in Paseo.
 5. After a clean hang-up, look under **Previous call** for the transcript. Recovery details, unsent turns and unresolved deliveries appear above **New call** when they need attention. **Accepted** means Paseo acknowledged a message. The execution outcome is separate. In **Review transcript**, open **Search** and select **Unsent** for shortened or missing turns. Search only covers loaded pages. For uncertain delivery, **Check Paseo** first. A resend can repeat work. Review pending requests through the timeline's call card even after restarting the client.
 
-The host owns the queue. Voice never schedules an independent task list. A note sync is a queued message and can start a provider turn. The prompt asks the agent to acknowledge the notes without doing work. Pinning a turn marks a decision in the call record. It does not imply a provider will remember it forever.
+### What reaches the agent
+
+**During the call** the voice service signals when to involve the bound agent. The plugin pairs that signal with the adjacent final user turn within five seconds. It sends the entire utterance once, even if the signal contains only the end of the sentence. Multiple steps stay together. The agent can also get recent eligible context within 24 turns, 4,500 characters and 1,200 characters per turn. The host owns the queue.
+
+**On hang-up** Voice queues one attributed debrief if sync is enabled, the connection is healthy, the call ends in Voice and eligible user speech exists. This includes both speakers and accepted live requests, so the agent can follow the conversation. The debrief asks for an acknowledgment only. It can start a provider turn. The discussion budget is 36,000 characters, independent of the live limit. The summary counts omitted and shortened turns. Private, discarded and unresolved material stays out. The stored transcript remains available separately.
+
+**If something went wrong**, use **Review transcript** in the original conversation. Failed attempts and older unsent requests remain recoverable. No previous call is sent automatically. For a manual message, open a turn's timestamp, select context or choose **Use quote**, then review the destination, Queue or Steer and outgoing text. Sending requires a separate action. Pinning marks a decision in the call record.
 
 ### Controls and recovery
 
@@ -70,7 +74,7 @@ paseo plugin update gpt-voice --ref "$VERIFIED_COMMIT"
 paseo plugin ls gpt-voice
 ```
 
-To roll back, use the same update command with the previous verified full SHA. Keep voice disabled if the older reader cannot verify settings or outstanding records. Downgrading cannot retract a delivered message. See [candidate notes](CHANGELOG.md).
+To roll back, use the same update command with the previous verified full SHA. Reload the client after updating. A downgrade to the original version 1 reader can restore automatic sync if settings cannot be read. Verify the sync choice before calling and leave Voice disabled if you cannot confirm it. Downgrading cannot retract a delivered message. See [candidate notes](CHANGELOG.md).
 
 ## Development checks
 

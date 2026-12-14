@@ -48,6 +48,7 @@ export const deliverySchema = z.object({
   id: z.string(),
   at: z.string(),
   purpose: z.enum(["request", "sync"]),
+  origin: z.enum(["live", "debrief"]).optional(),
   status: z.enum(["held", "submitting", "accepted", "unknown", "rejected", "discarded"]),
   execution: z.enum(["unknown", "queued", "running", "completed", "failed", "canceled"]).default("unknown"),
   preview: z.string(),

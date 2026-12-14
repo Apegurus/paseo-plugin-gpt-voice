@@ -4,6 +4,15 @@
 
 Apegurus/paseo-plugin-gpt-voice · integration branch `main` · baseline `5a0a0c20e14de373af94f0ec3ac169693e0fbcde` · plugin 0.1.0
 
+## Owner update · 14 December 2026
+
+This update supersedes earlier Draft mode, mandatory multi-step review, single-action routing and incremental hang-up sync requirements below. Keep the original decisions for historical context.
+
+- Voice may relay natural requests and answers in any language, including multi-step requests. Pair the service signal with the complete adjacent utterance. Confirm receipt only after Paseo accepts the message. Keep the worker's reply distinct. Use confirmed status evidence or consult the agent when evidence is missing.
+- Offer Voice and Brainstorm. Keep manual composition and recovery available on demand. Never replay previous calls or attempt a native permission decision. Start protocol 3 requires a refreshed client. Stored settings stay at version 2.
+- A normal connected hang-up in Voice with sync enabled queues one attributed, acknowledgment-only debrief including eligible turns already relayed. Keep private speech and unresolved attempts out. Use an independent 36,000-character discussion budget, show coverage and retain the transcript. Ending in Brainstorm skips the debrief.
+- Verify with a bilingual check-in of 30 finalized turns and 11 delegation signals, a long answer, an incomplete proposal, duplicate events, failed delivery, an approval, mode changes, and manual-only sync. Roll back to the preceding PR candidate as documented in the changelog.
+
 ## Release decision
 
 A developer should be able to hang up mid-task, come back to the same conversation and tell exactly what Paseo received, what is still running and what needs attention. During the call they should be able to ask what changed, hear a grounded answer and reach the right approval card without losing their place.

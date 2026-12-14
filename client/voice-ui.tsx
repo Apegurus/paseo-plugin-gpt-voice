@@ -43,16 +43,14 @@ import { CallReview, Summary, turnCount } from "./review";
 
 type Page = "Transcript" | "Agent activity" | "Call options" | "Review" | "Decisions";
 
-type Mode = "ordinary" | "brainstorm" | "draft";
+type Mode = "ordinary" | "brainstorm";
 function ConversationMode({
   theme,
   value,
-  holding,
   onChange,
 }: {
   theme: Theme;
   value: Mode;
-  holding?: boolean;
   onChange: (mode: Mode) => void;
 }) {
   return (
@@ -60,15 +58,8 @@ function ConversationMode({
       theme={theme}
       label="Conversation mode"
       items={[
-        [
-          "ordinary",
-          "Voice",
-          holding && value === "ordinary"
-            ? "Sending is paused. Resume Voice for new requests."
-            : "Simple requests can go straight to your agent.",
-        ],
+        ["ordinary", "Voice", "Speak naturally. Voice can send your requests directly to your agent."],
         ["brainstorm", "Brainstorm", "Talk it through. Sending to your agent is off."],
-        ["draft", "Draft", "Requests wait for you to review and send."],
       ]}
       value={value}
       onChange={onChange}
@@ -79,20 +70,16 @@ function ConversationMode({
             What reaches your agent?
           </Label>
           <Label theme={theme} small>
-            <ModeName theme={theme}>Voice</ModeName> can send a direct request like “Run tests” immediately.
-            Check Review transcript for anything held back.
+            <ModeName theme={theme}>Voice</ModeName> asks your agent for help and relays answers as you talk.
+            Requests can start work hands-free.
           </Label>
           <Label theme={theme} small>
             <ModeName theme={theme}>Brainstorm</ModeName> blocks new requests and manual sends. Switch modes
             or end the call to share selected notes.
           </Label>
-          <Label theme={theme} small>
-            <ModeName theme={theme}>Draft</ModeName> saves proposed requests. Open Review transcript to edit,
-            preview and send them yourself.
-          </Label>
           <Label theme={theme} muted small>
-            All three use the same voice instructions and save transcripts in this chat. Switching modes
-            leaves existing work running and drafts unsent.
+            Both modes save the transcript here. Switching modes leaves existing work running. Approvals stay
+            in Paseo.
           </Label>
         </>
       }
@@ -161,7 +148,8 @@ function Sharing({
       </Pair>
       <Pair theme={theme} label="Chat">
         <Label theme={theme} small>
-          People in this chat can read transcripts, delivery details and recovery drafts.
+          {mode === "ordinary" ? "Requests can start work hands-free." : "Agent requests are off."} People in
+          this chat can read the transcript.
         </Label>
       </Pair>
       <Pair theme={theme} label="Sync">
@@ -172,12 +160,12 @@ function Sharing({
               ? "End in this mode and all unsent notes stay here for review."
               : !auto
                 ? "Automatic sync is off."
-                : "Eligible notes go to your agent on hang-up unless draft capture is active."}
+                : "Hang up to queue a debrief including eligible speech already sent live."}
         </Label>
       </Pair>
       {auto && mode === "ordinary" && (
         <Label theme={theme} muted small>
-          Brainstorm and Draft notes always need review. Change sync in Settings.
+          Brainstorm stays out of the debrief. Change sync in Settings.
         </Label>
       )}
       {!ready && (
@@ -302,20 +290,13 @@ function VoiceSurface({
       setSteer(steering);
       setPage(next);
     };
-    const modeNote =
-      active.mode === "brainstorm"
-        ? "Brainstorm · No delegation or automatic sync"
-        : active.mode === "draft"
-          ? "Draft · Holding notes and requests for review"
-          : active.holding
-            ? "Voice · Holding notes and requests for review"
-            : null;
+    const modeNote = active.mode === "brainstorm" ? "Brainstorm · No delegation or automatic sync" : null;
     const review = receipt?.unavailable
       ? "Recovery unavailable. Copy unsent text now."
       : receipt?.uncertain
         ? "Delivery unconfirmed"
         : receipt?.drafts
-          ? "Unsent drafts"
+          ? "Unsent requests"
           : null;
     const problem = state.error || active.lastError;
     const heading = (
@@ -422,19 +403,7 @@ function VoiceSurface({
           </View>
           <CallPage name="Call options" current={page}>
             {heading}
-            <ConversationMode
-              theme={theme}
-              value={active.mode}
-              holding={active.holding}
-              onChange={(mode) => change({ mode })}
-            />
-            {active.holding && active.mode === "ordinary" && (
-              <Button
-                theme={theme}
-                label="Resume ordinary voice"
-                onPress={() => change({ mode: "ordinary" })}
-              />
-            )}
+            <ConversationMode theme={theme} value={active.mode} onChange={(mode) => change({ mode })} />
             <View>
               <Entry
                 theme={theme}
@@ -546,6 +515,8 @@ function VoiceSurface({
     !receipt?.call.ended ||
     receipt.call.interrupted ||
     receipt.call.incomplete ||
+    receipt.call.syncHeld ||
+    (last?.origin === "debrief" && (last.omitted.length > 0 || last.partial > 0)) ||
     receipt.unavailable ||
     receipt.pending > 0 ||
     receipt.drafts > 0 ||
@@ -689,7 +660,7 @@ function VoiceSurface({
                 <Label theme={theme}>{targetTitle}</Label>
               </Pair>
               <Label theme={theme} muted>
-                End this call first. Unsent drafts stay in the original chat.
+                End this call first. Unsent requests stay in the original chat.
               </Label>
               {preparing ? (
                 <>
@@ -729,7 +700,7 @@ function VoiceSurface({
               <Button
                 theme={theme}
                 primary
-                label={receipt ? "Keep drafts there and continue" : "Return to setup"}
+                label={receipt ? "Keep notes there and continue" : "Return to setup"}
                 onPress={() => {
                   setSwitching(false);
                   setPreparing(false);
@@ -791,7 +762,9 @@ function VoiceSurface({
                         turnCount(receipt.total),
                         last?.status === "accepted" &&
                           (last.purpose === "sync"
-                            ? "Paseo accepted the notes"
+                            ? last.origin === "debrief"
+                              ? "Paseo accepted the debrief · " + last.included.length + " included"
+                              : "Paseo accepted the notes"
                             : "Paseo accepted the request"),
                         receipt.call.work === "active" && "Work left running",
                       ]

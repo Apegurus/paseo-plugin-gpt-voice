@@ -42,7 +42,7 @@ export async function bundle(kind, dir = root) {
   return result.outputFiles[0].text;
 }
 
-export async function boot(dir = root) {
+export async function boot(dir = root, options = {}) {
   const compiled = await bundle("server", dir);
   const api = { exports: {} };
   new Function("require", "module", "exports", compiled)(require, api, api.exports);
@@ -72,7 +72,7 @@ export async function boot(dir = root) {
   };
   const clean = api.exports.default(server);
   clean();
-  const host = createFakePaseo(),
+  const host = createFakePaseo(options),
     transport = createFakeTransport();
   const second = createFakePaseo({ agentId: "second" });
   const primary = host.api.agents.ref;

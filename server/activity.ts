@@ -253,9 +253,25 @@ export class Activity {
     this.state.watching = false;
     this.fired = true;
   }
+  private proposal() {
+    // A provider can stream unpunctuated prose before the first full sentence.
+    const pending = this.stream && fact(this.stream.text, 300);
+    return pending && proposal.test(pending) && pending.split(" ").length >= 4
+      ? "In progress. " + pending
+      : this.state.proposal;
+  }
+  canAnswer(kind: Question) {
+    const s = this.state;
+    if (kind === "watch") return true;
+    if (!kind || !s.id || s.gap) return false;
+    if (kind === "proposal") return !!this.proposal();
+    if (kind === "error") return !!s.error;
+    if (kind === "files") return !!s.changes.length;
+    return true;
+  }
   answer(kind: Question, permissions: number, running: boolean) {
     const s = this.state;
-    const fallback = "Open the bound conversation or review an explicit lookup.";
+    const fallback = "Ask the bound agent for missing details.";
     const secondsSince = (time: string) => Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 1000));
     const step =
       s.step +
@@ -279,13 +295,7 @@ export class Activity {
     if (kind === "error")
       return (s.error ?? "No confirmed error. " + fallback) + " " + (s.retry ?? "No retry confirmed.");
     if (kind === "proposal") {
-      // Some providers stream unpunctuated prose. Expose a useful excerpt
-      // on request, without pushing every fragment into the live briefing.
-      const pending = this.stream && fact(this.stream.text, 300);
-      const current =
-        pending && proposal.test(pending) && pending.split(" ").length >= 4
-          ? "In progress. " + pending
-          : s.proposal;
+      const current = this.proposal();
       return (
         (current ?? "No public proposal available. " + fallback) +
         (running ? " Work is still active." : " No pause confirmed.")

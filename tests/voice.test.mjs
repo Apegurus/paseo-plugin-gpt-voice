@@ -346,6 +346,9 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(defaultInstructions, /bound Paseo agent/);
     assert.ok(!defaultInstructions.includes("coding agent"));
     assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.includes("bound Paseo agent"));
+    assert.match(defaultInstructions, /follow-up answers/);
+    assert.match(defaultInstructions, /entire current user utterance verbatim/);
+    assert.match(defaultInstructions, /Only report a handoff after Paseo accepts/);
 
     const customInstructions = buildVoiceInstructions({
       agentTitle: "Custom Chat",
@@ -722,11 +725,13 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
 
   it("waits for permission approval and timeout continuations, cancels cleanly without bogus completion, and blocks post-hangup runs", async () => {
     // 1. Permission -> reactive wait (zero busy-loop!) -> waitForFinish after approval -> speaks final answer.
-    let pendingPerms = [{ id: "req_1" }];
+    let pendingPerms = [];
     const permPaseo = createFakePaseo({
       agentId: "agent_perm",
       getPendingPermissions: () => pendingPerms,
       async runHandler() {
+        pendingPerms = [{ id: "req_1" }];
+        await permManager.onAgentPermissionRequested("agent_perm", "req_1", "shell");
         return { status: "permission" };
       },
       async waitHandler() {
@@ -739,8 +744,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       agentId: "agent_perm",
       offerSdp: "v=0\r\noffer",
     });
-    await permManager.onAgentPermissionRequested("agent_perm", "req_1", "shell");
-    // A distinct request during a pending approval needs a matching user transcript.
+    // The delegated work itself encounters a permission.
     permTransport.getCallbacks().onTranscriptDone("user", "Deploy build");
     permTransport.getCallbacks().onDelegation({ delegationId: "del_perm", prompt: "Deploy build" });
     await new Promise((r) => setTimeout(r, 40));
@@ -784,6 +788,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       agentId: "agent_timeout",
       offerSdp: "v=0\r\noffer",
     });
+    timeoutTransport.getCallbacks().onTranscriptDone("user", "Run full suite");
     timeoutTransport.getCallbacks().onDelegation({ delegationId: "del_long", prompt: "Run full suite" });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(timeoutPaseo.waitCalls.length, 2);
@@ -825,6 +830,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       agentId: "agent_cancel",
       offerSdp: "v=0\r\noffer",
     });
+    cancelTransport.getCallbacks().onTranscriptDone("user", "Task 1");
     cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c1", prompt: "Task 1" });
     cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c2", prompt: "Task 2 and commit" });
     await new Promise((r) => setTimeout(r, 20));
@@ -838,7 +844,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     );
     await cancelManager.stop({ sessionId: cancelStarted.sessionId });
 
-    // 3b. Hanging up while a delegation is in flight does NOT re-send already-embedded turns in sync.
+    // 3b. An accepted in-flight request is history in the debrief, never submitted as work again.
     let releaseInFlight;
     const inFlightGate = new Promise((r) => {
       releaseInFlight = r;
@@ -857,11 +863,15 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       offerSdp: "v=0\r\noffer",
     });
     await midHangupTransport.getCallbacks().onTranscriptDone("user", "Use port 9090.");
+    midHangupTransport.getCallbacks().onTranscriptDone("user", "Update server port");
     midHangupTransport.getCallbacks().onDelegation({ delegationId: "del_mid", prompt: "Update server port" });
     await new Promise((r) => setTimeout(r, 20));
     const midStopped = await midHangupManager.stop({ sessionId: midStarted.sessionId });
-    assert.equal(midStopped.contextSynced, false);
-    assert.equal(midHangupPaseo.sentMessages.length, 0);
+    assert.equal(midStopped.contextSynced, true);
+    assert.equal(midHangupPaseo.runCalls.length, 1);
+    assert.equal(midHangupPaseo.sentMessages.length, 1);
+    assert.match(midHangupPaseo.sentMessages[0].text, /^\[Voice Context Sync\]/);
+    assert.doesNotMatch(midHangupPaseo.sentMessages[0].text, /Requested task:/);
     releaseInFlight();
 
     // 4. Hang-up during preflight refetch prevents post-hang-up handle.run() submission.
@@ -883,6 +893,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       agentId: "agent_hangup",
       offerSdp: "v=0\r\noffer",
     });
+    hangupTransport.getCallbacks().onTranscriptDone("user", "Run late work");
     hangupTransport.getCallbacks().onDelegation({ delegationId: "del_late", prompt: "Run late work" });
     await new Promise((r) => setTimeout(r, 15));
     await hangupManager.stop({ sessionId: hangupStarted.sessionId });
@@ -915,11 +926,13 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       offerSdp: "v=0\r\noffer",
     });
 
+    fakeTransport.getCallbacks().onTranscriptDone("user", "Start refactor");
     fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s1", prompt: "Start refactor" });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(fakePaseo.runCalls[0]?.options?.activeTurnBehavior, "steer");
 
     // Second delegation while first is active steers immediately via handle.send.
+    fakeTransport.getCallbacks().onTranscriptDone("user", "Update tests");
     fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s2", prompt: "Update tests" });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(fakePaseo.sentMessages.length, 1);

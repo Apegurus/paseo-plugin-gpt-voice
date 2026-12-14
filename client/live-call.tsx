@@ -145,12 +145,14 @@ export const Line = memo(function Line({
   role,
   text,
   interim,
+  delegated,
 }: Layout & {
   narrow: boolean;
   large: boolean;
   role: "user" | "assistant";
   text: string;
   interim?: boolean;
+  delegated?: boolean;
 }) {
   const c = theme.colors,
     user = role === "user";
@@ -187,6 +189,9 @@ export const Line = memo(function Line({
         }}
       >
         {text}
+        {user && delegated && (
+          <Text style={{ color: c.accent, fontSize: base - 1 }}> {" · Sent to Paseo"}</Text>
+        )}
         {interim && (
           <View
             accessibilityElementsHidden
@@ -258,7 +263,7 @@ export function Transcript({
           </Text>
         )}
         <View accessibilityLiveRegion="polite" style={{ gap: spacing }}>
-          {recentTranscript.map(({ id, role, text }) => (
+          {recentTranscript.map(({ id, role, text, delegated }) => (
             <Line
               key={id}
               theme={theme}
@@ -266,6 +271,7 @@ export function Transcript({
               narrow={narrow}
               large={large}
               role={role}
+              delegated={delegated}
               text={text}
             />
           ))}
