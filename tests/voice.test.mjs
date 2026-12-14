@@ -344,7 +344,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(defaultInstructions, /At least 14 earlier conversation turns were omitted/);
     assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
     assert.match(defaultInstructions, /bound Paseo agent/);
-    assert.ok(!defaultInstructions.includes("coding agent"));
+    assert.doesNotMatch(defaultInstructions, /\b(?:coding|developer|programmer) (?:agent|assistant)\b/i);
     assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.includes("bound Paseo agent"));
     assert.match(defaultInstructions, /follow-up answers/);
     assert.match(defaultInstructions, /entire current user utterance verbatim/);
@@ -367,6 +367,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(customInstructions, /Always respond in Spanish with bullet-style clarity\./);
     assert.ok(!customInstructions.includes("fits in initial_items without truncation"));
     assert.match(customInstructions, /Never speak in response to a background briefing/);
+    for (const prompt of [defaultInstructions,customInstructions]) {
+      assert.match(prompt,/separate agent/);
+      assert.match(prompt,/Respect a request to keep talking just with Voice/);
+      assert.match(prompt,/Preserve names, numbers, negations/);
+      assert.match(prompt,/natural pause/);
+      assert.match(prompt,/Never claim its actions/);
+      assert.doesNotMatch(prompt,/keep talking while it works/i);
+    }
   });
 
   it("fits 15k latest reports verbatim in Balanced mode, scales tighter in Compact mode, and clips safely", () => {

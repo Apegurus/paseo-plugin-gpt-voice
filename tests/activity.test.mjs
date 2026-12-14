@@ -155,6 +155,8 @@ test("all six live questions are grounded, with one review notice after silence 
   assert.equal(notices().length, 0);
   await x.control({ speaking: false });
   t.mock.timers.tick(500);
+  assert.equal(notices().length, 0, "a breath while thinking is not a conversational break");
+  t.mock.timers.tick(900);
   assert.equal(notices().length, 1);
   assert.match(notices()[0].text, /ready for review/);
   assert.doesNotMatch(

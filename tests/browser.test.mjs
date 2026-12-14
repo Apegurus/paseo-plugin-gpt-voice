@@ -487,16 +487,16 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await page.locator('[aria-label="Mic"][aria-valuenow="22"]').waitFor();
   await healthy();
   const cb = b.transport.getCallbacks();
-  cb.onTranscriptDelta("user", "How’s the sign-in fix");
+  cb.onTranscriptDelta("user", "How’s our trip planning");
   await page.getByText("You", { exact: true }).waitFor();
-  const question = "How’s the sign-in fix going?";
-  const answer = "Codex found the problem. An expired link sends you back to a blank screen.";
+  const question = "How’s our trip planning going?";
+  const answer = "Your agent found two direct trains to Lisbon. Both arrive before dinner.";
   cb.onTranscriptDone("user", question);
   cb.onTranscriptDone("assistant", answer);
-  cb.onTranscriptDone("user", "Can we offer a fresh link right there?");
-  cb.onTranscriptDone("assistant", "Yes. Codex is making that change now.");
-  cb.onTranscriptDone("user", "Will it still work if I open the email on my phone?");
-  const last = "That hasn’t been tested yet. Want me to add it to the checks?";
+  cb.onTranscriptDone("user", "Which one would you take?");
+  cb.onTranscriptDone("assistant", "I’d take the earlier one. You’d have time to explore.");
+  cb.onTranscriptDone("user", "Can the agent check the fare?");
+  const last = "Your agent says it’s €42 per person, including a seat reservation.";
   cb.onTranscriptDelta("assistant", last);
   await page.getByText(last).waitFor();
   await b.host.update({
@@ -516,7 +516,7 @@ test("live call keeps a two-column transcript and three controls in both panel s
   const spoken = page.locator('[aria-live="polite"]').filter({ hasText: "Voice · Speaking" });
   await spoken.waitFor();
   const finals = page.getByLabel("Live transcript").locator('[aria-live="polite"]');
-  assert.match(await finals.innerText(), /How’s the sign-in fix/);
+  assert.match(await finals.innerText(), /How’s our trip planning/);
   assert.ok(!(await finals.innerText()).includes(last));
   for (const peak of [0, 113, 0, 113]) {
     await page.evaluate((peak) => (window.peak = peak), peak);
@@ -792,19 +792,19 @@ test("secondary screens keep the call controls, protect drafts and return new ca
   await page.getByText("Testing the new sign-in link").waitFor();
   await checkSurface(page, true);
   await screen("activity");
-  await click("On-demand");
+  await click("Relay");
   await page
-    .getByText(/Skip progress reports/)
+    .getByText(/Hear requested answers/)
     .filter({ visible: true })
     .waitFor();
-  await click("Detailed");
+  await click("Companion");
   await page
-    .getByText(/even file reads/)
+    .getByText(/Hear individual steps/)
     .filter({ visible: true })
     .waitFor();
   await click("Milestones");
   await page
-    .getByText(/investigates/)
+    .getByText(/Hear meaningful progress/)
     .filter({ visible: true })
     .waitFor();
   await screen("speech");
@@ -1183,8 +1183,8 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   assert.equal(await isSelected("Voice"), "true");
   await click("Compare modes");
   await click("Agent activity");
-  await button("Detailed").hover();
-  await text(/Detailed · Hear/).waitFor();
+  await button("Companion").hover();
+  await text(/Companion · Hear/).waitFor();
   assert.equal(await isSelected("Milestones"), "true");
   await click("Important");
   await page.waitForFunction(() => document.querySelector('[aria-label="Important"][aria-pressed="true"]'));
@@ -1208,10 +1208,10 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   assert.deepEqual(await focusRings(page), [["Mute", "inner", "solid"]]);
   await page.mouse.move(0, 0);
   await page.keyboard.press("Shift+Tab"); // About spoken updates
-  await page.keyboard.press("Shift+Tab"); // Detailed
+  await page.keyboard.press("Shift+Tab"); // Companion
   await page.keyboard.press("Enter");
-  await page.waitForFunction(() => document.querySelector('[aria-label="Detailed"][aria-pressed="true"]'));
-  assert.deepEqual(await focusRings(page), [["Detailed", "inner", "solid"]]);
+  await page.waitForFunction(() => document.querySelector('[aria-label="Companion"][aria-pressed="true"]'));
+  assert.deepEqual(await focusRings(page), [["Companion", "inner", "solid"]]);
   await page.emulateMedia({ forcedColors: "active" });
   await page.keyboard.press("Shift+Tab");
   assert.deepEqual(await focusRings(page), [["Milestones", "inner", "solid"]]);
@@ -1352,11 +1352,44 @@ test("a muted listener gets the pending approval alert without a speech-start ev
   await new Promise((resolve) => setTimeout(resolve, 650));
   assert.equal(b.transport.sessionContexts.filter((c) => c.channel === "speakable").length, 0);
   await click("Resume audio");
-  await new Promise((resolve) => setTimeout(resolve, 950));
+  await new Promise((resolve) => setTimeout(resolve, 1850));
   const alerts = b.transport.sessionContexts.filter((c) => c.channel === "speakable");
   assert.equal(alerts.length, 1);
   assert.match(alerts[0].text, /Permission required/);
   assert.equal(b.host.runCalls.length, 0);
+  await click("Hang up");
+  assert.deepEqual(errors, []);
+});
+
+test("a spoken aside is visible, can resume in options and exposes the actual answer only to the owner", async (t) => {
+  const { render, click, button, page, b, errors, screen } = await browserFixture(t);
+  await page.setViewportSize({ width: 360, height: 620 });
+  await render("addWorkspacePanel:voice");
+  await click("Start voice");
+  await button("Hang up").waitFor();
+  const cb = b.transport.getCallbacks();
+  cb.onTranscriptDone("user", "No le preguntes al agente.");
+  cb.onDelegation({ delegationId: "aside", prompt: "preguntes al agente" });
+  cb.onTranscriptDone("user", "Please keep this example private.");
+  const notice = "Handoffs paused · This part stays out of automatic notes";
+  await button(notice).waitFor();
+  await checkSurface(page);
+  await screen("aside");
+  await click(notice);
+  await click("Resume handoffs");
+  await button("Resume handoffs").waitFor({ state: "hidden" });
+  await click("Transcript");
+  assert.equal(b.host.runCalls.length, 0);
+  cb.onTranscriptDone("user", "Check the timetable");
+  cb.onDelegation({ delegationId: "schedule", prompt: "Check the timetable" });
+  await page.evaluate(() => window.slash());
+  await click("Agent activity");
+  await page.getByText("Last agent reply", { exact: true }).waitFor();
+  assert.equal(b.host.runCalls.length, 1);
+  assert.doesNotMatch(b.host.runCalls[0].text, /example private/);
+  const observer = await b.rpc("voice.status", {});
+  assert.equal(observer.activeSession.lastAgentReply, undefined);
+  await checkSurface(page, true);
   await click("Hang up");
   assert.deepEqual(errors, []);
 });

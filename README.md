@@ -1,6 +1,6 @@
 # GPT Voice for Paseo
 
-Talk to the coding agent already open in Paseo. Start from the **Voice** pill, confirm the conversation and choose **Start voice**. During a call, the panel and composer popover open on the live transcript. Use the sidebar footer for options or the last call. Each call belongs to one window and one conversation.
+Talk with Voice and the agent in your selected Paseo conversation. The agent can help with research, planning, writing or any other work it supports. Start from the **Voice** pill, confirm the conversation and choose **Start voice**. During a call, the panel and composer popover open on the live transcript. Use the sidebar footer for options or the last call. Each call belongs to one window and one conversation.
 
 | Live call | Device and host checks |
 | --- | --- |
@@ -12,19 +12,24 @@ These screenshots use the browser test host and synthetic examples. Paseo suppli
 
 Use Paseo desktop or secure web (HTTPS or localhost) with plugins enabled. The manifest requires Paseo 0.20.3 or later. The daemon needs `codex` and `paseo` on its command path, a valid ChatGPT sign-in in Codex and access to the private voice service. Check **Settings → Plugins → GPT Voice → Check setup**. A local login check cannot establish upstream access.
 
-OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its coding provider on deliberate hang-up by default. Ending in Brainstorm skips the entire debrief. Returning to Voice keeps Brainstorm turns out of automatic delivery. For manual sync, open **Sharing and history**, turn off **Sync discussion notes on hang-up** and save changes before starting. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
+OpenAI receives live audio, negotiation data, voice instructions and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. Eligible notes go to its agent provider on deliberate hang-up by default. Ending in Brainstorm skips the entire debrief. Returning to Voice keeps Brainstorm turns out of automatic delivery. For manual sync, open **Sharing and history**, turn off **Sync discussion notes on hang-up** and save changes before starting. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
 
 ## Choose how voice works
 
 Hover over a mode or tab to it for a preview. The selected mode stays highlighted. On touch, tap the information icon to compare both modes without switching.
 
-| Mode | A request such as “Run tests” | Sending from review |
+| Mode | A request such as “Compare the itineraries” | Sending from review |
 | --- | --- | --- |
 | Voice | Voice can ask the agent, pass on answers and start work hands-free. **Sent to Paseo** confirms acceptance. | Available |
 | Brainstorm | Stays in the transcript. No new request goes to your agent. | Switch modes or end the call first |
+
+**Talk with Voice.** Ask “What do you personally think?” to hear Voice’s own ideas. Ordinary conversation can still enter the context or the debrief. For a private aside, say “Don’t ask the agent” or “Sin preguntarle al agente”. Wait for **Handoffs paused**. From the recognized request onward, both sides stay out of automatic delivery. Earlier work can still finish. Use **Resume handoffs** in Call options or say “Resume handoffs” or “Volvé al agente”. A direct “Now ask the agent …” can resume with a new request. The earlier aside remains excluded. Voice still processes the audio and the transcript stays in this chat.
+
+The service interprets natural speech. Extra checks recognize common English and Spanish directions in the finalized transcript. Recognition can fail or arrive late. For sensitive discussion, choose **Brainstorm** before speaking. No spoken correction can retract an earlier delivery.
+
 Switching modes leaves accepted work running. Approvals happen in Paseo. While a permission is pending, Voice blocks new spoken requests. Resolve the card and repeat the request if needed. If a blocked request is still being transcribed when you resume, Voice keeps the next completed utterance private. If the caption never arrives, this can also protect a fresh request. Repeat it in Voice if you hear “Nothing sent.”
 
-**Voice instructions** apply to new calls across all modes and conversations on this host. Custom text replaces the built-in behavior prompt. Choose **Edit built-in prompt** to keep its guidance and add your preferences. These settings leave your coding agent's instructions and permissions unchanged.
+**Voice instructions** apply to new calls across all modes and conversations on this host. Custom text replaces the built-in style and behavior prompt. The plugin still supplies its routing, attribution, sharing and permission rules. Choose **Edit built-in prompt** to keep its guidance and add your preferences. These settings leave your agent's instructions and permissions unchanged.
 
 ## Try a call
 
@@ -33,10 +38,16 @@ The live view keeps **Mute**, **Interrupt** and **Hang up** in reach. The bars f
 Open **Voice live · Options** in the sidebar footer or type `/voice` in the bound chat during a call. Here you can choose devices, set large captions, change modes, inspect work and review older turns. Choose **Transcript** to return. Alerts appear in the live view when something needs attention.
 
 1. Choose **Brainstorm** before starting to discuss an idea without sending work or notes. Its transcript stays in the conversation. Return to **Voice** and explicitly select anything you want to share.
-2. In **Voice**, try “Ask the agent which tests failed and explain the options.” Follow up in your own language. Voice can answer from confirmed context or consult the agent and relay the result. If it cannot match a proposed request to your finalized speech, it asks you to repeat it.
-3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, confirmed edits, the agent's public explanation when available, queue evidence and unresolved approvals. Choose one of four **Spoken updates** levels to hear progress on request, at important events, at milestones or in detail. This choice lasts for the call. Each new call starts at **Milestones**. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
+2. In **Voice**, try “Ask the agent to compare the two offers and explain the tradeoffs.” Follow up in your own language. Voice can answer from confirmed context or consult the agent and relay the result. If it cannot match a proposed request to your finalized speech, it asks you to repeat it.
+3. Ask what changed, what failed or what remains blocked. **Agent activity** shows the last observed step, available results, the agent’s public explanation, queue evidence and unresolved approvals. Specific actions such as a file edit appear only when confirmed. Choose one of four **Spoken updates** levels to hear progress on request, at important events, at milestones or in detail. This choice lasts for the call. Each new call starts at **Milestones**. **Watch for review** lasts for the current turn and call. **Open in Paseo** rechecks the request and opens the bound chat. Decide in the native card.
 4. **Mute** disables input. **Interrupt** stops playback. **Cancel work** requires a separate target check and confirmation. **Hang up** ends voice and leaves accepted work in Paseo.
 5. After a clean hang-up, look under **Previous call** for the transcript. Recovery details, unsent turns and unresolved deliveries appear above **New call** when they need attention. **Accepted** means Paseo acknowledged a message. The execution outcome is separate. In **Review transcript**, open **Search** and select **Unsent** for shortened or missing turns. Search only covers loaded pages. For uncertain delivery, **Check Paseo** first. A resend can repeat work. Review pending requests through the timeline's call card even after restarting the client.
+
+### Hearing the result
+
+**Relay** answers on request, including requested results. **Important** adds failures, approvals and completions. **Milestones** adds meaningful changes. **Companion** can volunteer individual steps and one relevant next suggestion. These choices affect initiative in speech only. Each new call starts at Milestones. Use **Concise updates** for shorter reports.
+
+Agent results wait through active speech and unfinished captions. A longer quiet interval after a hesitation gives you time to finish. Timing uses media activity and caption signals, so it can misjudge a pause. Voice receives attribution guidance and the ending along with the bounded, filtered answer. Spoken phrasing can vary. Look under **Agent activity → Last agent reply** for a text excerpt, ask “Read the agent’s last reply” or check the bound chat for the full source. **Interrupt** silences waiting speech and leaves accepted work intact.
 
 ### What reaches the agent
 

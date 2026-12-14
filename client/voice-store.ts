@@ -51,6 +51,7 @@ export class VoiceClientStore {
   private client?: PluginClientContext;
   private owner: Owner | null = null;
   private release?: () => void;
+  private speaking?: boolean | null;
   private heartbeat?: ReturnType<typeof setInterval>;
   private expires = 0;
   private captionTimer?: ReturnType<typeof setTimeout>;
@@ -93,7 +94,7 @@ export class VoiceClientStore {
   async changeDevice(patch: Partial<Devices>) {
     await this.peer?.changeDevice(patch);
   }
-  private sendSignal(update: { interrupt?: boolean; speaking?: boolean; degraded?: boolean }) {
+  private sendSignal(update: { interrupt?: boolean; speaking?: boolean | null; degraded?: boolean }) {
     if (this.owner && this.client)
       void this.client.rpc(voiceControlRpc, { ...this.owner, ...update }).catch(() => {});
   }
@@ -170,7 +171,12 @@ export class VoiceClientStore {
         if (id === attempt) recover();
       }, 3000);
       void client
-        .rpc(voiceControlRpc, { ...ref, renew: true, degraded: !!this.media?.reconnectUntil })
+        .rpc(voiceControlRpc, {
+          ...ref,
+          renew: true,
+          degraded: !!this.media?.reconnectUntil,
+          speaking: this.speaking,
+        })
         .then((snapshot) => {
           if (this.owner !== ref || id !== attempt) return;
           if (Date.now() >= this.expires || snapshot.sessionId !== ref.sessionId || !snapshot.receipt) {
@@ -542,7 +548,10 @@ export class VoiceClientStore {
           if (isCurrentAttempt()) this.setMedia(status);
         },
         onSpeech: (speaking) => {
-          if (isCurrentAttempt()) this.sendSignal({ speaking });
+          if (isCurrentAttempt()) {
+            this.speaking = speaking;
+            this.sendSignal({ speaking });
+          }
         },
         signal: abort.signal,
         onFailure: (message) => {
@@ -711,6 +720,7 @@ export class VoiceClientStore {
     clearTimeout(this.bootTimer);
     clearTimeout(this.deadline);
     this.setMedia(null);
+    this.speaking = undefined;
     this.owner = null;
     this.release?.();
     this.release = undefined;

@@ -13,9 +13,17 @@ This update supersedes earlier Draft mode, mandatory multi-step review, single-a
 - A normal connected hang-up in Voice with sync enabled queues one attributed, acknowledgment-only debrief including eligible turns already relayed. Keep private speech and unresolved attempts out. Use an independent 36,000-character discussion budget, show coverage and retain the transcript. Ending in Brainstorm skips the debrief.
 - Verify with a bilingual check-in of 30 finalized turns and 11 delegation signals, a long answer, an incomplete proposal, duplicate events, failed delivery, an approval, mode changes, and manual-only sync. Roll back to the preceding PR candidate as documented in the changelog.
 
+### Owner follow-up · Conversational handoffs
+
+The selected agent can perform any supported role. Use role-neutral defaults. Report only evidenced capabilities and results. Speak for Voice when asked for its own opinion and attribute work to the selected agent. Preserve the final phrase, numbers, caveats, questions and instructions the user asked to hear. Offer a filtered source excerpt and a spoken readback. A recorded reply cannot prove that the synthesized voice said it faithfully.
+
+A recognized request to keep an exchange with Voice pauses automatic handoffs. Exclude both sides of that aside from subsequent context and automatic notes. Make the pause visible and reversible in speech or Call options. A follow-up cannot silently resume sharing. Continue to show approved work and retain deliberate manual review. Preserve Brainstorm as the explicit privacy control.
+
+The four update levels run from Relay to Companion with Milestones as the default. Keep results separate from optional suggestions. Report completion once per confirmed agent turn, group progress, ignore old running events, and allow time for a natural pause. Test a live conversation with unrelated talk while another agent works, then compare the attributed debrief with eligible completed turns.
+
 ## Release decision
 
-A developer should be able to hang up mid-task, come back to the same conversation and tell exactly what Paseo received, what is still running and what needs attention. During the call they should be able to ask what changed, hear a grounded answer and reach the right approval card without losing their place.
+A user should be able to hang up mid-task, come back to the same conversation and tell exactly what Paseo received, what is still running and what needs attention. During the call they should be able to ask what changed, hear a grounded answer and reach the right approval card without losing their place.
 
 Ship **one release covering phases 1, 2 and 3**. Build and verify each phase in order. The first demonstration is a long call with a pending follow-up and a hang-up. It must leave an accurate receipt, a recoverable draft and the original work running. A polished call panel depends on this being true.
 
@@ -113,7 +121,7 @@ Track three different facts for each handoff. The formatter establishes coverage
 | Destination | Allowed by default | Boundaries |
 | --- | --- | --- |
 | Voice service | Live audio and negotiation, chosen voice and behavior, bounded recent chat, extractive outline, live chat updates and concise permitted progress or answers. | Use a neutral conversation label with minimal capability information. Omit automatically attached absolute paths, command lists, account identifiers in prompt text, raw tool logs and permission payloads. Keep title, provider/model and permission mode available in the local UI. |
-| Bound Paseo conversation | Final transcripts grouped by call, plugin receipts and source references, explicitly saved pins, submitted work with eligible context, and bounded notes on normal hang-up. | A retained transcript is distinct from a message to the coding agent. Mark synced discussion as context only. Remove instructions to memorize every statement. Never treat a sync acknowledgement as task progress. |
+| Bound Paseo conversation | Final transcripts grouped by call, plugin receipts and source references, explicitly saved pins, submitted work with eligible context, and bounded notes on normal hang-up. | A retained transcript is distinct from a message to the selected agent. Mark synced discussion as context only. Remove instructions to memorize every statement. Never treat a sync acknowledgement as task progress. |
 | Device and diagnostics | Device preferences, current audio levels, local display preferences and unsubmitted edits. Export only allowlisted capability results and error categories. | No audio recordings, transcripts, device IDs, paths, prompts, access credentials, SDP or raw service errors in logs, exported diagnostics or CI. Keep provider credentials on the daemon and out of client state. |
 
 - Before first use and after policy changes, explain what leaves the device, what is stored, who can view the conversation and how to change sync. User-supplied speech, custom prompts and chat can themselves contain sensitive data. Filter obvious secrets and unnecessary paths in generated text at every outbound boundary. Never promise that spoken audio is redacted.
@@ -181,7 +189,7 @@ Maintain one daemon binding and one client that owns media. The pinned RPC handl
 - Proposed values for tests are a renewal every 10 seconds, expiry after 45 seconds without renewal, and a 10-second same-call recovery window. Use an injectable clock. A healthy owner can stay connected without an idle or maximum-duration timer. Long-running agent work and user silence are irrelevant to ownership.
 - Observe peer state, data channel, sideband ping/pong and host subscription separately. Do not treat quiet audio as a network loss. On break, show the degraded link and countdown with Cancel. Suspend forwarding and new requests, keep the target and mute choice, and retry only a supported same-call channel at 1, 3 and 7 seconds within the window. An open socket alone cannot establish continuity.
 - If the original call identity, media or event continuity cannot be restored, release resources and show **Start replacement call** with the target and pending receipt. Require a deliberate action before new negotiation or capture. A replacement gets a new identity, preserves mute and relevant settings, and reuses only the permitted conversation projection. Never repeat work or silently turn on a microphone.
-- A blocked playback promise presents **Resume audio** for a user gesture on the existing stream. Audio interruption uses the playback gate. It cannot change mic mute or cancel coding work.
+- A blocked playback promise presents **Resume audio** for a user gesture on the existing stream. Audio interruption uses the playback gate. It cannot change mic mute or cancel agent work.
 - Explicit hang-up, cancellation of recovery, archive, page exit and plugin cleanup preempt retries. Use best-effort page cleanup, lease expiry for crashes and `agent.archive.after` for the bound agent. Dispose tracks, timers, subscriptions and sockets exactly once. Reconcile unsent work on return, including after daemon restart. A late start or close cannot displace the current owner.
 
 ### R3 · Tune audio on each device
@@ -196,7 +204,7 @@ Use the actual plugin entries and a browser with synthetic media, stubbed signal
 
 ## Phase 3 · Agent presence and voice UI
 
-### W1 · Make the coding agent feel genuinely present
+### W1 · Make the selected agent feel genuinely present
 
 Maintain an activity view from the bound agent's projected timeline, queue, current snapshot, permission hooks and turn outcomes. Track a work identity, latest confirmed step and time, observed changes, last error, retry evidence, public explanation, blockers and outcome. Refresh the displayed title, provider, model and permission mode when the agent changes. Invalidate stale evidence on a rewind, replacement or new turn. Keep a gap marker while refetching.
 
@@ -213,7 +221,7 @@ Use typed tool status, structured change details, public assistant messages, `to
 
 Feed compact, attributed facts into the current adapter's background context before a question. Keep the panel and speech grounded in the same facts. Ordinary status queries must not launch work. A requested readiness watch is one per work identity and fires once even if both a hook and the timeline report completion. When evidence is missing, give the last known fact and offer an explicit lookup in the bound agent. The private transport may encode a lookup as a delegation. Treat uncertain requests as reviewable, never as authority to modify the workspace. Prove the routing with event replays and label any behavior that still requires live verification.
 
-Replace the fixed 15-second “still working” message with changes of state. Group repeated tool events by turn, tool and outcome. Announce a meaningful transition once, including investigation, edits, tests, retry, permission, failure and completion. Wait until speech is clear, merge redundant changes and discard stale queued speech on interruption, cancellation or switch. Keep connectivity probes silent. If speaking state is unreliable, show the update visually and wait for a question.
+Replace the fixed 15-second “still working” message with changes of state. Group repeated tool events by turn, tool and outcome. Announce a meaningful transition once, including research, planning, drafting, review, retry, permission, failure and completion. Report edits or tests only when observed. Wait until speech is clear, merge redundant changes and discard stale queued speech on interruption, cancellation or switch. Keep connectivity probes silent. If speaking state is unreliable, show the update visually and wait for a question.
 
 Use **Milestones** as the default. **Concise** shortens each update while retaining important events. Keep explicit questions available even with unsolicited updates silenced. Offer an in-call control to arm or clear the review watch when speech routing is unavailable. By default the watch ends on call close, cancellation, target change or archive. Show its lifetime. No background notification integration is assumed.
 
@@ -304,7 +312,7 @@ npm pack --dry-run --ignore-scripts --json
 
 | Provider | Particular checks |
 | --- | --- |
-| Codex | Distinguish the coding provider from the Codex voice login. Verify that stopping work leaves the voice call intact. |
+| Codex | Distinguish the agent provider from the Codex voice login. Verify that stopping work leaves the voice call intact. |
 | Claude | Check correlated tool and permission events and actual busy-turn behavior. |
 | Antigravity | Check partial progress, missing identifiers and accurate fallback when steering is unavailable. |
 | OMP | Check whether a reason for a change is present. Never require extra tracing or infer a reason from a tool name. |
@@ -352,7 +360,7 @@ Use `server/context.ts`, `server/gpt-live.ts`, `server/session-manager.ts` and s
 
 ## Builder handoff
 
-**Desired outcome.** Deliver phases 1–3 as one coherent candidate. Every completed spoken request is traceable to an accepted handoff, a visible unresolved state or an explicit user disposition. Every omission is accounted for. A developer can recover a call, inspect evidence of work, open native approvals and resume the same conversation without replaying work.
+**Desired outcome.** Deliver phases 1–3 as one coherent candidate. Every completed spoken request is traceable to an accepted handoff, a visible unresolved state or an explicit user disposition. Every omission is accounted for. A user can recover a call, inspect evidence of work, open native approvals and resume the same conversation without replaying work.
 
 **Target.** `Apegurus/paseo-plugin-gpt-voice` on `main`, planned from `5a0a0c20e14de373af94f0ec3ac169693e0fbcde`. Recheck the target diff and installed SDK before building. Install only the tested, independently reviewed candidate. Record the previous revision and rollback command before updating the plugin.
 
@@ -362,7 +370,7 @@ Use `server/context.ts`, `server/gpt-live.ts`, `server/session-manager.ts` and s
 
 **Mechanical acceptance.** Run `npm run typecheck`, `npm test`, `npm audit --omit=dev --audit-level=high` and `npm pack --dry-run --ignore-scripts --json`. Pass H1–H5, R1–R4 and W1–W4, the isolated Git install with `npm ci --omit=dev --ignore-scripts`, both bundle loads and the real-browser suite. Record Codex, Claude, Antigravity and OMP results by evidence type. Rehearse a 205-turn call, review omissions, disconnect mid-submission, recover the original receipt, confirm native approval routing and switch conversations without leakage.
 
-**Risk tier · High.** A delivery error can repeat coding work, a sharing mistake can expose private speech, and a stale media owner can keep a microphone active. Match stable IDs, validate ownership and settings before dispatch, and fail visibly on ambiguous state. A private endpoint change may remove a capability. Surface the limitation and keep the default account fixed.
+**Risk tier · High.** A delivery error can repeat agent work, a sharing mistake can expose private speech, and a stale media owner can keep a microphone active. Match stable IDs, validate ownership and settings before dispatch, and fail visibly on ambiguous state. A private endpoint change may remove a capability. Surface the limitation and keep the default account fixed.
 
 **Rollback.** First stop new voice starts and automatic sends, release media and preserve pending receipts for review. Check accepted jobs in Paseo and never resubmit on downgrade. Revert client and server together to the prior verified commit and restore the compatible settings backup with automatic sync disabled. The baseline has known receipt and invalid-settings issues. If the previous build cannot respect the selected sharing policy or read unresolved records, leave voice disabled and keep using Paseo directly. Preserve the v2 records for recovery with a compatible reader. Recheck that no owner, pending retry, live track or background send survived. Never remove the installed plugin to reset settings.
 

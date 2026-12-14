@@ -327,7 +327,7 @@ export async function createWebVoicePeer(options: {
   onFailure(message: string): void;
   initialMuted?: boolean;
   onMedia?(status: MediaStatus): void;
-  onSpeech?(speaking: boolean): void;
+  onSpeech?(speaking: boolean | null): void;
 }): Promise<WebVoicePeer> {
   if (!isWebVoiceSupported())
     throw new Error("Use Paseo desktop or an HTTPS browser with WebRTC and microphone support.");
@@ -351,8 +351,8 @@ export async function createWebVoicePeer(options: {
     changing = false;
   let inputSpeech: boolean | undefined,
     measuredInput: number | null = null,
-    outputSpeech = false,
-    combined: boolean | undefined;
+    outputSpeech: boolean | null = null,
+    combined: boolean | null | undefined;
   function reportSpeech() {
     if (closed || disconnected || suspended || peer.connectionState !== "connected") {
       combined = undefined;
@@ -360,12 +360,15 @@ export async function createWebVoicePeer(options: {
     }
     // Some peers don't send speech events. A disabled mic or a quiet,
     // running analyser can establish silence without a first utterance.
+    const talking = muted ? false : (inputSpeech ?? (measuredInput === null ? null : measuredInput > 1));
+    // Unknown levels permit requested replies but never proactive prompts.
+    // Thinking can mean the service is waiting for our reply, not playback.
     const active =
-      !remote ||
-      !playbackReady ||
-      blocked ||
-      outputSpeech ||
-      (!muted && (inputSpeech ?? (measuredInput === null || measuredInput > 1)));
+      !remote || !playbackReady || blocked || outputSpeech || talking
+        ? true
+        : outputSpeech === null || talking === null
+          ? null
+          : false;
     if (active === combined) return;
     combined = active;
     options.onSpeech?.(active);
@@ -388,7 +391,7 @@ export async function createWebVoicePeer(options: {
     }
     const playing = blocked || audio.muted || audio.paused ? 0 : (output?.level() ?? null);
     measuredInput = muted || lost || disconnected || suspended ? 0 : (input?.level() ?? null);
-    outputSpeech = playing === null || playing > 1 || thinking;
+    outputSpeech = playing === null ? null : playing > 1;
     reportSpeech();
     options.onMedia?.({
       input: measuredInput,

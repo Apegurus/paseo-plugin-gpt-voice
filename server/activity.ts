@@ -155,8 +155,7 @@ export class Activity {
     }
     if (item.type !== "tool_call") return;
     const d = item.detail;
-    if (!d || !["edit", "write", "read", "search", "shell", "plan", "fetch", "sub_agent"].includes(d.type))
-      return;
+    if (!d) return;
     const key = item.callId + ":" + item.status;
     if (this.seen.has(key)) return;
     this.seen.add(key);
@@ -176,7 +175,15 @@ export class Activity {
             ? "Edit"
             : d.type === "plan"
               ? "Plan"
-              : "Investigation";
+              : d.type === "search"
+                ? d.toolName === "web_search"
+                  ? "Web search"
+                  : "Search"
+                : d.type === "fetch"
+                  ? "Fetch"
+                  : d.type === "sub_agent"
+                    ? "Agent consultation"
+                    : "Tool";
     // Only an identical shell command or the same structured file action evidences a retry.
     const identity =
       d.type === "shell" ? "shell:" + d.command : "filePath" in d ? d.type + ":" + d.filePath : item.callId;
@@ -189,7 +196,7 @@ export class Activity {
       this.retryKey = identity;
       s.retry = undefined;
       const error =
-        typeof item.error === "string"
+        d.type !== "unknown" && d.type !== "plain_text" && typeof item.error === "string"
           ? fact(item.error.split("\n")[0], 140)
           : d.type === "shell" && typeof d.exitCode === "number"
             ? "Exit code " + d.exitCode
@@ -235,9 +242,12 @@ export class Activity {
       .trim();
     this.handoff =
       !!last &&
-      /^(?:(?:(?:the |this )?(?:change|patch|work|build|candidate|implementation|pr)|it|this) is |it['’]s )?ready for (?:your )?review[.!]?$/i.test(
+      (/^(?:(?:(?:the |this )?(?:work|task|result|report|draft|document|proposal|plan|itinerary|research|analysis|summary|change|patch|build|candidate|implementation|pr)|it|this) is |it['’]s )?ready for (?:your )?review[.!]?$/i.test(
         last,
-      );
+      ) ||
+        /^(?:(?:el informe|el trabajo|el resultado|la propuesta|la tarea|el plan|el borrador) est[aá] )?list[oa] para (?:tu )?revisi[oó]n[.!]?$/iu.test(
+          last,
+        ));
     s.outcome = outcome === "completed" ? "completed" : outcome === "canceled" ? "canceled" : "failed";
     if (s.outcome !== "completed") s.watching = false;
     if (s.outcome === "failed") s.blocked = true;

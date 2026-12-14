@@ -2,6 +2,10 @@
 
 ## Unreleased · Phases 1–3
 
+- Voice distinguishes its own conversation from the selected agent’s work. A recognized “Don’t ask the agent” pauses handoffs and keeps that aside out of automatic messages. Use Call options or say “Resume handoffs” to resume.
+- Agent results wait for a break in speech. Voice receives the original answer within its budget, explicit ending guidance and updated status evidence. Ask for the last agent reply or check its excerpt in Agent activity.
+- The four spoken levels run from Relay to Companion. Milestones remains the default. The agent can support any kind of work. File and test details remain available when observed.
+
 - The live panel and composer popover use the Margin design. Read the transcript by default, with a speaker column, measured audio activity and three call controls. Open the sidebar footer or use `/voice` for options, agent activity and transcript review. The previous compact preference keeps concise spoken updates while leaving captions visible.
 - Review bounded handoffs, omitted turns, submission uncertainty and unsent requests in the original conversation. Deliberate hang-up queues eligible discussion by default. Manual-only settings survive migration. Only explicitly pinned excerpts become plugin decisions.
 - Check setup and device audio, resume blocked playback and recover a short connection gap without starting a replacement call automatically. One window owns media.
@@ -38,6 +42,12 @@ Start with a disposable conversation and synthetic phrases. Ask the agent a ques
 ### Rollback
 
 End the call, check pending submissions in Paseo and record the installed revision before updating. Choose the recovery target that matches the change you want to undo. Verify that the Git source can still supply that commit before proceeding.
+
+**Undo conversational routing.** The previous hands-free build uses the same stored settings. It lacks spoken handoff pauses. Select Brainstorm for sensitive discussion.
+
+```sh
+paseo plugin update gpt-voice --ref 85da1bc2939fa04be1180fcb8c573630ca47fb5a
+```
 
 **Undo hands-free delivery.** This previous build restores the older review gates and Draft mode. It uses the same settings version. Reload the client when switching builds.
 

@@ -197,7 +197,7 @@ export function clipMessageHeadTail(
   const makeMarker =
     options?.markerFactory ??
     ((omitted: number) =>
-      `[...${omitted} chars omitted from the middle of this message; delegate to the selected agent if you need them...]`);
+      `[...${omitted} chars omitted from the middle of this message; offer to ask the selected agent if needed...]`);
   const sampleMarker = makeMarker(normalized.length);
   const availableBody = maxChars - sampleMarker.length - 2;
   if (availableBody < 24) {
@@ -417,7 +417,7 @@ function buildExtractiveBrief(options: {
     }
 
     appendWithinBudget(
-      `Note: ${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} were omitted from the recent window. If asked about an older detail not shown here, delegate a read-only recall lookup to the selected Paseo agent instead of guessing.`,
+      `Note: ${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} were omitted from the recent window. If asked about an older detail not shown here, offer a read-only lookup in the selected conversation and respect any request to keep it with Voice.`,
     );
   }
 
@@ -688,7 +688,7 @@ export function composeDelivery(
     ? [
         discussion && "Discussion for context only:",
         discussion,
-        "Respond to the user's words below in context. A spoken answer is not permission to approve a tool. Ask if the intent is unclear.",
+        "You are the agent in the selected conversation. Voice will relay your answer. Address the user directly, keep requested details and any follow-up question explicit, and respect their requested ending. Respond to the user's words below in context. A spoken answer is not permission to approve a tool. Ask if the intent is unclear.",
         "Requested task:",
         request,
       ]

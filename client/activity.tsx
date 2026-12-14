@@ -26,10 +26,10 @@ function Duration({ started }: { started: string }) {
   return <>{elapsed(started)}</>;
 }
 const levels = [
-  ["on-demand", "On-demand", "Skip progress reports. Ask for status or watch for review."],
-  ["important", "Important", "Hear about approvals, failures and results."],
-  ["milestones", "Milestones", "Hear progress as your agent investigates, edits and tests."],
-  ["detailed", "Detailed", "Hear individual steps, even file reads."],
+  ["on-demand", "Relay", "Hear requested answers. Ask for progress when you want it."],
+  ["important", "Important", "Also hear about failures, approvals and completed work."],
+  ["milestones", "Milestones", "Hear meaningful progress and decisions that need your input."],
+  ["detailed", "Companion", "Hear individual steps and a useful next suggestion when there’s a pause."],
 ] as const;
 
 function SpokenUpdates({
@@ -129,10 +129,10 @@ function SpokenUpdates({
         </View>
         <Row spread>
           <Label theme={theme} small muted>
-            On request
+            Relay
           </Label>
           <Label theme={theme} small muted>
-            More detail
+            Companion
           </Label>
         </Row>
       </View>
@@ -143,7 +143,7 @@ function SpokenUpdates({
           help={
             <>
               <Label theme={theme} bold>
-                How often will Voice speak up?
+                How much should Voice volunteer?
               </Label>
               {levels.map(([level, label, tip]) => (
                 <View key={level}>
@@ -156,8 +156,9 @@ function SpokenUpdates({
                 </View>
               ))}
               <Label theme={theme} muted small>
-                This choice lasts for one call. New calls start at Milestones. Direct replies and results can
-                still come through at every level.
+                This choice lasts for one call. New calls start at Milestones. It changes what Voice
+                volunteers, never what it can send. Ask “Read the agent’s last reply” to hear the answer
+                again.
               </Label>
               <Label theme={theme} muted small>
                 For shorter reports, turn on Concise updates in Call options. Neither setting changes your
@@ -385,6 +386,7 @@ export function AgentActivity({
         </Row>
       </View>
       {!!(
+        session.lastAgentReply ||
         a.changes.length ||
         a.done.length ||
         a.retry ||
@@ -393,6 +395,11 @@ export function AgentActivity({
         (a.error && !a.blocked)
       ) && (
         <Section theme={theme}>
+          {!!session.lastAgentReply && (
+            <Pair theme={theme} label="Last agent reply">
+              <Label theme={theme}>{session.lastAgentReply}</Label>
+            </Pair>
+          )}
           {!!a.changes.length && (
             <Pair theme={theme} label="Files">
               {a.changes.map((file) => (
@@ -431,7 +438,7 @@ export function AgentActivity({
               <Label theme={theme}>{a.proposal}</Label>
             </Pair>
           )}
-          {a.reply && a.reply !== a.proposal && (
+          {a.reply && a.reply !== a.proposal && a.reply !== session.lastAgentReply && (
             <Pair theme={theme} label="Agent">
               <Label theme={theme}>{a.reply}</Label>
             </Pair>

@@ -18,10 +18,10 @@ export const VOICE_PRESET_OPTIONS = [
 export const MAX_CUSTOM_INSTRUCTIONS_CHARS = 2500;
 
 export const DEFAULT_VOICE_BEHAVIOR_PROMPT = [
-  "You already have this conversation's context in initial_items.",
-  "Handle ordinary conversation, brainstorming, clarifications, and walking through any information, questions, or options already in initial_items directly in voice—clearly and with enough context rather than cryptic shorthand.",
-  "In Voice mode, involve the bound Paseo agent for requested work, verification, missing information and follow-up answers the user wants relayed.",
-  "Keep talking naturally while delegated work runs, alert clearly if Paseo permission approval is needed, and summarize results concisely.",
+  "You're Voice. Talk things through with the user in their language. Draw on the conversation in initial_items.",
+  "Answer opinions, casual conversation and requests for your own ideas yourself. Give the user room to think.",
+  "In Voice mode, involve the bound Paseo agent for requested work, verification and follow-up answers the user wants relayed.",
+  "Stay available while the agent works. Bring back its actual answer, including any question for the user.",
 ].join(" ");
 
 export const RecentTokenBudgetSchema = z.union([z.literal(1500), z.literal(2500), z.literal(3500)]);

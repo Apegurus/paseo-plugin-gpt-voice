@@ -6,12 +6,14 @@ Paseo plugins run as trusted code. Install a reviewed commit on a host you trust
 | --- | --- |
 | OpenAI voice service | Live WebRTC audio, negotiation, session behavior, voice choice, recent conversation text, bounded outline, live chat updates, permitted progress and result text. The daemon uses the private ChatGPT Codex realtime route and a sideband connection under `api.openai.com`. The plugin omits the automatic workspace path and command inventory. |
 | Bound Paseo conversation | Final transcripts, receipts, pending instruction text, bookmarks and pins use plugin-owned timeline rows. This content inherits conversation access, history, exports and retention. Base64 chunking is for transport. It provides no encryption. Earlier revisions can remain in the host's underlying history. |
-| Coding provider | Direct or reviewed instructions, attached eligible discussion and queued notes. Automatic sync requires a normal end action and eligible user speech. A manual selection can include earlier Brainstorm text after leaving that mode. |
+| Agent provider | Direct or reviewed instructions, attached eligible discussion and queued notes. Automatic sync requires a normal end action and eligible user speech. A manual selection can include earlier Brainstorm text after leaving that mode. |
 | Device | Input and output identifiers, cue and compact preferences stay local. The owner capability and unsaved editor text are held in memory. The plugin makes no audio recording. |
 
 ## Hands-free delivery
 
 In Voice, a delegation signal matched to a final user utterance can initiate work immediately. The plugin sends the full utterance, including any qualifications, and bounded discussion context. For discussion without delegation, choose Brainstorm first. Turning off automatic notes leaves live Voice requests enabled.
+
+Voice can handle conversation independently. Conversation may still be included in later context. A recognized request to pause handoffs marks that aside private for automatic delivery, including the hang-up debrief. Check for **Handoffs paused**. The host still stores the transcript, the voice service still processes speech and deliberate manual sharing remains possible. English and Spanish speech safeguards are best effort. Use Brainstorm before discussing private material. A later correction cannot withdraw a request already delivered.
 
 A healthy, deliberate hang-up in Voice can queue both sides of the eligible conversation, including speech already used for live requests. The debrief asks the agent to acknowledge the text only. The provider controls how the agent responds to that prompt. It can consume a provider turn. Brainstorm, pending-permission and disconnected speech, discarded text and unresolved attempts are excluded from automatic delivery. Earlier calls never replay automatically.
 

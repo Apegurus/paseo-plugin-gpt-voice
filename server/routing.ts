@@ -11,6 +11,17 @@ function words(text: string) {
 }
 export function queryKind(text: string) {
   const t = words(text);
+  const question = t.replace(/^[¿¡]/, "").normalize("NFD").replace(/\p{M}/gu, "");
+  if (
+    /^(?:como (?:va|viene|sigue|avanza)(?: (?:eso|el (?:agente|trabajo|pedido|proceso)|la tarea))?|que esta haciendo(?: el agente)?|(?:ya )?termino(?: el agente)?|(?:ya )?esta list[oa]|sigue (?:en curso|trabajando)|(?:is|has) (?:it|the agent|the work) (?:still (?:running|working)|done|finished)|how(?:'s| is) (?:it|the work|the agent) (?:going|doing))$/.test(
+      question,
+    )
+  )
+    return "step";
+  if (/^(?:avisame|decime|dime) cuando (?:este|quede) list[oa] para (?:mi )?revision$/.test(question))
+    return "watch";
+  if (/^(?:cual fue el (?:ultimo )?error|que fallo)$/.test(question)) return "error";
+  if (/^(?:que (?:queda|falta|se hizo)|resumi el progreso)$/.test(question)) return "recap";
   if (
     /^(?:watch for review|(?:tell me|alert me|notify me|let me know) when (?:it's|it is|this is|the (?:work|task|agent) is) ready for (?:my )?review)$/.test(
       t,

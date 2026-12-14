@@ -70,12 +70,16 @@ function ConversationMode({
             What reaches your agent?
           </Label>
           <Label theme={theme} small>
-            <ModeName theme={theme}>Voice</ModeName> asks your agent for help and relays answers as you talk.
-            Requests can start work hands-free.
+            <ModeName theme={theme}>Voice</ModeName> can talk things through with you or ask your agent to do
+            work. Ask for Voice’s own opinion to keep the answer conversational.
           </Label>
           <Label theme={theme} small>
             <ModeName theme={theme}>Brainstorm</ModeName> blocks new requests and manual sends. Switch modes
             or end the call to share selected notes.
+          </Label>
+          <Label theme={theme} small>
+            Say “Don’t ask the agent” to pause new handoffs. The aside stays out of automatic notes. Say
+            “Resume handoffs” or use Call options to send new requests again.
           </Label>
           <Label theme={theme} muted small>
             Both modes save the transcript here. Switching modes leaves existing work running. Approvals stay
@@ -290,7 +294,12 @@ function VoiceSurface({
       setSteer(steering);
       setPage(next);
     };
-    const modeNote = active.mode === "brainstorm" ? "Brainstorm · No delegation or automatic sync" : null;
+    const modeNote =
+      active.mode === "brainstorm"
+        ? "Brainstorm · No delegation or automatic sync"
+        : active.handoffsPaused
+          ? "Handoffs paused · This part stays out of automatic notes"
+          : null;
     const review = receipt?.unavailable
       ? "Recovery unavailable. Copy unsent text now."
       : receipt?.uncertain
@@ -403,6 +412,9 @@ function VoiceSurface({
           </View>
           <CallPage name="Call options" current={page}>
             {heading}
+            {active.handoffsPaused && (
+              <Button theme={theme} label="Resume handoffs" onPress={() => change({ mode: "ordinary" })} />
+            )}
             <ConversationMode theme={theme} value={active.mode} onChange={(mode) => change({ mode })} />
             <View>
               <Entry
@@ -923,8 +935,7 @@ export function VoiceContextSyncTimelineItem({ theme, item }: PluginTimelineItem
     <View style={{ paddingVertical: 6 }}>
       <Pair theme={theme} label="Sync">
         <Label theme={theme} muted small>
-          Sent {item.data.syncedTurns} spoken turn{item.data.syncedTurns === 1 ? "" : "s"} to the coding
-          agent.
+          Sent {item.data.syncedTurns} spoken turn{item.data.syncedTurns === 1 ? "" : "s"} to your agent.
         </Label>
         {!!item.data.summaryPreview && <Label theme={theme}>{item.data.summaryPreview}</Label>}
       </Pair>

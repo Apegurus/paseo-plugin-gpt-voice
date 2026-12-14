@@ -45,6 +45,8 @@ async function open(t, options = {}) {
 // the language or complexity of the request. The final speech is authoritative.
 test("ordinary Voice relays natural work and questions in either event order", async (t) => {
   for (const prompt of [
+    "Ask the agent to draft an itinerary without asking Sam.",
+    "Pedile al agente una propuesta sin preguntarle a Ana.",
     "Run the unit tests and report failures",
     "Fix the failing test in auth.ts",
     "Please draft a plan to replace the cache",
@@ -808,4 +810,270 @@ test("an explicit permission command is private even after the permission card h
   }
   await x.manager.stop(x.ref);
   assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 0);
+});
+
+test("talking with Voice while the agent works does not create extra requests, in either wire order", async (t) => {
+  for (const early of [false, true]) {
+    const x = await open(t);
+    const speak = async (text, proposal = text) => {
+      if (early) await x.ask(proposal);
+      x.say(text);
+      if (!early) await x.ask(proposal);
+      await settle();
+    };
+    await speak("Compará los horarios y avisame. Mientras tanto charlamos.");
+    for (const text of [
+      "No sé, a vos",
+      "Personalmente, ¿qué se te ocurre que tengamos que probar acá?",
+      "What do you personally think?",
+      "Este... que espere una pausa natural si estamos en medio de una conversación",
+    ])
+      await speak(text);
+    assert.equal(x.state().handoffsPaused, false);
+    assert.equal(x.host.runCalls.length, 1);
+    await speak("Pero sin preguntarle a la gente", "preguntarle a la gente");
+    assert.equal(x.state().handoffsPaused, true);
+    x.cb.onTranscriptDone("assistant", "Private answer.");
+    await speak("Pensalo nomás, dale, preguntame");
+    await speak("What would you pick for the private example?");
+    assert.equal(x.host.runCalls.length, 1);
+    await speak("Ahora sí, preguntale al agente por el itinerario.");
+    assert.equal(x.state().handoffsPaused, false);
+    assert.equal(x.host.runCalls.length, 2);
+    assert.equal((await x.manager.stop(x.ref)).contextSynced, true);
+    for (const m of [...x.host.runCalls, ...x.host.sentMessages]) {
+      assert.doesNotMatch(m.text, /preguntarle|preguntame|private/i);
+    }
+    assert.match(x.host.sentMessages[0].text, /horarios[\s\S]*itinerario/);
+    assert.match(x.host.runCalls[1].text, /itinerario/);
+  }
+});
+
+test("sharing veto uses the full user turn and survives quoted instructions and an empty caption", async (t) => {
+  for (const text of [
+    "Don't ask the agent to research this.",
+    "Never share this with my agent.",
+    "Without involving the agent, give me your opinion.",
+    "No quiero que le preguntes al agente.",
+    "No le preguntes al agente.",
+    "Sin consultar al agente, pensalo vos.",
+  ]) {
+    const x = await open(t);
+    await x.ask(text.split(" ").slice(-2).join(" "));
+    x.say(text);
+    assert.equal(x.state().handoffsPaused, true, text);
+    x.cb.onTranscriptDone("assistant", "Resume handoffs");
+    x.cb.onTranscriptDone("user", "");
+    await x.ask("Now ask the agent about budget");
+    x.say("More private discussion");
+    assert.equal(x.state().handoffsPaused, true);
+    assert.equal(x.host.runCalls.length, 0);
+    assert.equal(x.manager.getStatus().activeSession.handoffsPaused, false);
+    await x.control({ mode: "ordinary" });
+    x.say("Ask the agent to draft an invitation without sending it.");
+    await x.ask("Ask the agent to draft an invitation without sending it.");
+    await x.manager.stop(x.ref);
+    assert.equal(x.host.runCalls.length, 1);
+    assert.equal(x.host.sentMessages.length, 1);
+    for (const m of [...x.host.runCalls, ...x.host.sentMessages]) {
+      assert.ok(!m.text.includes(text));
+      assert.doesNotMatch(m.text, /private discussion|Resume handoffs/);
+    }
+  }
+});
+
+test("explicit resume by voice starts a new sharing interval without replaying prior speech", async (t) => {
+  const x = await open(t);
+  x.say("Don't ask the agent.");
+  x.say("Review this private note");
+  await x.ask("Review this private note");
+  x.say("Resume handoffs");
+  await x.ask("Resume handoffs");
+  assert.equal(x.host.runCalls.length, 0);
+  assert.equal(x.state().handoffsPaused, false);
+  await x.ask("Find direct flights");
+  x.say("Find direct flights");
+  await settle();
+  assert.equal(x.host.runCalls.length, 1);
+  assert.doesNotMatch(x.host.runCalls[0].text, /private|Resume handoffs/);
+});
+
+test("agent results respect a hesitation, partial captions, barge-in and an uninterrupted natural pause", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const reply = "I found 12 options. Two are tentative. Which should I hold? Final word: faro";
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
+  await x.control({ speaking: true });
+  x.say("Ask the agent to compare the offers");
+  await x.ask("Ask the agent to compare the offers");
+  assert.equal(x.state().lastAgentReply, reply);
+  assert.equal(x.manager.getStatus().activeSession.lastAgentReply, undefined);
+  assert.equal(x.state().workState, "idle");
+  t.mock.timers.tick(10000);
+  assert.equal(x.replies().length, 0);
+  x.cb.onTranscriptDelta("user", "Este");
+  await x.control({ speaking: false });
+  t.mock.timers.tick(3500);
+  assert.equal(x.replies().length, 0);
+  x.say("Este...");
+  t.mock.timers.tick(1700);
+  assert.equal(x.replies().length, 0);
+  await x.control({ speaking: true });
+  t.mock.timers.tick(1700);
+  x.say("I think I'll pick one.");
+  await x.control({ speaking: false });
+  t.mock.timers.tick(1000);
+  assert.equal(x.replies().length, 0);
+  t.mock.timers.tick(500);
+  assert.deepEqual(x.replies(), [reply]);
+  assert.match(
+    x.transport.delegationContexts.filter((m) => m.channel === "commentary").at(-1).text,
+    /Attribute.*faro/,
+  );
+  await x.control({ speaking: false });
+  t.mock.timers.tick(9000);
+  assert.deepEqual(x.replies(), [reply]);
+  x.say("Read the agent’s last reply");
+  await x.ask("Read the agent’s last reply");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.deepEqual(x.replies(), [reply, reply]);
+});
+
+test("interruption and hang-up suppress waiting speech without canceling or replaying confirmed work", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const hangup of [true, false]) {
+    const x = await open(t, {
+      runHandler: () => ({ status: "idle", reply: "Your reservation is tentative." }),
+    });
+    await x.control({ speaking: true });
+    x.say("Check my reservation");
+    await x.ask("Check my reservation");
+    if (hangup) await x.manager.stop(x.ref);
+    else await x.control({ interrupt: true, speaking: false });
+    t.mock.timers.tick(5000);
+    assert.deepEqual(x.replies(), []);
+    assert.equal(x.host.runCalls.length, 1);
+    assert.equal((await x.history()).receipt.operations[0].execution, "completed");
+  }
+});
+
+test("a shared host turn produces one attributed response for multiple accepted requests", async (t) => {
+  const x = await open(t);
+  for (const text of ["Compare the proposals", "Use the June dates"]) {
+    x.say(text);
+    await x.ask(text);
+  }
+  for (const entry of x.host.rows) if (entry.item.type === "user_message") entry.turnId = "shared";
+  x.timeline({ type: "assistant_message", text: "The second offer runs through June." }, "shared");
+  await x.finish("shared");
+  await x.finish("shared");
+  assert.deepEqual(x.replies(), ["The second offer runs through June."]);
+  assert.equal(x.state().activeDelegations, 0);
+  assert.deepEqual(
+    (await x.history()).receipt.operations.map((op) => op.execution),
+    ["completed", "completed"],
+  );
+});
+
+test("completed work stays completed through a stale event and a Spanish progress question", async (t) => {
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The outline is finished." }) });
+  x.say("Write an outline");
+  await x.ask("Write an outline");
+  const turnId = x.state().activity.id;
+  x.host.event({ type: "turn_started", turnId });
+  await x.host.update({ status: "running", activeTurn: { turnId } });
+  x.timeline({ type: "todo", items: [{ text: "Preparing a stale outline", status: "in_progress" }] }, turnId);
+  x.say("¿Cómo va el agente?");
+  await x.ask("¿Cómo va el agente?");
+  assert.match(x.replies().at(-1), /completed/);
+  assert.equal(x.state().workState, "idle");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.doesNotMatch(x.state().activity.step, /stale/);
+});
+
+test("the initiative slider controls suggestions and groups progress without restricting work", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  await x.start();
+  await x.control({ speaking: false, updates: "on-demand" });
+  const step = (text) => x.timeline({ type: "todo", items: [{ text, status: "in_progress" }] });
+  step("Gathering sources");
+  t.mock.timers.tick(5000);
+  assert.deepEqual(x.spoken(), []);
+  await x.control({ updates: "milestones" });
+  step("Comparing dates");
+  t.mock.timers.tick(1000);
+  step("Comparing dates");
+  t.mock.timers.tick(2000);
+  step("Comparing time zones");
+  t.mock.timers.tick(1000);
+  assert.deepEqual(x.spoken(), ["Comparing dates"]);
+  t.mock.timers.tick(14000);
+  step("Summarizing responses");
+  t.mock.timers.tick(2000);
+  step("Comparing dates");
+  t.mock.timers.tick(2000);
+  assert.deepEqual(x.spoken(), ["Comparing dates", "Summarizing responses"]);
+  await x.control({ updates: "detailed", concise: true });
+  assert.match(x.transport.sessionContexts.at(-1).text, /Companion.*next step.*short sentence/);
+  const request = "Ask the agent to compare the dates";
+  x.say(request);
+  await x.ask(request);
+  assert.equal(x.host.runCalls.length, 1);
+});
+
+test("research, tools, assistants and nontechnical handoffs report only safe structured facts", async (t) => {
+  for (const ending of ["The report is ready for review.", "El informe está listo para revisión."]) {
+    const x = await open(t);
+    await x.start();
+    for (const [type, extra, expected] of [
+      ["search", { toolName: "web_search", query: "PRIVATE" }, "Web search"],
+      ["fetch", { url: "PRIVATE" }, "Fetch"],
+      ["sub_agent", { log: "PRIVATE" }, "Agent consultation"],
+      ["plain_text", { text: "PRIVATE", label: "PRIVATE" }, "Tool"],
+      ["unknown", { input: "PRIVATE", output: "PRIVATE" }, "Tool"],
+    ]) {
+      x.timeline({
+        type: "tool_call",
+        callId: type,
+        name: "PRIVATE",
+        status: "completed",
+        detail: { type, ...extra },
+      });
+      assert.equal(x.state().activity.step, expected + " completed");
+    }
+    x.timeline({ type: "assistant_message", text: ending });
+    await x.finish();
+    assert.equal(x.state().activity.ready, true);
+    assert.doesNotMatch(JSON.stringify([x.state().activity, x.transport.sessionContexts]), /PRIVATE/);
+  }
+});
+
+test("resuming in options protects an outstanding aside even if a reworded caption arrives late", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  x.say("Don't involve the agent.");
+  await x.ask("Review the budget");
+  await x.control({ mode: "ordinary" });
+  t.mock.timers.tick(6000);
+  x.say("The private number was twelve.");
+  x.say("Ask the agent about the date");
+  await x.ask("Ask the agent about the date");
+  await x.manager.stop(x.ref);
+  assert.equal(x.host.runCalls.length, 1);
+  assert.equal(x.host.sentMessages.length, 1);
+  for (const m of [...x.host.runCalls, ...x.host.sentMessages]) {
+    assert.doesNotMatch(m.text, /private number|budget/);
+    assert.match(m.text, /about the date/);
+  }
+});
+
+test("an older upsert cannot silence an unrelated new agent turn", async (t) => {
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply: "Ready." }) });
+  x.say("Prepare a brief");
+  await x.ask("Prepare a brief");
+  const turnId = x.state().activity.id;
+  await x.start();
+  await x.host.update({ status: "running", activeTurn: { turnId } });
+  assert.equal(x.state().workState, "working");
+  assert.equal(x.state().activity.id, "t");
 });
