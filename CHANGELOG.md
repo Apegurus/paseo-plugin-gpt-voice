@@ -2,6 +2,20 @@
 
 ## Unreleased · Phases 1–3
 
+### Conversation flow restored · 14 December 2026
+
+This entry supersedes the notes below wherever they describe phrase matching, pairing, spoken pause and resume, or a debrief limited to a clean hang-up.
+
+- Voice decides when the agent is needed and writes the request, as in the first version. The plugin sends it at once with your recent words as context. It no longer matches the request against your transcript, waits in a five-second window, or vetoes requests by their wording. “Don’t use the old API, ask the agent to migrate it” is now simply sent.
+- Spoken “pause handoffs” and “resume handoffs”, local status answers and the read-back rule are removed. Brainstorm is the one privacy switch. Speech during a pending permission, file paths and words such as “token” no longer make a turn private.
+- Voice is told the conversation title and the agent's provider and model again. It always hears when a request was not sent, including when work was stopped while the request was on its way.
+- End-of-call notes go out when a live call ends for any reason, including a drop, and after ending in Brainstorm (without the Brainstorm turns). They again present your statements as your decisions and preferences. The “Voice context noted.” reply is hidden in the chat again.
+- An agent answer or permission alert waits for a pause for at most seven seconds. A permission alert no longer needs an audio signal.
+- Work status reaches the voice context when it matters, when you start speaking, and otherwise at most every 30 seconds, instead of on every tool step.
+- Providers that publish no turn identity now get their answers spoken. Earlier messages of an answered turn stay available to Voice as background.
+- A start or an end that cannot reach the host no longer blocks later calls. One slow host reply no longer mutes the microphone. A failed record write stops further writes instead of producing a record that looks complete. A sidebar panel in a single-conversation workspace shows a call running elsewhere. A live review request renews itself when the call moves on and keeps your edits. A start timeout keeps its message and closes the tabs it opened.
+- File paths are no longer replaced in text sent to the voice service. Credential patterns still are.
+
 - Voice answers general questions and recommendations. Explicit requests, work, verification and related follow-ups can reach the agent. Voice asks when the choice is unclear.
 - If “Now ask the agent …” resumes handoffs but the request cannot be matched, the panel explains what happened and Voice asks for a repeat. Finishing a turn no longer renews the other speaker’s abandoned caption delay.
 - A recognized “Don’t ask the agent” pauses handoffs and keeps that aside out of automatic messages. Use Call options or say “Resume handoffs” to resume.

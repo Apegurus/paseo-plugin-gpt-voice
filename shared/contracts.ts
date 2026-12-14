@@ -51,7 +51,6 @@ export const voiceSessionSnapshotSchema = z.object({
   recentTranscript: z.array(voiceTranscriptEntrySchema),
   activity: activitySchema.optional(),
   approvals: z.array(approvalSchema).optional(),
-  handoffsPaused: z.boolean().optional(),
   lastAgentReply: z.string().optional(),
   updates: z.enum(["on-demand", "important", "milestones", "detailed"]).optional(),
   receipt: receiptSchema.optional(),

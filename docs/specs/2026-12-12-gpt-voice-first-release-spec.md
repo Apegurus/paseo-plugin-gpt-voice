@@ -4,6 +4,15 @@
 
 Apegurus/paseo-plugin-gpt-voice · integration branch `main` · baseline `5a0a0c20e14de373af94f0ec3ac169693e0fbcde` · plugin 0.1.0
 
+## Conversation flow correction · 14 December 2026
+
+This correction supersedes every requirement below that pairs a delegation with a transcript, matches or vetoes requests by phrase, pauses or resumes handoffs by voice, answers status questions locally, or limits the debrief to a healthy deliberate hang-up in Voice.
+
+- The voice service decides when to involve the agent and writes the request. Send it immediately with recent Voice-mode discussion as context. Wait at most 1.5 seconds for the transcript of the triggering words. Tell Voice every time a request is not sent.
+- Brainstorm is the only privacy control. A pending permission blocks only a spoken approval.
+- Send the end-of-call notes whenever a live call ends, except for an archived conversation, an unready host or disabled sync. Present the user's statements as their decisions and preferences.
+- Hold an answer or a permission alert for a pause for at most seven seconds. Throttle routine status blocks to meaningful changes, the start of speech and a 30-second interval.
+
 ## Owner update · 14 December 2026
 
 This update supersedes earlier Draft mode, mandatory multi-step review, single-action routing and incremental hang-up sync requirements below. Keep the original decisions for historical context.

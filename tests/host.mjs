@@ -80,7 +80,8 @@ export function createFakePaseo(options = {}) {
               (text.includes("Requested task:") && !runCalls.length);
             if (work) runCalls.push({ text, options: sendOpts });
             else sentMessages.push({ text, options: sendOpts });
-            const turnId = "turn-" + id;
+            // Some providers publish rows without a turn identity.
+            const turnId = options.anonymous ? undefined : "turn-" + id;
             await options.send?.(text, sendOpts);
             rows.push({ seq: nextSeq(), turnId, item: { type: "user_message", text, messageId: id } });
             if (work) {

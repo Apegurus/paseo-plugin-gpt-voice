@@ -60,7 +60,8 @@ export class Journal {
   private write(f: () => Promise<void>) {
     this.tail = this.tail
       .then(async () => {
-        if (!this.retired) await f();
+        // A record with a lost row must not grow into one that loads as complete.
+        if (!this.retired && !this.failed) await f();
       })
       .catch(() => {
         this.failed = true;

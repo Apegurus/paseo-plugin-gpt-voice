@@ -571,11 +571,11 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await page.evaluate(() => window.slash());
   await click("Brainstorm");
   await page
-    .getByText(/Brainstorm · No delegation/)
+    .getByText(/Brainstorm · Stays between you and Voice/)
     .first()
     .waitFor();
   await click("Transcript");
-  await click("Brainstorm · No delegation or automatic sync");
+  await click("Brainstorm · Stays between you and Voice");
   await click("Review transcript");
   await button("Actions for turn 1").click();
   await button("Select").first().click();
@@ -589,7 +589,7 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await click("Call options");
   await click("Voice");
   await page
-    .getByText(/Brainstorm · No delegation/)
+    .getByText(/Brainstorm · Stays between you and Voice/)
     .first()
     .waitFor({ state: "hidden" });
   await click("Transcript");
@@ -1237,7 +1237,7 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   await click("Edit built-in prompt");
   assert.match(
     await page.getByRole("textbox", { name: "Voice instructions" }).inputValue(),
-    /involve the bound Paseo agent.*follow-up answers/,
+    /Hand off to the agent whenever the user wants it to act/,
   );
   assert.equal(await page.evaluate(() => window.hostSettings.values.customInstructions), "");
   assert.deepEqual(errors, []);
@@ -1366,32 +1366,24 @@ test("a muted listener gets the pending approval alert without a speech-start ev
   assert.deepEqual(errors, []);
 });
 
-test("a spoken aside is visible, can resume in options and exposes the actual answer only to the owner", async (t) => {
+test("no wording pauses handoffs, and the agent's answer is shown only to the owner", async (t) => {
   const { render, click, button, page, b, errors, screen } = await browserFixture(t);
   await page.setViewportSize({ width: 360, height: 620 });
   await render("addWorkspacePanel:voice");
   await click("Start voice");
   await button("Hang up").waitFor();
   const cb = b.transport.getCallbacks();
-  cb.onTranscriptDone("user", "No le preguntes al agente.");
-  cb.onDelegation({ delegationId: "aside", prompt: "preguntes al agente" });
-  cb.onTranscriptDone("user", "Please keep this example private.");
-  const notice = "Handoffs paused · This part stays out of automatic notes";
-  await button(notice).waitFor();
+  cb.onTranscriptDone("user", "No le digas nada a Ana todavía, pero pedile al agente el horario.");
+  cb.onDelegation({ delegationId: "schedule", prompt: "Revisá el horario de trenes." });
+  await page.getByText(/pedile al agente el horario/).first().waitFor();
+  assert.equal(await page.getByText(/Handoffs paused/).count(), 0);
   await checkSurface(page);
-  await screen("aside");
-  await click(notice);
-  await click("Resume handoffs");
-  await button("Resume handoffs").waitFor({ state: "hidden" });
-  await click("Transcript");
-  assert.equal(b.host.runCalls.length, 0);
-  cb.onTranscriptDone("user", "Check the timetable");
-  cb.onDelegation({ delegationId: "schedule", prompt: "Check the timetable" });
+  await screen("request");
   await page.evaluate(() => window.slash());
   await click("Agent activity");
   await page.getByText("Last agent reply", { exact: true }).waitFor();
   assert.equal(b.host.runCalls.length, 1);
-  assert.doesNotMatch(b.host.runCalls[0].text, /example private/);
+  assert.match(b.host.runCalls[0].text, /Requested task:\nRevisá el horario de trenes\.$/);
   const observer = await b.rpc("voice.status", {});
   assert.equal(observer.activeSession.lastAgentReply, undefined);
   await checkSurface(page, true);

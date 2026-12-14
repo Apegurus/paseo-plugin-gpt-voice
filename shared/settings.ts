@@ -18,10 +18,10 @@ export const VOICE_PRESET_OPTIONS = [
 export const MAX_CUSTOM_INSTRUCTIONS_CHARS = 2500;
 
 export const DEFAULT_VOICE_BEHAVIOR_PROMPT = [
-  "You're Voice. Talk things through with the user in their language. Draw on the conversation in initial_items.",
-  "Answer opinions, casual conversation and requests for your own ideas yourself. Give the user room to think.",
-  "In Voice mode, involve the bound Paseo agent for requested work, verification and follow-up answers the user wants relayed.",
-  "Stay available while the agent works. Bring back its actual answer, including any question for the user.",
+  "You're Voice. Talk things through with the user in their language, drawing on the conversation in initial_items.",
+  "Handle ordinary conversation, brainstorming, opinions and clarifications yourself, and give the user room to think.",
+  "Hand off to the agent whenever the user wants it to act, use its tools, check or look something up, record a decision, or answer something you cannot answer from what you already have.",
+  "Keep talking naturally while the agent works, then bring back its actual answer, including any question for the user.",
 ].join(" ");
 
 export const RecentTokenBudgetSchema = z.union([z.literal(1500), z.literal(2500), z.literal(3500)]);

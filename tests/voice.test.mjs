@@ -322,44 +322,30 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.deepEqual(rewindUpdate.history, [{ role: "user", text: "Rewound branch fact." }]);
   });
 
-  it("includes capabilities, in-context decision rules, custom prompt override, and unfetched-history truthfulness", () => {
+  it("names the agent, leaves the handoff decision to Voice, honors a custom prompt and stays truthful about omitted history", () => {
     const defaultInstructions = buildVoiceInstructions({
       agentTitle: "Payments Refactor",
       provider: "codex",
       model: "gpt-6.2-sol",
-      cwd: "/projects/payments",
-      modeId: "auto",
-      modeLabel: "Default Permissions",
-      supportsToolInvocations: true,
-      supportsMcpServers: true,
-      commands: ["verify", "plan"],
       earlierTurnsOmitted: 14,
       hasUnfetchedOlderHistory: true,
       truncatedMessages: 2,
     });
-    assert.match(defaultInstructions, /permission_mode=Default Permissions/);
-    assert.match(defaultInstructions, /tools=enabled/);
-    assert.match(defaultInstructions, /mcp=enabled/);
-    assert.match(defaultInstructions, /loaded_commands=verify,plan/);
+    assert.match(defaultInstructions, /"Payments Refactor"\) running on codex\/gpt-6\.2-sol/);
     assert.match(defaultInstructions, /At least 14 earlier conversation turns were omitted/);
     assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
-    assert.match(defaultInstructions, /bound Paseo agent/);
     assert.doesNotMatch(defaultInstructions, /\b(?:coding|developer|programmer) (?:agent|assistant)\b/i);
-    assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.includes("bound Paseo agent"));
-    assert.match(defaultInstructions, /follow-up answers/);
-    assert.match(defaultInstructions, /entire current user utterance verbatim/);
-    assert.match(defaultInstructions, /Only report a handoff after Paseo accepts/);
+    assert.ok(defaultInstructions.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
+    assert.match(DEFAULT_VOICE_BEHAVIOR_PROMPT, /Hand off to the agent whenever the user wants it to act/);
+    // The first version's rule: Voice writes the request. It is never a transcript copy.
+    assert.match(defaultInstructions, /Write each delegation as a complete request/);
+    assert.doesNotMatch(defaultInstructions, /verbatim/);
+    assert.match(defaultInstructions, /when a request was not sent\. Say so plainly/);
 
     const customInstructions = buildVoiceInstructions({
       agentTitle: "Custom Chat",
       provider: "antigravity",
       model: "gemini-4-neon",
-      cwd: "/projects/demo",
-      modeId: "auto",
-      modeLabel: "Auto",
-      supportsToolInvocations: true,
-      supportsMcpServers: false,
-      commands: [],
       earlierTurnsOmitted: 0,
       hasUnfetchedOlderHistory: true,
       customInstructions: "Always respond in Spanish with bullet-style clarity.",
@@ -369,16 +355,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(customInstructions, /Never speak in response to a background briefing/);
     for (const prompt of [defaultInstructions,customInstructions]) {
       assert.match(prompt,/separate agent/);
-      assert.match(prompt,/Answer general questions yourself/);
-      assert.match(prompt,/rough estimates from general knowledge/);
-      assert.match(prompt,/verification .*current or private data/);
+      assert.match(prompt,/You decide when the agent is needed/);
+      assert.match(prompt,/A short go-ahead such as 'yes, do that' is a request/);
       assert.match(prompt,/Wait for a complete thought/);
       assert.match(prompt,/without predicting the pending result/);
       assert.match(prompt,/name the agent as its source/);
-      assert.match(prompt,/a follow-up tied to its work/);
-      assert.match(prompt,/ask a short question before handing anything off/);
-      assert.match(prompt,/Respect a request to keep talking just with Voice/);
-      assert.match(prompt,/Preserve names, numbers, negations/);
+      assert.match(prompt,/ask one short question/);
+      assert.match(prompt,/without losing names, numbers, negations/);
+      assert.match(prompt,/never delegate an approval/);
       assert.match(prompt,/natural pause/);
       assert.match(prompt,/Never claim its actions/);
       assert.doesNotMatch(prompt,/keep talking while it works/i);
@@ -1107,7 +1091,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const sync = buildVoiceContextSyncPrompt("vs_1", remaining);
     assert.ok(sync);
     assert.match(sync.prompt, /\[Voice Context Sync\]/);
-    assert.match(sync.prompt, /Only explicitly pinned decisions/);
+    assert.match(sync.prompt, /Treat 'User \(voice\)' statements as the user's decisions and preferences/);
+    assert.match(sync.prompt, /Do not start work.*Reply only: Voice context noted\./);
     assert.match(sync.prompt, /Use blue theme/);
     assert.match(sync.prompt, /Got it, blue theme\./);
     assert.ok(!sync.prompt.includes("Update CSS"));

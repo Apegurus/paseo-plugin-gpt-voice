@@ -294,12 +294,7 @@ function VoiceSurface({
       setSteer(steering);
       setPage(next);
     };
-    const modeNote =
-      active.mode === "brainstorm"
-        ? "Brainstorm · No delegation or automatic sync"
-        : active.handoffsPaused
-          ? "Handoffs paused · This part stays out of automatic notes"
-          : null;
+    const modeNote = active.mode === "brainstorm" ? "Brainstorm · Stays between you and Voice" : null;
     const review = receipt?.unavailable
       ? "Recovery unavailable. Copy unsent text now."
       : receipt?.uncertain
@@ -412,9 +407,6 @@ function VoiceSurface({
           </View>
           <CallPage name="Call options" current={page}>
             {heading}
-            {active.handoffsPaused && (
-              <Button theme={theme} label="Resume handoffs" onPress={() => change({ mode: "ordinary" })} />
-            )}
             <ConversationMode theme={theme} value={active.mode} onChange={(mode) => change({ mode })} />
             <View>
               <Entry
@@ -836,7 +828,11 @@ export function VoiceSidebarPanel(props: PluginWorkspacePanelProps) {
     hosts: [props.host.id],
     where: (a) => a.workspaceId === props.workspaceId && !a.background && a.status !== "closed",
   });
-  return <VoiceSurface {...props} agentId={targets.length === 1 ? targets[0].id : undefined} />;
+  // A call on another conversation stays visible here, as it does in a
+  // workspace with several conversations.
+  const live = useLocalVoiceState().remoteSession;
+  const only = targets.length === 1 && (!live || live.agentId === targets[0].id) ? targets[0].id : undefined;
+  return <VoiceSurface {...props} agentId={only} />;
 }
 export function VoiceScreen(props: PluginScreenProps) {
   const go = props.params.go;

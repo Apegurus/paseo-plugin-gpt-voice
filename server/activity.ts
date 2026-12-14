@@ -1,4 +1,3 @@
-import type { Question } from "./routing";
 import type { ActivityState, Approval } from "../shared/activity";
 import type { Handle } from "./journal";
 import { scrubVoiceText } from "./context";
@@ -262,66 +261,5 @@ export class Activity {
   announced() {
     this.state.watching = false;
     this.fired = true;
-  }
-  private proposal() {
-    // A provider can stream unpunctuated prose before the first full sentence.
-    const pending = this.stream && fact(this.stream.text, 300);
-    return pending && proposal.test(pending) && pending.split(" ").length >= 4
-      ? "In progress. " + pending
-      : this.state.proposal;
-  }
-  canAnswer(kind: Question) {
-    const s = this.state;
-    if (kind === "watch") return true;
-    if (!kind || !s.id || s.gap) return false;
-    if (kind === "proposal") return !!this.proposal();
-    if (kind === "error") return !!s.error;
-    if (kind === "files") return !!s.changes.length;
-    return true;
-  }
-  answer(kind: Question, permissions: number, running: boolean) {
-    const s = this.state;
-    const fallback = "Ask the bound agent for missing details.";
-    const secondsSince = (time: string) => Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 1000));
-    const step =
-      s.step +
-      (s.lastAt ? ". Last observed " + secondsSince(s.lastAt) + " seconds ago" : "") +
-      (s.started && running ? ". Elapsed " + secondsSince(s.started) + " seconds" : "") +
-      (s.gap ? ". Evidence incomplete." : "");
-    if (kind === "watch")
-      return s.watching
-        ? "Watching this turn until the call ends."
-        : s.ready
-          ? "Ready for review."
-          : "No confirmed active turn to watch.";
-    if (kind === "files")
-      return (
-        (s.changes.length
-          ? "Confirmed changes include " + s.changes.join(", ")
-          : "No file changes confirmed.") +
-        " Reason unverified. " +
-        (s.reply ? "The agent reported " + s.reply : fallback)
-      );
-    if (kind === "error")
-      return (s.error ?? "No confirmed error. " + fallback) + " " + (s.retry ?? "No retry confirmed.");
-    if (kind === "proposal") {
-      const current = this.proposal();
-      return (
-        (current ?? "No public proposal available. " + fallback) +
-        (running ? " Work is still active." : " No pause confirmed.")
-      );
-    }
-    if (kind === "recap")
-      return (
-        "Confirmed steps include " +
-        (s.done.join(", ") || "none yet") +
-        ". " +
-        step +
-        ". " +
-        permissions +
-        " pending approvals. " +
-        (s.blocked ? s.error || "Blocked." : "No confirmed blocker.")
-      );
-    return step + ". " + (s.ready ? "Ready for review." : s.id ? "" : fallback);
   }
 }

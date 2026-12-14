@@ -120,7 +120,19 @@ export default function contribute(client: PluginClientContext) {
         return { items: [] };
     },
   });
-  const screen = client.addScreen({ id: "voice-home", title: "GPT Voice", Component: VoiceScreen });
+  // The notes message is hidden, so its fixed acknowledgement is hidden too.
+  const acks = client.addTimelineTransformer({
+    id: "voice-synced-notes-ack",
+    query: { itemType: "assistant_message" },
+    transform({ item }) {
+      if (/^voice context noted\.?$/i.test(item.text.trim())) return { items: [] };
+    },
+  });
+  const screen = client.addScreen({
+    id: "voice-home",
+    title: "GPT Voice",
+    Component: VoiceScreen,
+  });
   const call = client.addTimelineRenderer({
     kind: CALL_KIND,
     version: 1,
@@ -231,6 +243,7 @@ export default function contribute(client: PluginClientContext) {
       call,
       record,
       notes,
+      acks,
       screen,
       stopSlash,
       ...actions,

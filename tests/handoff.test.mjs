@@ -1,0 +1,353 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import "./ts-loader.mjs";
+import { createFakePaseo, createFakeTransport } from "./host.mjs";
+
+const { VoiceSessionManager } = await import("../server/session-manager.ts");
+const { scrubVoiceText } = await import("../server/context.ts");
+const agentId = "agent_test_1";
+const settle = async (n = 6) => {
+  for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+async function open(t, options = {}, managerOptions = {}) {
+  const host = createFakePaseo({ runHandler: () => new Promise(() => {}), ...options });
+  const transport = createFakeTransport();
+  const manager = new VoiceSessionManager(transport.adapter, managerOptions);
+  t.after(() => manager.dispose());
+  const { sessionId, owner } = await manager.start(host.api, { agentId, offerSdp: "v=0 synthetic" });
+  const ref = { sessionId, owner, agentId };
+  const cb = transport.getCallbacks();
+  let n = 0;
+  return {
+    manager,
+    host,
+    transport,
+    cb,
+    ref,
+    say: (text) => cb.onTranscriptDone("user", text),
+    voice: (text) => cb.onTranscriptDone("assistant", text),
+    ask: async (prompt) => {
+      cb.onDelegation({ delegationId: "d" + ++n, prompt });
+      await settle();
+    },
+    timeline: (item, turnId = "t") => host.event({ type: "timeline", turnId, item }),
+    control: (input) => manager.control({ ...ref, ...input }),
+    state: () => manager.getStatus(agentId, owner).activeSession,
+    history: () => manager.history(host.api, ref),
+    sent: () => host.runCalls.map((c) => c.text),
+    task: (i = -1) => host.runCalls.at(i).text.split("Requested task:\n").at(-1),
+    notes: () => host.sentMessages.map((m) => m.text).filter((m) => m.startsWith("[Voice Context Sync]")),
+    facts: () => transport.sessionContexts.filter((c) => c.text.startsWith("Latest agent facts")),
+    spoken: () => transport.sessionContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
+    replies: () => transport.delegationContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
+  };
+}
+
+test("the agent gets the request Voice wrote, with the user's own words as context, in either wire order", async (t) => {
+  for (const [words, request] of [
+    ["Dale, hacelo nomás", "Implementá el caché con un TTL de cinco minutos, como lo conversamos."],
+    ["Yes, do that", "Migrate the billing module to the new API and keep the old endpoints working."],
+    ["Book the 9:30 one for 2 people", "Book the nine thirty train for two people."],
+    ["Um, so, could you, like, check the logs?", "Check the logs."],
+  ]) {
+    for (const first of ["speech", "request"]) {
+      const x = await open(t);
+      x.say("I think the cache needs a five minute TTL.");
+      x.voice("That sounds reasonable.");
+      if (first === "speech") x.say(words);
+      await x.ask(request);
+      if (first === "request") {
+        assert.equal(x.host.runCalls.length, 0);
+        x.say(words);
+        await settle();
+      }
+      assert.equal(x.host.runCalls.length, 1, words);
+      assert.equal(x.task(), request);
+      assert.match(x.sent()[0], /User \(voice\): I think the cache needs a five minute TTL\./);
+      assert.ok(x.sent()[0].includes("- User (voice): " + words));
+      assert.match(x.transport.delegationContexts.at(-1).text, /The agent has this request/);
+      assert.deepEqual(x.replies(), []);
+    }
+  }
+});
+
+test("no wording keeps a request from the agent or stops later ones", async (t) => {
+  const x = await open(t);
+  const requests = [
+    "Don't use the old API, ask the agent to migrate it.",
+    "Don't tell them yet, but ask the agent to draft the email.",
+    "Ask the agent to fix the crash without using the worker thread.",
+    "Which approach would you pick? Implement that one.",
+    "No lo compartas todavía, pero pedile al agente que arme el borrador.",
+    "What is it doing?",
+    "Read the agent's last reply and then fix what it found.",
+    "Open /projects/demo/config.ts and set token: 42 and password: hunter2.",
+  ];
+  for (const text of requests) {
+    x.say(text);
+    await x.ask(text);
+  }
+  assert.deepEqual(
+    x.host.runCalls.map((c) => c.text.split("Requested task:\n").at(-1)),
+    requests,
+  );
+  assert.deepEqual(x.replies(), []);
+  const { turns } = await x.history();
+  assert.ok(turns.every((turn) => !turn.private));
+});
+
+test("a request without a transcript still goes out after a short wait", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const x = await open(t);
+  await x.ask("Check the deployment status.");
+  assert.equal(x.host.runCalls.length, 0);
+  t.mock.timers.tick(1500);
+  await settle();
+  assert.equal(x.task(), "Check the deployment status.");
+  // With the user's turn already final, nothing waits.
+  x.say("And the logs.");
+  await x.ask("Check the logs too.");
+  assert.equal(x.host.runCalls.length, 2);
+});
+
+test("credentials are redacted for the voice service; paths and ordinary words stay readable", () => {
+  for (const text of [
+    "Open /projects/demo/server/auth.ts and C:\\Users\\sam\\notes.txt",
+    "Bearer tokens are short lived",
+  ])
+    assert.equal(scrubVoiceText(text), text);
+  const secret = scrubVoiceText(
+    "Bearer abcdefghijklmnopqrstuvwxyz012345 sk-live_1234567890abcdef api_key=4f9a8b7c6d5e4f3a ghp_0123456789abcdefghij",
+  );
+  assert.doesNotMatch(secret, /abcdefghijklmnop|1234567890abcdef|4f9a8b7c|0123456789abcdefghij/);
+});
+
+test("Brainstorm is the one privacy switch", async (t) => {
+  const x = await open(t);
+  x.say("Use the blue theme.");
+  await x.control({ mode: "brainstorm" });
+  x.say("Honestly I am not sure about the budget.");
+  await x.ask("Tell the agent the budget is uncertain.");
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies().at(-1), /Nothing sent\. Brainstorm/);
+  await x.control({ mode: "ordinary" });
+  x.say("Go ahead with the theme.");
+  await x.ask("Apply the blue theme.");
+  assert.equal(x.host.runCalls.length, 1);
+  assert.match(x.sent()[0], /Use the blue theme\./);
+  assert.doesNotMatch(x.sent()[0], /budget/);
+  const { turns } = await x.history();
+  assert.deepEqual(
+    turns.map((turn) => turn.private),
+    [false, true, false],
+  );
+  // Ending the call in Brainstorm still hands over what was said in Voice mode.
+  await x.control({ mode: "brainstorm" });
+  x.say("Maybe orange instead, but keep that between us.");
+  await x.manager.stop(x.ref);
+  assert.equal(x.notes().length, 1);
+  assert.match(x.notes()[0], /Use the blue theme\./);
+  assert.doesNotMatch(x.notes()[0], /budget|orange/);
+});
+
+test("a pending permission blocks only a spoken approval", async (t) => {
+  const x = await open(t);
+  await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+  for (const prompt of ["Yes, go ahead", "Sí", "Approve it", "Aprueba el permiso"]) {
+    x.say(prompt);
+    await x.ask(prompt);
+    assert.match(x.replies().at(-1), /Permission decisions happen only in the Paseo permission card/);
+  }
+  assert.equal(x.host.runCalls.length, 0);
+  x.say("Also update the changelog when you are done.");
+  await x.ask("Update the changelog after the current step.");
+  assert.equal(x.host.runCalls.length, 1);
+  const { turns } = await x.history();
+  assert.ok(turns.every((turn) => !turn.private));
+});
+
+test("every call that was live hands over its notes, including one that dropped", async (t) => {
+  for (const end of ["hangup", "dropped", "lease", "archived", "invalidated", "disposed"]) {
+    const x = await open(t, {}, { leaseMs: 40 });
+    x.say("We decided to ship on Friday and skip the beta.");
+    x.voice("Understood, Friday without a beta.");
+    await settle();
+    if (end === "hangup") await x.manager.stop(x.ref);
+    if (end === "dropped") x.cb.onClosed();
+    if (end === "lease") await new Promise((resolve) => setTimeout(resolve, 80));
+    if (end === "archived") x.manager.archive(agentId);
+    if (end === "invalidated") x.manager.invalidate();
+    if (end === "disposed") x.manager.dispose();
+    await settle(20);
+    if (["archived", "invalidated", "disposed"].includes(end)) {
+      // An archived conversation or an unready host receives nothing. The call record keeps the notes.
+      assert.equal(x.notes().length, 0, end);
+      assert.equal((await x.history()).receipt.call.syncHeld, true);
+      continue;
+    }
+    assert.equal(x.notes().length, 1, end);
+    assert.match(x.notes()[0], /Treat 'User \(voice\)' statements as the user's decisions and preferences/);
+    assert.match(x.notes()[0], /- User \(voice\): We decided to ship on Friday and skip the beta\./);
+    assert.match(x.notes()[0], /Do not start work.*Reply only: Voice context noted\./);
+    assert.equal(x.host.runCalls.length, 0);
+  }
+});
+
+test("an answer waits for a pause but never longer than the ceiling", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "The fare is 42 euros. Should I book it?";
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
+  await x.control({ speaking: true });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  t.mock.timers.tick(6000);
+  assert.deepEqual(x.replies(), []);
+  // Nobody stopped talking and the caption never finished.
+  x.cb.onTranscriptDelta("user", "and another thing");
+  t.mock.timers.tick(1100);
+  assert.deepEqual(x.replies(), [reply]);
+  assert.match(
+    x.transport.delegationContexts.filter((c) => c.channel === "commentary").at(-1).text,
+    /Attribute the next answer to the agent/,
+  );
+  t.mock.timers.tick(20000);
+  assert.deepEqual(x.replies(), [reply]);
+});
+
+test("a permission alert is spoken without an audio signal and through continuous speech", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const speaking of [undefined, true]) {
+    const x = await open(t);
+    if (speaking) await x.control({ speaking });
+    await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+    if (speaking) {
+      assert.deepEqual(x.spoken(), []);
+      t.mock.timers.tick(7100);
+    }
+    assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
+    t.mock.timers.tick(20000);
+    assert.equal(x.spoken().length, 1);
+  }
+});
+
+test("tool-heavy work cannot flood the voice context with status blocks", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  await x.host.update({ status: "running", activeTurn: { turnId: "t" } });
+  x.host.event({ type: "turn_started", turnId: "t" });
+  const before = x.facts().length;
+  for (let i = 0; i < 30; i++) {
+    for (const status of ["running", "completed"])
+      x.timeline({
+        type: "tool_call",
+        callId: "c" + i,
+        name: "shell",
+        status,
+        detail: { type: "shell", command: "step " + i },
+      });
+    t.mock.timers.tick(1000);
+  }
+  // Thirty steps in thirty seconds: the first change and at most one refresh.
+  assert.ok(x.facts().length - before <= 2, String(x.facts().length - before));
+  assert.ok(x.facts().every((c) => !/"when"/.test(c.text)));
+  // The user speaks: Voice gets the current step before it answers.
+  x.say("Hold on.");
+  const quiet = x.facts().length;
+  x.timeline({ type: "todo", items: [{ text: "Comparing the two fares", status: "in_progress" }] });
+  assert.equal(x.facts().length, quiet);
+  x.say("How is it going?");
+  assert.equal(x.facts().length, quiet + 1);
+  assert.match(x.facts().at(-1).text, /Comparing the two fares/);
+  // An outcome is never delayed.
+  x.timeline({ type: "assistant_message", text: "Both fares compared." });
+  await x.manager.onAgentTurnEnded(agentId, "completed", "t");
+  assert.match(x.facts().at(-1).text, /"outcome":"completed"/);
+});
+
+test("a provider without turn identities still gets its answer spoken", async (t) => {
+  for (const path of ["wait", "hook"]) {
+    const reply = "The fare is 42 euros.";
+    const x = await open(t, {
+      anonymous: true,
+      runHandler: () => (path === "wait" ? { status: "idle", reply } : new Promise(() => {})),
+      waitHandler: () => new Promise(() => {}),
+    });
+    x.say("Check the fare.");
+    await x.ask("Check the fare to Lisbon.");
+    if (path === "hook") {
+      assert.equal(x.state().activeDelegations, 1);
+      x.timeline({ type: "assistant_message", text: "Looking it up." }, undefined);
+      x.timeline({ type: "assistant_message", text: reply }, undefined);
+      await x.manager.onAgentTurnEnded(agentId, "completed", null);
+      await settle();
+    }
+    assert.deepEqual(x.replies(), [reply], path);
+    assert.equal(x.state().activeDelegations, 0);
+    assert.equal(x.state().lastAgentReply, reply);
+    assert.equal((await x.history()).receipt.operations[0].execution, "completed");
+  }
+});
+
+test("stopping work while a request is on its way is said aloud and keeps the request for Review", async (t) => {
+  const gate = Promise.withResolvers();
+  let hold = false;
+  const x = await open(
+    t,
+    { onRefetch: () => (hold ? gate.promise : undefined) },
+    { canceler: { cancel: async () => ({ canceled: true, message: "Stopped." }) } },
+  );
+  await x.host.update({ status: "running", activeTurn: { turnId: "t" } });
+  x.host.event({ type: "turn_started", turnId: "t" });
+  x.say("Also check the logs.");
+  hold = true;
+  await x.ask("Check the logs.");
+  hold = false;
+  const canceled = await x.manager.cancelWork(x.ref.sessionId, undefined, undefined);
+  assert.equal(canceled.canceled, true);
+  gate.resolve();
+  await settle(20);
+  assert.equal(x.host.runCalls.length, 0);
+  assert.match(x.replies().at(-1), /Not sent to the agent\. The work was stopped.*saved in Review/);
+  const [op] = (await x.history()).receipt.operations;
+  assert.equal(op.status, "held");
+  // A request spoken after the stop is new work.
+  x.say("Now check the logs.");
+  await x.ask("Check the logs.");
+  assert.equal(x.host.runCalls.length, 1);
+});
+
+test("a host that never answers cannot hold the voice slot", async (t) => {
+  const never = new Promise(() => {});
+  let hang = true;
+  const host = createFakePaseo({ onRefresh: () => (hang ? never : undefined) });
+  const transport = createFakeTransport();
+  const manager = new VoiceSessionManager(transport.adapter, { startTimeoutMs: 30 });
+  t.after(() => manager.dispose());
+  await assert.rejects(
+    manager.start(host.api, { agentId, offerSdp: "v=0 synthetic" }),
+    /Voice took too long to start/,
+  );
+  hang = false;
+  const started = await manager.start(host.api, { agentId, offerSdp: "v=0 synthetic" });
+  assert.ok(started.sessionId);
+});
+
+test("a close that cannot reach the host still frees the voice slot", async (t) => {
+  const x = await open(t, { send: () => new Promise(() => {}) }, { closeTimeoutMs: 30 });
+  x.say("We decided to ship on Friday.");
+  const result = await x.manager.stop(x.ref);
+  assert.equal(result.contextSynced, false);
+  assert.equal(x.manager.getStatus().activeSession, null);
+  const again = await x.manager.start(x.host.api, { agentId, offerSdp: "v=0 synthetic" });
+  assert.ok(again.sessionId);
+});
+
+test("Voice is told who the agent is and decides the handoff itself", async (t) => {
+  const x = await open(t);
+  const instructions = x.transport.getInstructions();
+  assert.match(instructions, /"Existing Test Chat"\) running on codex\/gpt-5\.4/);
+  assert.match(instructions, /You decide when the agent is needed/);
+  assert.match(instructions, /complete request the agent can act on without hearing the call/);
+  assert.doesNotMatch(instructions, /verbatim|\/projects\/demo|loaded_commands/);
+});

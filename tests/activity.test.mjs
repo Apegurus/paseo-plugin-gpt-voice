@@ -116,7 +116,7 @@ for (const provider of ["codex", "claude", "antigravity", "omp"]) {
   );
 }
 
-test("all six live questions are grounded, with one review notice after silence and no raw tool data", async (t) => {
+test("Voice gets grounded facts for live questions, one review notice after silence and no raw tool data", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const x = await setup();
   await x.start();
@@ -135,16 +135,13 @@ test("all six live questions are grounded, with one review notice after silence 
   x.timeline(tool("f", check, "failed", "Timeout /projects/demo token=PRIVATE"));
   x.timeline(tool("next", check, "running"));
   x.timeline({ type: "assistant_message", text: "I propose keeping the old peer muted." });
-  const answer = (prompt) => {
-    x.request(prompt);
-    return x.transport.delegationContexts.at(-1).text;
-  };
-  assert.match(answer("What is it doing? How far along is it?"), /retried/);
-  assert.match(answer("Which files changed and why?"), /src\/call.ts.*unverified/i);
-  assert.match(answer("Read the latest error. Why is it retrying?"), /Timeout.*retried/);
-  assert.match(answer("Explain the proposed solution before continuing."), /old peer muted.*still active/);
-  assert.match(answer("Recap what's done and what's blocked."), /Fix reconnect/);
-  assert.match(answer("Tell me when it's ready for review."), /Watching/);
+  // A spoken question refreshes the facts Voice answers from. Nothing is sent to the agent.
+  x.cb.onTranscriptDone("user", "What is it doing? Which files changed?");
+  const facts = x.transport.sessionContexts.findLast((c) => c.text.startsWith("Latest agent facts")).text;
+  assert.match(facts, /src\/call\.ts/);
+  assert.match(facts, /Fix reconnect/);
+  assert.match(facts, /Timeout.*retried/);
+  await x.control({ workId: "w1", watch: true });
   assert.equal(x.state().activity.ready, false);
   x.timeline(tool("next", check));
   x.timeline({ type: "assistant_message", text: "All checks passed. Ready for review." });
@@ -163,7 +160,7 @@ test("all six live questions are grounded, with one review notice after silence 
   assert.match(notices()[0].text, /ready for review/);
   assert.doesNotMatch(
     JSON.stringify([...x.transport.sessionContexts, ...x.transport.delegationContexts]),
-    /PRIVATE|\/projects\/demo/,
+    /PRIVATE/,
   );
   assert.equal(x.sent.length, 0);
   await x.manager.stop(x.ref);
@@ -184,7 +181,7 @@ test("missing speech information, cancellation and unconfirmed handoffs stay qui
     assert.equal(x.state(), null);
   }
 });
-test("Brainstorm blocks delegation and requires explicit selection after mode change", async () => {
+test("Brainstorm blocks delegation, and speech that began there stays private after a mode change", async () => {
   const x = await setup("codex", "brainstorm");
   x.cb.onTranscriptDone("user", "Keep this secret decision private");
   x.ask("Change the product");
@@ -220,28 +217,26 @@ test("an optional manual instruction needs one confirmed submission", async () =
   };
   await review(submit);
   await review(submit);
-  await x.manager.stop({ ...x.ref, syncContext: false });
   assert.equal(x.sent.length, 1);
   assert.match(x.sent[0].text, /Verify each/);
+  await x.manager.stop(x.ref);
 });
 
-test("permission responses never swallow the next delegation before its final transcript", async () => {
+test("a spoken permission answer is ordinary discussion and never blocks the next request", async () => {
   const x = await setup();
   await x.start();
   await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
   x.cb.onTranscriptDone("user", "Yes, go ahead");
   await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
   assert.equal(x.state().workState, "working");
+  x.cb.onTranscriptDone("user", "Now run the checks");
   x.ask("Run checks");
   await settle();
-  assert.equal(x.sent.length, 0);
-  x.cb.onTranscriptDone("user", "Run checks");
-  await settle();
   assert.equal(x.sent.length, 1);
-  assert.doesNotMatch(x.sent[0].text, /go ahead/);
+  assert.match(x.sent[0].text, /Requested task:\nRun checks$/);
   await x.manager.stop(x.ref);
   assert.equal(x.sent.length, 2);
-  assert.doesNotMatch(x.sent[1].text, /go ahead/);
+  assert.match(x.sent[1].text, /Yes, go ahead/);
 });
 
 for (const missing of ["gap", "staleCursor", "error", "identity"]) {
@@ -302,7 +297,9 @@ test("one spoken yes cannot send a second, reworded action while a native decisi
     assert.equal(history.receipt.drafts, 0);
     await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
     await x.manager.stop(x.ref);
-    assert.equal(x.sent.length, 0);
+    // Only the end-of-call notes go out. They ask for no work.
+    assert.equal(x.sent.length, 1);
+    assert.match(x.sent[0].text, /^\[Voice Context Sync\]/);
   }
 });
 test("targeted cancel clears a correlated delivery observed before the active turn switched", async () => {
@@ -463,9 +460,12 @@ test("a delayed stop cannot clear a newer turn's watch or start an unsent reques
   await x.control({ watch: true, workId: next });
   stop.resolve({ canceled: true, message: "Stopped" });
   await cancel;
+  await settle();
   assert.equal(x.state().workState, "working");
   assert.equal(x.state().activity.id, next);
   assert.equal(x.state().activity.watching, true);
   assert.equal(x.sent.length, 1);
   assert.equal(x.state().receipt.operations[0].status, "held");
+  // The user hears that the second request did not go out.
+  assert.match(x.transport.delegationContexts.at(-1).text, /Not sent to the agent\. The work was stopped/);
 });

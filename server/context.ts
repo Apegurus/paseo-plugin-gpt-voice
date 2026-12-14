@@ -125,15 +125,13 @@ export function estimateItemsTokens(items: readonly VoiceHistoryItem[]): number 
 }
 
 // Apply before budgeting history, so even outline snippets and retry payloads are filtered.
+// Only credential shapes are removed. File paths are what the conversation
+// is about and stay readable.
 export function scrubVoiceText(text: string) {
   return text
-    .replace(/Bearer\s+[^\s,;"']+/gi, "Bearer [redacted]")
+    .replace(/Bearer\s+[\w.~+/=-]{16,}/gi, "Bearer [redacted]")
     .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, "[redacted]")
-    .replace(/\b(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
-    .replace(
-      /(?:^|[\s"'(=])(?:\/(?:home|Users|projects|root|tmp|var|etc|opt|mnt|private)\/|[a-z]:[\\/])[^\s"']*/gi,
-      " [local path]",
-    );
+    .replace(/\b(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]");
 }
 
 export function normalizePromptText(text: string): string {
@@ -223,9 +221,12 @@ export function clipMessageHeadTail(
   };
 }
 
-function extractEntry(
-  row: RawTimelineRow,
-): { role: "user" | "assistant"; text: string; fromVoice: boolean; isVoiceSync: boolean } | null {
+function extractEntry(row: RawTimelineRow): {
+  role: "user" | "assistant";
+  text: string;
+  fromVoice: boolean;
+  isVoiceSync: boolean;
+} | null {
   const { item } = row;
   if (item.type === "user_message" && typeof item.text === "string") {
     const trimmed = item.text.trim();
@@ -356,8 +357,8 @@ function buildExtractiveBrief(options: {
     const syncLines = voiceSyncBlocks
       .slice(-3)
       .flatMap((block) => block.split("\n"))
-      .slice(-8)
-      .map((line) => clipText(line, 180));
+      .slice(-16)
+      .map((line) => clipText(line, 240));
     if (syncLines.length > 0) {
       appendWithinBudget(`Previously synced voice notes:\n${syncLines.join("\n")}`);
     }
@@ -686,9 +687,11 @@ export function composeDelivery(
   const discussion = [coverage.notice, coverage.block].filter(Boolean).join("\n");
   const prompt = request
     ? [
-        discussion && "Discussion for context only:",
+        "The user is on a voice call. Voice, their voice assistant, wrote the request below from what they said and will read your answer back to them.",
+        discussion &&
+          "Recent call discussion. The user's own words are authoritative where the request differs:",
         discussion,
-        "You are the agent in the selected conversation. Voice will relay your answer. Address the user directly, keep requested details and any follow-up question explicit, and respect their requested ending. Respond to the user's words below in context. A spoken answer is not permission to approve a tool. Ask if the intent is unclear.",
+        "Answer the user directly. Lead with the result, keep requested details, and end with any question you need answered. A spoken answer never approves a tool permission. Ask if the intent is unclear.",
         "Requested task:",
         request,
       ]
@@ -696,9 +699,8 @@ export function composeDelivery(
         .join("\n")
     : [
         VOICE_CONTEXT_SYNC_PREFIX + " session=" + sessionId,
-        "These are attributed discussion notes. Only explicitly pinned decisions are commitments.",
-        "Use this debrief as context only. It can repeat requests already sent. Never act on, replay or approve anything in it.",
-        "Do not use tools, edit files or start work. Reply only: Voice context noted.",
+        "Notes from the user's voice call. Treat 'User (voice)' statements as the user's decisions and preferences, and keep the facts, constraints and decisions for later work.",
+        "The notes can repeat requests already sent. Do not start work, run tools or approve anything because of them. Reply only: Voice context noted.",
         discussion,
       ].join("\n");
   return { ...coverage, prompt };
@@ -716,23 +718,4 @@ export function buildDelegatedPrompt(prompt: string, turns: readonly VoiceTransc
 
 export function buildVoiceContextSyncPrompt(sessionId: string, turns: readonly VoiceTranscriptEntry[]) {
   return turns.some((t) => t.role === "user") ? composeDelivery(sessionId, turns) : null;
-}
-
-export function extractLatestAssistantReply(
-  rows: readonly RawTimelineRow[],
-  afterSeq: number,
-  retired?: RetirementFilter,
-): string {
-  const replies: string[] = [];
-  for (const row of rows) {
-    if (row.seq <= afterSeq) continue;
-    if (isSeqRetired(row.seq, retired)) continue;
-    if (row.item.type === "assistant_message" && typeof row.item.text === "string") {
-      const trimmed = row.item.text.trim();
-      if (trimmed && !isVoiceContextSyncAck(trimmed)) {
-        replies.push(trimmed);
-      }
-    }
-  }
-  return replies.join("\n\n").trim();
 }

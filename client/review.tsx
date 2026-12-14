@@ -216,6 +216,7 @@ export function CallReview({
   const [prompt, setPrompt] = useState("");
   const [preview, setPreview] = useState<Preview>();
   const [draft, setDraft] = useState("");
+  const previewOf = useRef<ReviewInput["action"] | undefined>(undefined);
   const [risk, setRisk] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -285,6 +286,7 @@ export function CallReview({
         setFailed(false);
         setData(result);
         voiceClientStore.updateLastCall(result.receipt);
+        return result;
       }
     } catch (e) {
       if (serial === seq.current) {
@@ -312,6 +314,7 @@ export function CallReview({
       if (result.preview) {
         if (requested !== intent.current) return;
         setRetrying(action.type === "preview" && !!action.retryOf);
+        previewOf.current = action;
         setPreview(result.preview);
         setDraft(result.preview.text);
         setRisk(false);
@@ -334,8 +337,24 @@ export function CallReview({
         await load();
       }
     } catch (e) {
-      setNote(e instanceof Error ? e.message : "Refresh this call before sending.");
-      await load();
+      const message = e instanceof Error ? e.message : "Refresh this call before sending.";
+      setNote(message);
+      const fresh = await load();
+      // A live call moves on while a request is open. Renew the request
+      // against the current call and keep what the user typed.
+      if (action.type === "send" && previewOf.current && fresh && /call changed/i.test(message)) {
+        const renewed = await review({
+          ...ref(),
+          revision: fresh.receipt.revision,
+          action: previewOf.current,
+        }).catch(() => undefined);
+        if (requested !== intent.current) return;
+        if (renewed?.preview) {
+          if (draft === preview?.text) setDraft(renewed.preview.text);
+          setPreview(renewed.preview);
+          setNote("The call moved on. Check the request and send again.");
+        } else setPreview(undefined);
+      }
     } finally {
       setBusy(false);
     }

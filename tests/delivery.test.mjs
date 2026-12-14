@@ -239,7 +239,7 @@ test("an invalid setting at start or hang-up cannot fall back to automatic send"
   await assert.rejects(setup({}, { readSettings }), /settings invalid/);
 });
 
-test("lease renewal protects a silent owner, expiration stops without syncing or replay", async (t) => {
+test("lease renewal protects a silent owner, expiration hands over the notes without replaying work", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
   const x = await setup({}, { leaseMs: 45000 });
   x.cb.onTranscriptDone("user", "Pending on lost lease");
@@ -252,8 +252,9 @@ test("lease renewal protects a silent owner, expiration stops without syncing or
   await new Promise((resolve) => setImmediate(resolve));
   await x.stop();
   assert.equal(x.transport.getClosedCount(), 1);
-  assert.equal(x.host.sentMessages.length, 0);
-  assert.equal((await x.history()).receipt.pending, 1);
+  assert.equal(x.host.sentMessages.length, 1);
+  assert.match(x.host.sentMessages[0].text, /^\[Voice Context Sync\][^]*Pending on lost lease/);
+  assert.equal((await x.history()).receipt.pending, 0);
   const next = await x.manager.start(x.host.api, { agentId: x.ref.agentId, offerSdp: "v=0" });
   await assert.rejects(async () => x.manager.control({ ...x.ref, sessionId: next.sessionId, renew: true }));
   x.cb.onDelegation({ delegationId: "z", prompt: "Run stale work" });
@@ -435,8 +436,11 @@ test("an interrupted call releases capture immediately and the first history rea
   assert.ok(history);
   const { receipt } = await history;
   assert.ok(receipt.call.ended && receipt.call.interrupted && receipt.call.incomplete);
-  assert.equal(receipt.pending, 1);
-  assert.equal(x.host.sentMessages.length, 0);
+  // The finished note is handed over. The unfinished caption never is.
+  assert.equal(receipt.pending, 0);
+  assert.equal(x.host.sentMessages.length, 1);
+  assert.match(x.host.sentMessages[0].text, /First note/);
+  assert.doesNotMatch(x.host.sentMessages[0].text, /cut off/);
 });
 test("an empty failed start leaves no timeline row", async () => {
   const x = createFakePaseo(),
@@ -490,7 +494,7 @@ test("collapsed records probe only the summary anchor and make missing-summary r
   assert.equal(x.host.sentMessages.length, 0);
 });
 
-test("ending in a private mode holds earlier notes with a receipt, incidental mentions of plan sync normally", async () => {
+test("ending in Brainstorm still hands over the earlier Voice-mode notes and keeps Brainstorm private", async () => {
   const x = await setup();
   x.cb.onTranscriptDone("user", "The plan works for me.");
   assert.equal((await x.stop()).contextSynced, true);
@@ -501,10 +505,11 @@ test("ending in a private mode holds earlier notes with a receipt, incidental me
     await y.manager.control({ ...y.ref, mode });
     y.cb.onTranscriptDone("user", "Private now.");
     const end = await y.stop();
-    assert.equal(end.contextSynced, false);
-    assert.equal(end.receipt.call.syncHeld, true);
+    assert.equal(end.contextSynced, true);
+    assert.equal(end.receipt.call.syncHeld, false);
+    assert.match(y.host.sentMessages[0].text, /Keep this ordinary note\./);
+    assert.doesNotMatch(y.host.sentMessages[0].text, /Private now/);
     const data = await y.history();
-    assert.equal(data.receipt.call.syncHeld, true);
     assert.deepEqual(
       data.turns.map((t) => t.private),
       [false, true],

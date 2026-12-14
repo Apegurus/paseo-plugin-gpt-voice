@@ -6,6 +6,7 @@ type Mode = Delivery["mode"];
 type Guard = () => Promise<boolean>;
 const changed = "The call changed. Refresh and review the current selection.";
 type Candidate = { delivery: Delivery; text: string };
+export const HELD_REASON = "Review before sending.";
 const pending = (d: Delivery) => ["unknown", "rejected", "held"].includes(d.status);
 export function createCandidate(
   j: Journal,
@@ -49,7 +50,7 @@ export function createCandidate(
       included: formatted.included,
       omitted: formatted.omitted,
       partial: formatted.partial,
-      reason: "Review before sending.",
+      reason: HELD_REASON,
       pendingText: formatted.prompt,
     },
   };

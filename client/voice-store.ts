@@ -167,9 +167,10 @@ export class VoiceClientStore {
         this.loseOwner(ref);
         return;
       }
+      // One slow host reply is not a lost call. Mute and retry only after a real stall.
       const lag = setTimeout(() => {
         if (id === attempt) recover();
-      }, 3000);
+      }, 8000);
       void client
         .rpc(voiceControlRpc, {
           ...ref,
@@ -257,7 +258,7 @@ export class VoiceClientStore {
       localSessionId: null,
       localAgentId: null,
       remoteSession: null,
-      error: "Voice connection lost. Review the call before starting a replacement.",
+      error: "Voice connection lost. Start a new call to continue.",
     });
   }
   private clearCaption() {
@@ -438,7 +439,7 @@ export class VoiceClientStore {
     if (replacement)
       this.update({
         replacement,
-        error: "Call interrupted. Check unsent notes before you reconnect.",
+        error: "Call interrupted. Start a new call to continue.",
       });
   }
 
@@ -534,11 +535,17 @@ export class VoiceClientStore {
     try {
       this.bootTimer = setTimeout(() => {
         if (!isCurrentAttempt()) return;
+        // Retire the attempt so a late failure cannot replace this message.
+        this.activeAttemptId = ++this.attemptCounter;
+        abort.abort();
         this.teardownPeerOnly();
+        this.closeAutoOpenedTabs();
         this.update({
           connectingAgentId: null,
           localAgentId: null,
           localSessionId: null,
+          muted: false,
+          pinnedToExplorer: false,
           error: "Voice start timed out. Check setup before retrying.",
         });
       }, 75000);

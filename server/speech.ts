@@ -17,11 +17,15 @@ export function deliverReply(transport: VoiceTransportSession, id: string, reply
   transport.sendDelegationContext(id, "speakable", reply.text);
 }
 
+// An answer or a permission alert waits for a pause, but never longer than this.
+export const MAX_HOLD_MS = 7000;
+
 // One clock per call. Media activity and unfinished captions both interrupt
 // the pause. Repeated host snapshots must never push a quiet deadline out.
 export class Speech {
   active?: boolean;
   private timer?: ReturnType<typeof setTimeout>;
+  private held?: { since: number; timer: ReturnType<typeof setTimeout> };
   private captionTimers = new Map<"user" | "assistant", ReturnType<typeof setTimeout>>();
   private quietAfter = 0;
   private lastProgress?: number;
@@ -42,6 +46,19 @@ export class Speech {
   }
   get captionPending() {
     return this.captionTimers.size > 0;
+  }
+  // Start one deadline for whatever is waiting to be said. Continuous speech
+  // or a missing end-of-speech signal can delay it, never swallow it.
+  hold(waiting: boolean, wake: () => void) {
+    if (!waiting) {
+      clearTimeout(this.held?.timer);
+      this.held = undefined;
+    } else if (!this.held) {
+      this.held = { since: Date.now(), timer: setTimeout(wake, MAX_HOLD_MS) };
+    }
+  }
+  get overdue() {
+    return !!this.held && Date.now() - this.held.since >= MAX_HOLD_MS - 50;
   }
   caption(role: "user" | "assistant", wake: () => void, text?: string) {
     this.unschedule();
@@ -77,6 +94,7 @@ export class Speech {
   }
   close() {
     this.interrupt();
+    this.hold(false, () => {});
     for (const timer of this.captionTimers.values()) clearTimeout(timer);
     this.captionTimers.clear();
     this.replies.clear();
