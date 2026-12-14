@@ -1549,3 +1549,66 @@ test("a fast projection and late text after cancellation stay out of chat update
   assert.deepEqual(x.transport.briefings.flatMap((b) => b.history.map((h) => h.text)), ["Unrelated note."]);
   assert.deepEqual(x.replies(), []);
 });
+
+for (const mode of ["normal", "watch", "readback", "watch and readback"]) {
+  test("a quiet pause before acceptance never adds a second announcement · " + mode, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const ack = Promise.withResolvers();
+    const x = await open(t, { send: () => ack.promise });
+    await x.control({ speaking: false });
+    const request = "Compare the offers.";
+    const reply = "The annual option saves €40. Ready for review.";
+    x.say(request);
+    await x.ask(request);
+    const { text, options } = x.host.runCalls[0];
+    const turn = "turn-" + options.messageId;
+    x.timeline({ type: "user_message", text, clientMessageId: options.messageId }, turn);
+    if (mode.includes("watch")) await x.control({ watch: true, workId: turn });
+    x.timeline({ type: "assistant_message", text: reply }, turn);
+    await x.finish(turn);
+    assert.equal(x.state().lastAgentReply, reply);
+    const readback = mode.includes("readback");
+    if (readback) {
+      x.say("Read the agent’s last reply");
+      assert.equal(x.transport.sessionContexts.filter((c) => c.text.includes(reply)).length, 1);
+    }
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.deepEqual(x.spoken(), []);
+    assert.deepEqual(x.replies(), []);
+    ack.resolve();
+    await settle();
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.deepEqual(x.replies(), readback ? [] : [reply]);
+    assert.deepEqual(x.spoken(), []);
+    assert.equal(x.state().activity.watching, false);
+    assert.equal(x.state().receipt.operations[0].execution, "completed");
+    assert.equal(x.host.runCalls.length, 1);
+  });
+}
+
+test("a pending result does not silence unrelated typed work", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const ack = Promise.withResolvers();
+  const x = await open(t, { send: () => ack.promise });
+  await x.control({ speaking: false });
+  x.say("Compare the offers.");
+  await x.ask("Compare the offers.");
+  const { text, options } = x.host.runCalls[0];
+  const turn = "turn-" + options.messageId;
+  x.timeline({ type: "user_message", text, messageId: options.messageId }, turn);
+  x.timeline({ type: "assistant_message", text: "The annual option saves €40." }, turn);
+  await x.finish(turn);
+  await x.start();
+  await x.control({ watch: true, workId: "t" });
+  x.timeline({ type: "assistant_message", text: "The itinerary is ready for review." });
+  await x.finish();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(x.spoken(), ["The work is ready for review."]);
+  ack.resolve();
+  await settle();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(x.replies(), ["The annual option saves €40."]);
+  assert.equal(x.state().lastAgentReply, "The itinerary is ready for review.");
+});

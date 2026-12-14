@@ -898,17 +898,27 @@ export class VoiceSessionManager {
     s.lastAgentReply = { turn, seq, text: boundSidebandContextText(redactVoiceText(reply)) };
   }
 
+  private awaitingAcceptance(s: ActiveSession, turn?: string) {
+    if (!turn) return false;
+    for (const pending of s.relayMessages.values()) {
+      if (pending?.end?.turnId === turn) return true;
+    }
+    return false;
+  }
+
   private readback(s: ActiveSession) {
-    // An explicit readback also satisfies a result still waiting for a pause.
+    // Readback satisfies a result waiting for either acceptance or a pause.
     const last = s.lastAgentReply;
     if (!last) return "No confirmed agent answer in this call yet.";
+    let satisfied = this.awaitingAcceptance(s, last.turn);
+    if (satisfied) s.settledTurns.set(last.turn, "completed");
     for (const [id, entry] of s.speech.replies) {
       if (entry.agentTurn !== last.turn) continue;
       s.speech.replies.delete(id);
-      if (s.activity.state.id === last.turn && s.activity.readiness(s.pendingPermissions.size)) {
-        s.activity.announced();
-      }
+      satisfied = true;
     }
+    if (satisfied && s.activity.state.id === last.turn && s.activity.readiness(s.pendingPermissions.size))
+      s.activity.announced();
     return last.text;
   }
 
@@ -1425,15 +1435,13 @@ export class VoiceSessionManager {
     const finalReply = answer?.item.type === "assistant_message" ? answer.item.text : undefined;
     if (outcome === "completed" && answer && finalReply)
       this.rememberReply(s, turnId, answer.seqEnd, finalReply);
+    let announceCompletion = false;
     if (s.activity.state.id === turnId && !s.activity.state.outcome) {
       for (const e of entries) s.activity.observe(e.item, e.turnId, e.seqEnd);
       if (s.activity.end(turnId, outcome, finalReply)) {
         s.workState = outcome === "failed" ? "failed" : "idle";
         s.speech.clearProgress();
-        if (outcome !== "canceled" && !s.active.size) this.queueSpeech(s, s.activity.state.step, true);
-
-        this.inform(s);
-        this.update(s);
+        announceCompletion = outcome !== "canceled" && !s.active.size;
       }
     }
     this.scheduleBriefingRefresh(s);
@@ -1467,6 +1475,9 @@ export class VoiceSessionManager {
         void s.journal.save(op);
       }
     }
+    // A matched live result will speak for itself once send() resolves.
+    if (announceCompletion && !this.awaitingAcceptance(s, turnId))
+      this.queueSpeech(s, s.activity.state.step, true);
     this.inform(s);
     this.update(s);
   }
@@ -1537,7 +1548,9 @@ export class VoiceSessionManager {
       [...s.pendingPermissions.keys()].some((id) => !s.announcedPermissions.has(id));
     const speech = s.speech;
     const replies = speech.replies;
-    if (!speech.queued && !s.activity.readiness(s.pendingPermissions.size) && !pending()) return;
+    const ready = () =>
+      s.activity.readiness(s.pendingPermissions.size) && !this.awaitingAcceptance(s, s.activity.state.id);
+    if (!speech.queued && !ready() && !pending()) return;
 
     const sendReply = () => {
       for (const [id, entry] of replies) {
@@ -1570,7 +1583,7 @@ export class VoiceSessionManager {
         message = "Permission required. Review the request in Paseo.";
       } else if (sendReply()) {
         // A final answer supersedes stale progress for that turn.
-      } else if (s.activity.readiness(s.pendingPermissions.size)) {
+      } else if (ready()) {
         s.activity.announced();
         message = "The work is ready for review.";
         this.update(s);
