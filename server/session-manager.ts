@@ -107,6 +107,35 @@ interface ActiveSession {
   deadline: number;
   degraded: boolean;
 }
+type TimelineEntry = Awaited<ReturnType<Handle["timeline"]["refetch"]>>["entries"][number];
+
+// The live delegation already carries the request and owns its reply. Filter
+// before budgeting so neither can return through history or an updated outline.
+// Typed messages (including identical text) and later calls keep their history.
+function briefingRows(entries: TimelineEntry[], live?: ActiveSession): RawTimelineRow[] {
+  const turns = new Set(live?.repliedTurns.keys());
+  if (live) {
+    for (const id of live.active.keys()) {
+      const turn = live.journal.deliveries.get(id)?.turnId;
+      if (turn) turns.add(turn);
+    }
+  }
+  const chat = entries.filter(({ item, turnId }) => {
+    if (!live || item.type !== "user_message") return true;
+    const id = [item.messageId, item.clientMessageId].find((key) => {
+      const op = key && live.journal.deliveries.get(key);
+      return op && op.origin === "live" && !op.retryOf;
+    });
+    if (!id) return true;
+    // The projected message can precede both send acknowledgement and follow().
+    if (turnId && (live.journal.sending.has(id) || live.active.has(id))) turns.add(turnId);
+    return false;
+  });
+  return chat
+    .filter(({ item, turnId }) => item.type !== "assistant_message" || !turnId || !turns.has(turnId))
+    .map(({ seqEnd, item }) => ({ seq: seqEnd, item }));
+}
+
 type Subscriber = { agentId?: string; owner?: string; push: (event: VoiceEvent) => Promise<void> };
 export interface VoiceSessionManagerOptions {
   canceler?: AgentCanceler;
@@ -761,7 +790,7 @@ export class VoiceSessionManager {
           s.transport?.sendDelegationContext(
             d.delegationId,
             "commentary",
-            "Paseo accepted this message. You can confirm it was sent. Wait for the agent's response before reporting an answer.",
+            "Paseo accepted this request. No result yet.",
           );
         this.update(s);
         void this.follow(s, op, d.delegationId).catch(() => {});
@@ -1517,6 +1546,7 @@ export class VoiceSessionManager {
     a.readiness(count);
     this.flushSpeech(s);
     const running = !a.state.outcome && s.workState === "working";
+    // A proposal can quote the final answer. Supply it only on request.
     const text = question
       ? a.answer(question, count, running)
       : JSON.stringify({
@@ -1529,7 +1559,6 @@ export class VoiceSessionManager {
           changes: a.state.changes.slice(-5),
           error: a.state.error,
           retry: a.state.retry,
-          proposal: a.state.proposal,
           approvals: count,
           ready: a.state.ready,
           watching: a.state.watching,
@@ -1572,8 +1601,7 @@ export class VoiceSessionManager {
         session.workState === "working" ? "running" : "idle",
         session.pendingPermissions.size,
         budget,
-        false,
-        session.briefing,
+        session,
       );
       if (!this.canRefresh(session)) return;
       const update = computeBriefingUpdate(session.briefing, next);
@@ -1597,9 +1625,9 @@ export class VoiceSessionManager {
     agentStatus: string,
     pendingPermissionCount: number,
     budget?: VoiceContextBudgetOptions,
-    isInitial = true,
-    previous?: VoiceBriefingSnapshot | null,
+    live?: ActiveSession,
   ): Promise<VoiceBriefingSnapshot> {
+    const previous = live?.briefing;
     const timeline = paseo.agents.ref(agentId).timeline;
     const tailPage = await timeline.refetch({
       direction: "tail",
@@ -1622,17 +1650,11 @@ export class VoiceSessionManager {
     };
     addRetirements(tailPage.retirements);
 
-    const rowMap = new Map<number, RawTimelineRow>();
-    for (const entry of tailPage.entries) {
-      rowMap.set(entry.seqEnd, {
-        seq: entry.seqEnd,
-        item: entry.item as RawTimelineRow["item"],
-      });
-    }
+    const rowMap = new Map<number, TimelineEntry>();
+    for (const entry of tailPage.entries) rowMap.set(entry.seqEnd, entry);
 
     const tailRetirementCount = tailPage.retirements?.length ?? 0;
     const needsFullPaging =
-      isInitial ||
       !previous ||
       previous.epoch !== tailPage.epoch ||
       previous.retirementCount !== tailRetirementCount;
@@ -1657,12 +1679,7 @@ export class VoiceSessionManager {
           )
             break;
           addRetirements(olderPage.retirements);
-          for (const entry of olderPage.entries) {
-            rowMap.set(entry.seqEnd, {
-              seq: entry.seqEnd,
-              item: entry.item as RawTimelineRow["item"],
-            });
-          }
+          for (const entry of olderPage.entries) rowMap.set(entry.seqEnd, entry);
           hasOlder = Boolean(olderPage.hasOlder);
           cursor = olderPage.startCursor ?? null;
         } catch (err) {
@@ -1672,7 +1689,7 @@ export class VoiceSessionManager {
       }
     }
 
-    const rows = [...rowMap.values()].sort((a, b) => a.seq - b.seq);
+    const rows = briefingRows([...rowMap.values()].sort((a, b) => a.seqEnd - b.seqEnd), live);
     const startup = buildVoiceStartupContext(rows, retirements, {
       ...(budget ?? this.contextBudget),
       hasUnfetchedOlderHistory: needsFullPaging ? hasOlder : (previous?.hasUnfetchedOlderHistory ?? hasOlder),

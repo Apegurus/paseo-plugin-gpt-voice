@@ -59,6 +59,9 @@ test("ordinary Voice relays natural work and questions in either event order", a
     "What's in the README?",
     "Which branch are we on?",
     "What time does my flight leave?",
+    "Can you check how long this will take in current conditions?",
+    "¿Cuánto demora la segunda opción que encontraste?",
+    "Ask the agent for a rough estimate.",
     "¿Qué dice el informe?",
     "¿Hay errores en el log?",
     "How much did we spend last month?",
@@ -972,7 +975,9 @@ test("agent results respect a hesitation, partial captions, barge-in and an unin
   t.mock.timers.tick(3500);
   assert.equal(x.replies().length, 0);
   x.say("Este...");
-  t.mock.timers.tick(1700);
+  t.mock.timers.tick(100);
+  x.cb.onTranscriptDone("assistant", "I'm listening.");
+  t.mock.timers.tick(1600);
   assert.equal(x.replies().length, 0);
   await x.control({ speaking: true });
   t.mock.timers.tick(1700);
@@ -984,7 +989,7 @@ test("agent results respect a hesitation, partial captions, barge-in and an unin
   assert.deepEqual(x.replies(), [reply]);
   assert.match(
     x.transport.delegationContexts.filter((m) => m.channel === "commentary").at(-1).text,
-    /Attribute.*faro/,
+    /Attribute.*agent.*ending/,
   );
   await x.control({ speaking: false });
   t.mock.timers.tick(9000);
@@ -1428,4 +1433,81 @@ test("a late proposal for a missed resume does not ask twice or block a new retr
   x.say(request);
   await settle();
   assert.equal(x.host.runCalls.length, 1);
+});
+
+test("a reply arriving mid-conversation reaches Voice once, only at the pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let finish;
+  const x = await open(t, {
+    runHandler: () => new Promise((resolve) => {
+      finish = resolve;
+    }),
+  });
+  const request = "Check the reservation and tell me the price.";
+  const reply = "The confirmed price for the family plan is 42 euros.";
+  const background = () =>
+    JSON.stringify([
+      ...x.transport.briefings,
+      ...x.transport.sessionContexts,
+      ...x.transport.delegationContexts.filter((m) => m.channel === "commentary"),
+    ]);
+  x.say(request);
+  await x.ask(request);
+  x.say("While we wait, recap the agenda.");
+  await x.control({ speaking: true });
+  x.cb.onTranscriptDelta("assistant", "Today's agenda");
+  finish({ status: "idle", reply });
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.equal(x.state().lastAgentReply, reply);
+  assert.deepEqual(x.replies(), []);
+  assert.doesNotMatch(background(), /42 euros|Check the reservation|Requested task/);
+
+  x.cb.onTranscriptDone("assistant", "Today's agenda starts with lunch.");
+  await x.control({ speaking: false });
+  t.mock.timers.tick(1400);
+  await x.finish(x.state().activity.id);
+  t.mock.timers.tick(4000);
+  await settle();
+  assert.deepEqual(x.replies(), [reply]);
+  assert.doesNotMatch(background(), /42 euros|Check the reservation|Requested task/);
+  assert.equal(x.host.runCalls.length, 1);
+  assert.equal(x.spoken().length, 0);
+});
+
+test("chat refresh separates live handoffs by identity even before the completion event", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  const request = "Compare the offers.";
+  const reply = "My proposal is to take the annual option.";
+  x.say(request);
+  await x.ask(request);
+  const turn = x.state().activity.id;
+  const row = x.host.rows.find(r => r.item.type === "user_message");
+  row.item.clientMessageId = row.item.messageId;
+  row.item.messageId = "host-id";
+  await x.control({ speaking: true });
+  x.timeline({ type: "assistant_message", text: reply }, turn);
+  x.timeline({ type: "user_message", text: request, messageId: "typed" }, "other");
+  x.timeline({ type: "assistant_message", text: "The typed answer." }, "other");
+  await x.host.update({ status: "idle" });
+  t.mock.timers.tick(300);
+  await settle();
+  const updates = () => x.transport.briefings.flatMap(b => b.history.map(h => h.text));
+  assert.deepEqual(updates(), [request, "The typed answer."]);
+  assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /annual option/);
+  await x.finish(turn);
+  await x.control({ speaking: false });
+  t.mock.timers.tick(1500);
+  await settle();
+  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(updates(), [request, "The typed answer."]);
+
+  // An unrelated agent turn with identical text is still a new update.
+  x.timeline({ type: "assistant_message", text: reply }, "another");
+  await x.finish("another");
+  t.mock.timers.tick(300);
+  await settle();
+  assert.deepEqual(updates(), [request, "The typed answer.", reply]);
 });

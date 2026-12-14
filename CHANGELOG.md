@@ -5,7 +5,7 @@
 - Voice answers general questions and recommendations. Explicit requests, work, verification and related follow-ups can reach the agent. Voice asks when the choice is unclear.
 - If “Now ask the agent …” resumes handoffs but the request cannot be matched, the panel explains what happened and Voice asks for a repeat. Finishing a turn no longer renews the other speaker’s abandoned caption delay.
 - A recognized “Don’t ask the agent” pauses handoffs and keeps that aside out of automatic messages. Use Call options or say “Resume handoffs” to resume.
-- Agent results wait for a break in speech. Voice receives the original answer within its budget, explicit ending guidance and updated status evidence. Ask for the last agent reply or check its excerpt in Agent activity.
+- Live agent replies wait for a break in speech and no longer arrive early in background chat updates. Voice gets a shorter prompt, a source cue and one copy of the bounded answer. Ask for the last agent reply or check its excerpt in Agent activity.
 - The four spoken levels run from Relay to Companion. Milestones remains the default. The agent can support any kind of work. File and test details remain available when observed.
 
 - The live panel and composer popover use the Margin design. Read the transcript by default, with a speaker column, measured audio activity and three call controls. Open the sidebar footer or use `/voice` for options, agent activity and transcript review. The previous compact preference keeps concise spoken updates while leaving captions visible.
