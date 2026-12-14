@@ -50,6 +50,16 @@ test("ordinary Voice relays natural work and questions in either event order", a
     "Ask the agent to draft the announcement without telling anyone.",
     "Tell the agent to never share keys with anyone.",
     "Ask the agent to stop using the background worker.",
+    "Ask the agent to stop using the worker.",
+    "Ask the agent to fix it without delegating to another agent.",
+    "Pedile al agente que lo arregle sin delegar a otro agente.",
+    "Can you check my train reservation?",
+    "Can you build the presentation?",
+    "¿Podés corregir el texto?",
+    "Can you compare these offers?",
+    "¿Podés verificar si la reserva sigue vigente?",
+    "¿Cuántas pruebas tenemos?",
+    "What is it doing? Then fix the failure.",
     "Pedile al agente que arme el borrador, pero no lo compartas.",
     "Pedile al agente que diseñe la campaña sin hablarle a la gente todavía.",
     "No, preguntale al agente.",
@@ -863,6 +873,8 @@ test("talking with Voice while the agent works does not create extra requests, i
 test("sharing veto uses the full user turn and survives quoted instructions and an empty caption", async (t) => {
   for (const text of [
     "Don't ask the agent to research this.",
+    "Don't delegate to another agent.",
+    "Ask the agent to check it. Actually, don't ask the agent.",
     "Never share this with my agent.",
     "Without involving the agent, give me your opinion.",
     "No quiero que le preguntes al agente.",
@@ -1102,6 +1114,8 @@ test("a stale proposal from an aside never asks for repetition and a limited tas
     const request = "Now ask the agent to prepare the email, don't send it.";
     x.say(request);
     await x.ask(request);
+    t.mock.timers.tick(6000);
+    assert.deepEqual(x.spoken(), []);
     assert.deepEqual(x.replies(), []);
     assert.equal(x.state().handoffsPaused, false);
     assert.equal(x.host.runCalls.length, 1);
@@ -1173,4 +1187,148 @@ test("an abandoned caption cannot indefinitely suppress an answer or become elig
   const { receipt } = await x.manager.stop(x.ref);
   assert.equal(receipt.call.incomplete, true);
   assert.doesNotMatch(x.host.sentMessages[0].text, /Unfinished aside/);
+});
+
+test("a topic change during guided work stays with Voice even when the service proposes it", async (t) => {
+  for (const early of [false, true]) {
+    const x = await open(t);
+    const propose = async (text) => {
+      if (early) await x.ask(text);
+      x.say(text);
+      if (!early) await x.ask(text);
+      await settle();
+    };
+    await propose(
+      "Bueno, ¿estás listo para empezar la prueba interactiva conmigo? Por favor, guíame paso a paso",
+    );
+    await propose("Dale, guíame, no esperes");
+    assert.equal(x.host.runCalls.length, 2);
+    for (const text of [
+      "Este, ¿qué auto me recomendás? Mitsubishi o Mercedes-Benz",
+      "Este ,¿qué es lo que vos considerás que hay que tomar en cuenta a la hora de elegir un tren?",
+      "What car do you recommend?",
+      "What is the capital of Italy",
+      "What is the second largest planet?",
+      "How many days are in a week?",
+      "How do I check train fares?",
+      "What would you pick for the trip?",
+      "What would you do in my situation?",
+      "¿Qué tenemos que considerar al elegir un hotel?",
+      "Can you recommend a book?",
+      "¿Cómo se elige un buen hotel?",
+    ]) {
+      await propose(text);
+      assert.equal(x.host.runCalls.length, 2, text);
+      assert.match(x.transport.delegationContexts.at(-1).text, /Answer directly/, text);
+    }
+    assert.equal(x.state().handoffsPaused, false);
+    await propose("Ask the agent which car it recommends.");
+    await propose("¿Podés verificar los precios?");
+    await propose("Bueno, ¿cuál es el segundo");
+    await propose("What about the second option?");
+    await propose("What did you find?");
+    assert.equal(x.host.runCalls.length, 7);
+    assert.deepEqual(x.replies(), []);
+    await x.manager.stop(x.ref);
+    assert.equal(x.host.sentMessages.length, 1);
+    assert.match(x.host.sentMessages[0].text, /Mitsubishi[\s\S]*elegir un tren/);
+  }
+});
+
+test("ambiguous references ask who should answer instead of guessing at work", async (t) => {
+  for (const text of ["Can you handle that?", "¿Y el segundo?"]) {
+    const x = await open(t);
+    x.say(text);
+    await x.ask(text);
+    await x.ask(text);
+    assert.equal(x.host.runCalls.length, 0);
+    assert.equal(x.replies().length, 1);
+    assert.match(x.replies()[0], /my answer.*your agent/);
+    const clear = "Ask the agent for the second option.";
+    x.say(clear);
+    await x.ask(clear);
+    assert.equal(x.host.runCalls.length, 1);
+  }
+});
+
+test("an unmatched or missing proposal on spoken resume reports once and allows a hands-free retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const order of ["early", "late", "missing"]) {
+    const x = await open(t);
+    x.say("Don't ask the agent.");
+    x.say("Private example.");
+    const request = "Now ask the agent to research direct trains.";
+    const paraphrase = "Can you find train tickets?";
+    if (order === "early") await x.ask(paraphrase);
+    x.say(request);
+    if (order === "late") await x.ask(paraphrase);
+    assert.equal(x.state().handoffsPaused, false);
+    t.mock.timers.tick(4900);
+    assert.deepEqual(x.spoken(), []);
+    t.mock.timers.tick(5200);
+    assert.match(x.state().lastError, /Nothing sent/);
+    assert.match(x.spoken()[0], /Nothing sent.*repeat/);
+    assert.equal(x.spoken().length, 1);
+    assert.deepEqual(x.replies(), []);
+    assert.equal(x.host.runCalls.length, 0);
+    await x.ask(request);
+    assert.equal(x.host.runCalls.length, 0);
+    x.say(request);
+    await settle();
+    assert.equal(x.host.runCalls.length, 1);
+    assert.equal(x.state().lastError, null);
+    await x.manager.stop(x.ref);
+    for (const m of [...x.host.runCalls, ...x.host.sentMessages])
+      assert.doesNotMatch(m.text, /Private example|find train tickets/);
+  }
+});
+
+test("a better proposal can settle a resume, and a pending warning waits through disconnect or expires at hang-up", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const next of ["match", "disconnect", "hangup"]) {
+    const x = await open(t);
+    x.say("Sin preguntarle al agente.");
+    const request = "Ahora sí, preguntale al agente por el itinerario.";
+    x.say(request);
+    await x.ask("Buscá trenes.");
+    if (next === "match") await x.ask(request);
+    if (next === "disconnect") await x.control({ degraded: true });
+    if (next === "hangup") {
+      const { receipt } = await x.manager.stop(x.ref);
+      assert.equal(receipt.call.incomplete, true);
+    }
+    t.mock.timers.tick(6500);
+    assert.deepEqual(x.spoken(), []);
+    assert.deepEqual(x.replies(), []);
+    assert.equal(x.host.runCalls.length, Number(next === "match"));
+    if (next === "disconnect") {
+      await x.control({ degraded: false });
+      assert.equal(x.spoken().length, 1);
+      assert.match(x.spoken()[0], /Nothing sent/);
+    }
+  }
+});
+
+test("finishing one speaker's turn never renews the other speaker's abandoned caption", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const age of [6500, 10000]) {
+    const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The earlier train." }) });
+    await x.control({ speaking: false });
+    x.cb.onTranscriptDelta("assistant", "Orphaned caption");
+    t.mock.timers.tick(age);
+    x.cb.onTranscriptDelta("user", "Compare");
+    x.say("Compare trains");
+    await x.ask("Compare trains");
+    t.mock.timers.tick(1250);
+    assert.deepEqual(x.replies(), []);
+    if (age < 8000) {
+      t.mock.timers.tick(250); // The first speaker's original deadline.
+      assert.deepEqual(x.replies(), []);
+      t.mock.timers.tick(450); // Check for quiet audio.
+    } else t.mock.timers.tick(50);
+    assert.deepEqual(x.replies(), ["The earlier train."]);
+    const { receipt } = await x.manager.stop(x.ref);
+    assert.equal(receipt.call.incomplete, true);
+    assert.doesNotMatch(x.host.sentMessages[0].text, /Orphaned caption/);
+  }
 });

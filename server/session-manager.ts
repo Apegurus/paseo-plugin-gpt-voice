@@ -35,6 +35,7 @@ import {
 type PaseoApi = PluginHandlerContext["paseo"];
 
 const SPEECH_WINDOW_MS = 5000;
+const RESUME_MISSED = "Nothing sent for the request that resumed handoffs. Please repeat it if still needed.";
 const MAX_TIMELINE_PAGES = 5;
 const TIMELINE_PAGE_LIMIT = 120;
 import { Journal, type Handle } from "./journal";
@@ -89,7 +90,8 @@ interface ActiveSession {
   activity: Activity;
   updates: NonNullable<VoiceSessionSnapshot["updates"]>;
   facts?: string;
-  pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout> };
+  pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout>; resumeSeq?: number };
+  resumeWait?: { seq: number; timer: ReturnType<typeof setTimeout> };
   latestUser?: Turn;
   handoffsPaused?: boolean;
   lastAgentReply?: { seq: number; turn: string; text: string };
@@ -390,7 +392,7 @@ export class VoiceSessionManager {
   private delta(s: ActiveSession, role: "user" | "assistant", delta: string) {
     if (this.session !== s || s.status !== "live") return;
     s.captions.add(role);
-    s.speech.caption(true, () => this.flushSpeech(s));
+    s.speech.caption(role, () => this.flushSpeech(s));
     if (
       s.mode !== "ordinary" ||
       !this.live(s) ||
@@ -410,15 +412,19 @@ export class VoiceSessionManager {
       fullText: s.liveCaptionText,
     });
   }
+  private intent(s: ActiveSession, text: string) {
+    return conversationIntent(text, !!s.active.size || !!s.activity.state.id || !!s.lastAgentReply);
+  }
   private turn(s: ActiveSession, role: "user" | "assistant", text: string) {
     if (this.session !== s || s.status !== "live") return;
     // The microphone and playback transcripts finalize independently. A spoken
     // acknowledgement is never the end of the user's pending utterance.
     const wasPaused = s.handoffsPaused;
+    const pendingResume = role === "user" && s.pending?.resumeSeq !== undefined;
     const pending = role === "user" ? this.takePending(s) : undefined;
     const privateCaption = s.privateCaptions.delete(role);
     s.captions.delete(role);
-    s.speech.caption(s.captions.size > 0, () => this.flushSpeech(s), text);
+    s.speech.caption(role, () => this.flushSpeech(s), text);
     this.flushSpeech(s);
     if (s.liveCaptionRole === role) {
       s.liveCaptionText = "";
@@ -426,7 +432,7 @@ export class VoiceSessionManager {
     }
     if (!text.trim()) {
       if (role === "user") s.latestUser = undefined;
-      if (pending) this.unmatched(s, pending);
+      if (pending && !pendingResume) this.unmatched(s, pending);
       this.update(s);
       return;
     }
@@ -444,7 +450,7 @@ export class VoiceSessionManager {
     }
     // Change sharing only from completed user speech. A proposed delegation,
     // a quote from the agent or a late private caption cannot resume it.
-    const intent = role === "user" ? conversationIntent(text) : undefined;
+    const intent = role === "user" ? this.intent(s, text) : undefined;
     if (s.mode === "ordinary" && intent === "pause") this.pauseHandoffs(s, true);
     if (
       s.handoffsPaused &&
@@ -489,7 +495,15 @@ export class VoiceSessionManager {
       pinned: false,
       bookmarked: false,
     };
-    if (role === "user") s.latestUser = turn;
+    if (role === "user") {
+      this.endResumeWait(s, true);
+      s.latestUser = turn;
+      if (wasPaused && !turn.private && intent === "resume-request") {
+        // Signals from the aside can overlap the new request. Only an
+        // actual match may send it. Report failure once if none arrives.
+        s.resumeWait = { seq, timer: setTimeout(() => this.endResumeWait(s, true), SPEECH_WINDOW_MS) };
+      }
+    }
     void s.journal.append(turn).then(() => {
       if (s.journal.failed) this.update(s);
     });
@@ -500,11 +514,26 @@ export class VoiceSessionManager {
         matchesSpeech(turn.text, pending.prompt) ||
         s.handoffsPaused ||
         intent === "conversation" ||
+        intent === "clarify" ||
         intent === "resume"
       )
         this.relay(s, pending, turn);
-      else this.unmatched(s, pending, wasPaused);
+      else if (!pendingResume && !s.resumeWait) this.unmatched(s, pending);
     }
+  }
+
+  private endResumeWait(s: ActiveSession, missed: boolean) {
+    const wait = s.resumeWait;
+    if (!wait) return;
+    clearTimeout(wait.timer);
+    s.resumeWait = undefined;
+    if (s.pending?.resumeSeq === wait.seq) this.takePending(s);
+    if (!missed || !this.current(s)) return;
+    if (s.latestUser?.seq === wait.seq) s.latestUser = undefined;
+    s.lastError = RESUME_MISSED;
+    s.speech.replies.set(null, { text: RESUME_MISSED });
+    this.update(s);
+    this.flushSpeech(s);
   }
 
   private pauseHandoffs(s: ActiveSession, paused: boolean) {
@@ -529,8 +558,8 @@ export class VoiceSessionManager {
     return pending?.event;
   }
 
-  private unmatched(s: ActiveSession, d: VoiceDelegationEvent, paused = s.handoffsPaused) {
-    if (paused) {
+  private unmatched(s: ActiveSession, d: VoiceDelegationEvent) {
+    if (s.handoffsPaused) {
       s.transport?.sendDelegationContext(
         d.delegationId,
         "commentary",
@@ -560,12 +589,19 @@ export class VoiceSessionManager {
     s.boundary = s.journal.turns.size;
     s.latestUser = undefined;
     for (const role of s.captions) s.privateCaptions.add(role);
+    const pendingResume = s.pending?.resumeSeq !== undefined;
     const pending = this.takePending(s);
     if (pending) {
       if (s.handoffsPaused) s.awaitingPrivateSpeech = true;
       else this.protectLateSpeech(s, pending.prompt);
-      this.reply(s, pending.delegationId, "Nothing sent. The call changed before the request was complete.");
+      if (!pendingResume)
+        this.reply(
+          s,
+          pending.delegationId,
+          "Nothing sent. The call changed before the request was complete.",
+        );
     }
+    this.endResumeWait(s, true);
   }
 
   private delegate(s: ActiveSession, d: VoiceDelegationEvent) {
@@ -613,17 +649,19 @@ export class VoiceSessionManager {
       );
       return;
     }
+    const resumeSeq = recent && s.resumeWait?.seq;
     s.pending = {
       event: d,
+      resumeSeq,
       timer: setTimeout(() => {
-        if (this.takePending(s)) this.unmatched(s, d);
+        if (this.takePending(s) && resumeSeq === undefined) this.unmatched(s, d);
       }, SPEECH_WINDOW_MS),
     };
   }
 
   private relay(s: ActiveSession, d: VoiceDelegationEvent, turn: Turn) {
     if (turn.seq === s.claimed) return;
-    const intent = conversationIntent(turn.text);
+    const intent = this.intent(s, turn.text);
     if (intent === "readback" && this.live(s)) {
       s.claimed = turn.seq;
       this.reply(s, d.delegationId, this.readback(s));
@@ -655,7 +693,12 @@ export class VoiceSessionManager {
       );
       return;
     }
+    if (s.resumeWait?.seq === turn.seq) this.endResumeWait(s, false);
     s.claimed = turn.seq;
+    if (intent === "clarify") {
+      this.reply(s, d.delegationId, "Would you like my answer, or should I ask your agent?");
+      return;
+    }
     const question = queryKind(turn.text);
     if (s.activity.canAnswer(question)) {
       this.reply(
@@ -699,6 +742,7 @@ export class VoiceSessionManager {
           this.reply(s, d.delegationId, "No confirmed handoff. " + op.reason, op.id);
           return;
         }
+        if (s.lastError === RESUME_MISSED) s.lastError = null;
         s.active.set(op.id, d.delegationId);
         if (!s.degraded)
           s.transport?.sendDelegationContext(
@@ -1005,7 +1049,8 @@ export class VoiceSessionManager {
       j.view(true).some((t) => t.role === "user" && !t.manual && !t.held && t.offset < t.text.length);
     j.call.ended = new Date().toISOString();
     j.call.interrupted = !userEnd;
-    j.call.incomplete = !!s.captions.size || !!s.pending;
+    j.call.incomplete = !!s.captions.size || !!s.pending || !!s.resumeWait;
+    this.endResumeWait(s, false);
     this.takePending(s);
     j.call.work =
       s.workState === "working" || s.pendingPermissions.size
@@ -1419,7 +1464,8 @@ export class VoiceSessionManager {
           s.activity.announced();
           this.update(s);
         }
-        deliverReply(s.transport!, id, entry);
+        if (id === null) s.transport!.sendSessionContext("speakable", entry.text);
+        else deliverReply(s.transport!, id, entry);
         return true;
       }
       return false;

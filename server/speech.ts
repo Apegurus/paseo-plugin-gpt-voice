@@ -24,12 +24,13 @@ export function deliverReply(transport: VoiceTransportSession, id: string, reply
 export class Speech {
   active?: boolean;
   private timer?: ReturnType<typeof setTimeout>;
-  private captionTimer?: ReturnType<typeof setTimeout>;
+  private captionTimers = new Map<"user" | "assistant", ReturnType<typeof setTimeout>>();
   private quietAfter = 0;
   private lastProgress?: number;
   private seen = new Set<string>();
   private notice?: { message: string; important: boolean };
-  readonly replies = new Map<string, SpokenReply>();
+  // A call-level reply has no delegation ID.
+  readonly replies = new Map<string | null, SpokenReply>();
 
   private unschedule() {
     clearTimeout(this.timer);
@@ -42,25 +43,27 @@ export class Speech {
     this.unschedule();
   }
   get captionPending() {
-    return this.captionTimer !== undefined;
+    return this.captionTimers.size > 0;
   }
-  caption(partial: boolean, wake: () => void, text?: string) {
+  caption(role: "user" | "assistant", wake: () => void, text?: string) {
     this.unschedule();
-    clearTimeout(this.captionTimer);
-    this.captionTimer = undefined;
-    // A canceled response may never be finalized. Expire only its speech
-    // hold, never the incomplete caption or its sharing restrictions.
-    if (partial) {
-      this.captionTimer = setTimeout(() => {
-        this.captionTimer = undefined;
-        wake();
-      }, 8000);
+    clearTimeout(this.captionTimers.get(role));
+    this.captionTimers.delete(role);
+    // Expire only this speaker's hold. The incomplete transcript still
+    // belongs to the journal and must retain its privacy restrictions.
+    if (text === undefined) {
+      this.captionTimers.set(
+        role,
+        setTimeout(() => {
+          this.captionTimers.delete(role);
+          if (!this.captionPending) wake();
+        }, 8000),
+      );
+      return;
     }
-    if (text !== undefined) {
-      // Give a hesitation or unfinished clause more room than a sentence.
-      const unfinished = /(?:[,，…]|\.\.\.|\b(?:um|uh|este|eh|pero|porque|and|but))\s*$/iu.test(text);
-      this.quietAfter = Date.now() + (unfinished ? 2400 : 1300);
-    }
+    // Give a hesitation or unfinished clause more room than a sentence.
+    const unfinished = /(?:[,，…]|\.\.\.|\b(?:um|uh|este|eh|pero|porque|and|but))\s*$/iu.test(text);
+    this.quietAfter = Date.now() + (unfinished ? 2400 : 1300);
   }
   clearProgress(newTurn = false) {
     this.notice = undefined;
@@ -75,7 +78,8 @@ export class Speech {
   }
   close() {
     this.interrupt();
-    clearTimeout(this.captionTimer);
+    for (const timer of this.captionTimers.values()) clearTimeout(timer);
+    this.captionTimers.clear();
     this.replies.clear();
   }
   progress(message: string, important: boolean, level: VoiceSessionSnapshot["updates"]) {

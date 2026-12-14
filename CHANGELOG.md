@@ -2,7 +2,9 @@
 
 ## Unreleased · Phases 1–3
 
-- Voice distinguishes its own conversation from the selected agent’s work. A recognized “Don’t ask the agent” pauses handoffs and keeps that aside out of automatic messages. Use Call options or say “Resume handoffs” to resume.
+- Voice answers general questions and recommendations. Explicit requests, work, verification and related follow-ups can reach the agent. Voice asks when the choice is unclear.
+- If “Now ask the agent …” resumes handoffs but the request cannot be matched, the panel explains what happened and Voice asks for a repeat. Finishing a turn no longer renews the other speaker’s abandoned caption delay.
+- A recognized “Don’t ask the agent” pauses handoffs and keeps that aside out of automatic messages. Use Call options or say “Resume handoffs” to resume.
 - Agent results wait for a break in speech. Voice receives the original answer within its budget, explicit ending guidance and updated status evidence. Ask for the last agent reply or check its excerpt in Agent activity.
 - The four spoken levels run from Relay to Companion. Milestones remains the default. The agent can support any kind of work. File and test details remain available when observed.
 

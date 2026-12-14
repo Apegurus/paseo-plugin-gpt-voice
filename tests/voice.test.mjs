@@ -369,6 +369,9 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(customInstructions, /Never speak in response to a background briefing/);
     for (const prompt of [defaultInstructions,customInstructions]) {
       assert.match(prompt,/separate agent/);
+      assert.match(prompt,/Answer general questions yourself/);
+      assert.match(prompt,/a follow-up tied to its work/);
+      assert.match(prompt,/ask a short question before handing anything off/);
       assert.match(prompt,/Respect a request to keep talking just with Voice/);
       assert.match(prompt,/Preserve names, numbers, negations/);
       assert.match(prompt,/natural pause/);

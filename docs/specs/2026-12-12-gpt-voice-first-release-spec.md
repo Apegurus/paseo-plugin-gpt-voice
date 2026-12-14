@@ -15,9 +15,11 @@ This update supersedes earlier Draft mode, mandatory multi-step review, single-a
 
 ### Owner follow-up · Conversational handoffs
 
-The selected agent can perform any supported role. Use role-neutral defaults. Report only evidenced capabilities and results. Speak for Voice when asked for its own opinion and attribute work to the selected agent. Preserve the final phrase, numbers, caveats, questions and instructions the user asked to hear. Offer a filtered source excerpt and a spoken readback. A recorded reply cannot prove that the synthesized voice said it faithfully.
+The selected agent can perform any supported role. Use role-neutral defaults. Report only evidenced capabilities and results. Voice answers general questions and recommendations itself. Consult the selected agent for explicit requests, actual work, verification and related follow-ups. Clarify genuinely ambiguous requests before a handoff. Attribute work to the selected agent. Preserve the final phrase, numbers, caveats, questions and instructions the user asked to hear. Offer a filtered source excerpt and a spoken readback. A recorded reply cannot prove that the synthesized voice said it faithfully.
 
 A recognized request to keep an exchange with Voice pauses automatic handoffs. Exclude both sides of that aside from subsequent context and automatic notes. Make the pause visible and reversible in speech or Call options. A follow-up cannot silently resume sharing. Continue to show approved work and retain deliberate manual review. Preserve Brainstorm as the explicit privacy control.
+
+Replay a guided exercise with a change of topic. The assistant’s travel advice should create no live requests. Explicitly asking the agent for the same advice should create one. Exercise both orders of the transcript and service proposal. On a combined spoken resume and request, report an unmatched request once after the five-second pairing window. Never relay an unmatched proposal. Expire each speaker’s unfinished caption hold independently, preserving the incomplete transcript flag.
 
 The four update levels run from Relay to Companion with Milestones as the default. Keep results separate from optional suggestions. Report completion once per confirmed agent turn, group progress, ignore old running events, and allow time for a natural pause. Test a live conversation with unrelated talk while another agent works, then compare the attributed debrief with eligible completed turns.
 
