@@ -91,7 +91,8 @@ interface ActiveSession {
   updates: NonNullable<VoiceSessionSnapshot["updates"]>;
   facts?: string;
   pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout>; resumeSeq?: number };
-  resumeWait?: { seq: number; timer: ReturnType<typeof setTimeout> };
+  resumeWait?: { turn: Turn; timer: ReturnType<typeof setTimeout> };
+  missedResume?: { turn: Turn; until: number };
   latestUser?: Turn;
   handoffsPaused?: boolean;
   lastAgentReply?: { seq: number; turn: string; text: string };
@@ -413,7 +414,12 @@ export class VoiceSessionManager {
     });
   }
   private intent(s: ActiveSession, text: string) {
-    return conversationIntent(text, !!s.active.size || !!s.activity.state.id || !!s.lastAgentReply);
+    const hasWork =
+      !!s.active.size ||
+      !!s.activity.state.id ||
+      !!s.lastAgentReply ||
+      s.briefing?.history.some((entry) => entry.role === "assistant" && !entry.fromVoice);
+    return conversationIntent(text, hasWork);
   }
   private turn(s: ActiveSession, role: "user" | "assistant", text: string) {
     if (this.session !== s || s.status !== "live") return;
@@ -501,7 +507,7 @@ export class VoiceSessionManager {
       if (wasPaused && !turn.private && intent === "resume-request") {
         // Signals from the aside can overlap the new request. Only an
         // actual match may send it. Report failure once if none arrives.
-        s.resumeWait = { seq, timer: setTimeout(() => this.endResumeWait(s, true), SPEECH_WINDOW_MS) };
+        s.resumeWait = { turn, timer: setTimeout(() => this.endResumeWait(s, true), SPEECH_WINDOW_MS) };
       }
     }
     void s.journal.append(turn).then(() => {
@@ -527,9 +533,10 @@ export class VoiceSessionManager {
     if (!wait) return;
     clearTimeout(wait.timer);
     s.resumeWait = undefined;
-    if (s.pending?.resumeSeq === wait.seq) this.takePending(s);
+    if (s.pending?.resumeSeq === wait.turn.seq) this.takePending(s);
     if (!missed || !this.current(s)) return;
-    if (s.latestUser?.seq === wait.seq) s.latestUser = undefined;
+    if (s.latestUser?.seq === wait.turn.seq) s.latestUser = undefined;
+    s.missedResume = { turn: wait.turn, until: Date.now() + SPEECH_WINDOW_MS };
     s.lastError = RESUME_MISSED;
     s.speech.replies.set(null, { text: RESUME_MISSED });
     this.update(s);
@@ -649,7 +656,12 @@ export class VoiceSessionManager {
       );
       return;
     }
-    const resumeSeq = recent && s.resumeWait?.seq;
+    // Suppress only the duplicated warning for a late signal. Mark it on
+    // arrival, since the wait for fresh speech can outlast the pairing
+    // window. If the user repeats the request, still relay the new turn.
+    const missed = s.missedResume;
+    const duplicate = missed && Date.now() <= missed.until && missed.turn.text === d.prompt.trim();
+    const resumeSeq = (recent && s.resumeWait?.turn.seq) ?? (duplicate ? missed.turn.seq : undefined);
     s.pending = {
       event: d,
       resumeSeq,
@@ -671,7 +683,7 @@ export class VoiceSessionManager {
       s.transport?.sendDelegationContext(
         d.delegationId,
         "commentary",
-        "No request sent. This was addressed to Voice. Answer directly in your own voice. Respect the user's choice.",
+        "No request sent. Answer directly as Voice if you can. If the answer requires verification, say so and ask the user. Never invent facts or retry the handoff.",
       );
       return;
     }
@@ -693,7 +705,7 @@ export class VoiceSessionManager {
       );
       return;
     }
-    if (s.resumeWait?.seq === turn.seq) this.endResumeWait(s, false);
+    if (s.resumeWait?.turn.seq === turn.seq) this.endResumeWait(s, false);
     s.claimed = turn.seq;
     if (intent === "clarify") {
       this.reply(s, d.delegationId, "Would you like my answer, or should I ask your agent?");
@@ -743,6 +755,7 @@ export class VoiceSessionManager {
           return;
         }
         if (s.lastError === RESUME_MISSED) s.lastError = null;
+        s.missedResume = undefined;
         s.active.set(op.id, d.delegationId);
         if (!s.degraded)
           s.transport?.sendDelegationContext(

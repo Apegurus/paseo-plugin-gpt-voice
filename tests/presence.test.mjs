@@ -53,6 +53,40 @@ test("ordinary Voice relays natural work and questions in either event order", a
     "Ask the agent to stop using the worker.",
     "Ask the agent to fix it without delegating to another agent.",
     "Pedile al agente que lo arregle sin delegar a otro agente.",
+    "Is the server running?",
+    "Does the build pass now?",
+    "Why did the deploy fail?",
+    "What's in the README?",
+    "Which branch are we on?",
+    "What time does my flight leave?",
+    "¿Qué dice el informe?",
+    "¿Hay errores en el log?",
+    "How much did we spend last month?",
+    "What does this reservation cost?",
+    "Can you tell me what our return policy says?",
+    "¿Cuándo vence la factura?",
+    "Which of the offers you found has the best price?",
+    "What car do you recommend? Check the latest prices first.",
+    "Can you verify whether an invoice was sent?",
+    "¿Podés verificar si hay un vuelo sin escalas?",
+    "Why did the tests fail?",
+    "Are the tests passing?",
+    "Is CI green?",
+    "Why is auth.ts returning 401?",
+    "What errors are in the logs?",
+    "How many tests failed?",
+    "Where is SessionManager defined?",
+    "What's in package.json?",
+    "What branch are we on?",
+    "Explain how the retry logic in server/speech.ts works.",
+    "What does the contract say about termination?",
+    "Can you tell me what's in the spreadsheet?",
+    "¿Qué cambió en el archivo de configuración?",
+    "¿Dónde está el presupuesto actualizado?",
+    "How do I reproduce the bug you found?",
+    "What is the second largest transaction in my account?",
+    "How do I open this report?",
+    "How do I run server/demo.ts?",
     "Can you check my train reservation?",
     "Can you build the presentation?",
     "¿Podés corregir el texto?",
@@ -1210,6 +1244,15 @@ test("a topic change during guided work stays with Voice even when the service p
       "What is the capital of Italy",
       "What is the second largest planet?",
       "How many days are in a week?",
+      "How do I choose a seat?",
+      "What is a layover?",
+      "What's your opinion on night trains?",
+      "Which car would you pick for a family?",
+      "What should I consider when picking a route?",
+      "¿Qué me sugerís para el viaje?",
+      "¿Vos qué pensás del tren?",
+      "What do you personally think we should try?",
+      "¿Cómo se hace un presupuesto?",
       "How do I check train fares?",
       "What would you pick for the trip?",
       "What would you do in my situation?",
@@ -1331,4 +1374,58 @@ test("finishing one speaker's turn never renews the other speaker's abandoned ca
     assert.equal(receipt.call.incomplete, true);
     assert.doesNotMatch(x.host.sentMessages[0].text, /Orphaned caption/);
   }
+});
+
+test("specific follow-ups reach both ongoing work and an idle chat with prior agent answers", async (t) => {
+  for (const prior of [true, false]) {
+    const x = await open(t, {
+      initialRows: prior
+        ? [
+            { seq: 1, item: { type: "user_message", text: "Compare the trips." } },
+            { seq: 2, item: { type: "assistant_message", text: "Two options. Direct and flexible." } },
+          ]
+        : [],
+    });
+    if (!prior) {
+      x.say("Compare the trips");
+      await x.ask("Compare the trips");
+    }
+    for (const text of [
+      "What time does the direct train leave?",
+      "Is seat reservation included?",
+      "Which station does it depart from?",
+      "How much is the flexible ticket?",
+      "Which hotel has free cancellation?",
+      "¿Cuál es el precio del boleto?",
+      "¿Es reembolsable la tarifa?",
+      "What did you find?",
+      "What about the second option?",
+      "¿Y el segundo?",
+    ]) {
+      const before = x.host.runCalls.length;
+      await x.ask(text);
+      x.say(text);
+      await settle();
+      assert.equal(x.host.runCalls.length, before + 1, text);
+      assert.ok(x.host.runCalls.at(-1).text.endsWith(text));
+    }
+  }
+});
+
+test("a late proposal for a missed resume does not ask twice or block a new retry", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  const request = "Now ask the agent to research direct trains.";
+  x.say("Don't ask the agent.");
+  x.say(request);
+  x.say("I'm here.");
+  await x.ask(request);
+  t.mock.timers.tick(6000);
+  assert.equal(x.host.runCalls.length, 0);
+  assert.equal(x.spoken().length, 1);
+  assert.deepEqual(x.replies(), []);
+  await x.ask(request);
+  x.say(request);
+  await settle();
+  assert.equal(x.host.runCalls.length, 1);
 });

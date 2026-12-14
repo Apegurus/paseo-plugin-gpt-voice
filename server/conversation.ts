@@ -98,10 +98,10 @@ export function conversationIntent(text: string, hasWork = false) {
   return routeQuestion(text, t, hasWork);
 }
 
-// The model interprets the conversation in the user's language. If it
-// nevertheless proposes a question, require a reason to involve the agent.
-// A question about a topic doesn't become a work request just because the
-// agent is busy. These checks can only narrow an already proposed handoff.
+// The service sees the full conversation and decides whether to propose
+// work. Only override it on positive evidence in the user's own words.
+// A question word or punctuation alone cannot distinguish general knowledge
+// from a lookup of a specific record, decision or result.
 function routeQuestion(text: string, normalized: string, hasWork: boolean) {
   const q = normalized.replace(
     /^(?:(?:um|uh|well|so|hey|este|eh|bueno|a ver|voz|voice|please|por favor) )+/,
@@ -121,31 +121,16 @@ function routeQuestion(text: string, normalized: string, hasWork: boolean) {
     );
   if (reference || choice) return hasWork ? undefined : "clarify";
 
-  // Preserve action requests, including a separate instruction after a
-  // question. "How do I check ...?" asks for advice, "Can you check ...?"
-  // asks for work. Punctuation alone is not evidence in other languages.
-  const question =
-    /^(?:(?:and|but|y|pero|a vos) )?(?:who|what|whats|which|where|why|when|how|howd|hows|is|are|does|do you|should i|should we|que|quien|donde|como|cuando|por que|cual(?:es)?|cuant[oa]s?|vos que|personalmente|personally|you personally|estas|es|son|hay)\b/.test(
-      q,
-    );
-  // Favor the proposed action in a polite request ("Could you ...?")
-  // unless it asks for information, advice or Voice's own ideas.
-  const advice =
-    /^(?:recommend|suggest|tell me (?:how|why|what|when|who|where|a)|explain (?:how|why|what|when|who|where)|give me (?:advice|ideas|your)|help me (?:choose|decide|understand)|recomendar(?:me)?|recomendame|sugerir(?:me)?|sugerime|dame tu opinion|explicar(?:me)?|decirme|darme (?:ideas|tu opinion))\b/.test(
-      action,
-    );
-  if (!question && !advice && !/^(?:and the|y (?:el|la|los|las))\b/.test(q)) return;
-  if (
-    /^(?:what|which|who|when|where|why|how|que|cual|como|por que)\b.*\b(?:can you|could you|would you|podrias|podes|puedes) (?:please )?(?:check|confirm|verify|look up|comprobar|verificar|confirmar)\b/.test(
-      q,
-    )
-  )
-    return;
+  // Preserve a separate action even if the user opens with an opinion
+  // question. Keep "How do I check ...?" distinct from "Can you check ...?".
   const instruction =
-    /^(?:check|verify|look up|send|prepare|run|fix|draft|create|propose|guide me|guiame|revisa|verifica|comproba|busca|manda|envia|prepara|crea)\b/;
-  const clauses = text.split(/[?？]/u).slice(1).map(phrase);
-  if (clauses.some((part) => instruction.test(part))) return;
+    /^(?:(?:then|please|por favor|despues|can you|could you|podes|podrias) )*(?:check|verify|confirm|look up|send|prepare|run|fix|draft|create|propose|guide me|guiame|revisa|verifica|comproba|busca|manda|envia|prepara|crea)\b/;
   if (
+    instruction.test(action) ||
+    text
+      .split(/[?？]/u)
+      .slice(1)
+      .some((part) => instruction.test(phrase(part))) ||
     q
       .split(/\b(?:and|then|also|y|despues|luego|please|por favor) /)
       .slice(1)
@@ -153,33 +138,41 @@ function routeQuestion(text: string, normalized: string, hasWork: boolean) {
   )
     return;
 
-  // Concrete references to previous work, a lookup, or the user's own
-  // records can require information only the selected agent can verify.
+  // An explicit reference to the agent's work can turn an otherwise
+  // general question into a follow-up. Don't infer relevance from activity.
   if (
-    /\b(?:the agent|my agent|el agente|mi agente|our (?:last|previous|current)|the (?:last|previous|current) (?:attempt|step|task|result|report|proposal)|(?:el|la) ultim[oa] (?:intento|paso|tarea|resultado|informe|propuesta))\b/.test(
+    /\b(?:(?:the|my) agent|(?:el|mi) agente|(?:you|we) (?:found|chose|selected|discussed|agreed|decided|wrote|sent)|encontraste|elegiste|acordamos|decidimos)\b/.test(
       q,
     )
   )
     return;
-  if (
-    /\b(?:(?:our|my) (?:meeting|calendar|booking|reservation|inbox|account|report|project|files?)|(?:mi|nuestra|nuestro) (?:reunion|calendario|reserva|cuenta|informe|proyecto))\b/.test(
-      q,
-    )
-  )
-    return;
-  if (
-    /^(?:how (?:many|much)|cuant[oa]s?)\b.*\b(?:did we|do we|are in (?:the|our|my)|tenemos|hay en (?:el|la|mi)|recibimos)\b/.test(
-      q,
-    )
-  )
-    return;
-  const followup =
-    /^(?:what about|how about|and the|y (?:el|la|los|las))\b/.test(q) ||
-    /\b(?:(?:did|have) (?:you|we) (?:find|choose|decide|agree|select|discover|recommend|change|learn|decided|found|chosen)|which one|of (?:those|these|them)|de (?:esos|esas|ellos|ellas)|(?:you|we) (?:found|chose|selected|discussed|agreed|decided)|encontraste|elegiste|acordamos|decidimos)\b/.test(
+
+  // Direct requests for Voice's advice can still arrive while the agent
+  // is working on something unrelated.
+  const advice =
+    /^(?:recommend|suggest|give me (?:advice|ideas|your opinion)|help me (?:choose|decide|understand)|recomendar(?:me)?|recomendame|sugerir(?:me)?|sugerime|dame tu opinion|darme (?:ideas|tu opinion))\b/.test(
+      action,
+    );
+  const opinion =
+    /^(?:(?:and|but|y|pero|a vos) )?(?:personally|you personally|what(?:s| is) your (?:own )?(?:take|opinion|advice)|what do you (?:personally )?think|(?:which|what) (?:\w+ ){0,5}(?:do you (?:recommend|suggest|prefer)|would you (?:personally|pick|choose|recommend|prefer|do))|personalmente|(?:vos )?(?:que|cual) (?:\w+ ){0,6}(?:pensas|opinas|consideras|harias|recomendas|sugeris|elegirias|te parece|se te ocurre))\b/.test(
       q,
     );
-  if (followup) return hasWork ? undefined : "clarify";
-  return "conversation";
+  if (advice || opinion) return "conversation";
+
+  const howTo =
+    /^(?:how (?:do|can|should|would) i|what should (?:i|we) (?:consider|look for|know)|what(?:s| is) the best way to|como (?:puedo|hago para|se (?:hace|elige|prepara))|que (?:hay que|tenemos que|deberia) (?:considerar|tener en cuenta))\b/.test(
+      q,
+    );
+  const knowledge =
+    /^(?:what(?:s| is) (?:an? |the (?:(?:first|second|third) \w+est |capital of ))|how (?:many|much) .+ in an? |que es (?:un|una) |cuant[oa]s? .+ en (?:un|una) )/.test(
+      q,
+    );
+  // Advice about a concrete record can need verification, even if it
+  // starts with "How do I ...?". Preserve the service's proposed lookup.
+  const grounded =
+    /\b(?:my|our|this|these|your|mi|mis|nuestro|nuestra|este|esta|estos|estas)\b/.test(q) ||
+    /(?:\w\.\w|[/\\]\w)/u.test(text);
+  if (!grounded && (howTo || knowledge)) return "conversation";
 }
 
 export const initiative = {
