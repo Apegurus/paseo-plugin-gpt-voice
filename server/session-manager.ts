@@ -85,6 +85,7 @@ interface ActiveSession {
   submissions: Promise<void>;
   canceling: boolean;
   active: Map<string, string>;
+  relayMessages: Set<string>;
   speech: Speech;
   syncAtStart: boolean;
   activity: Activity;
@@ -113,22 +114,19 @@ type TimelineEntry = Awaited<ReturnType<Handle["timeline"]["refetch"]>>["entries
 // before budgeting so neither can return through history or an updated outline.
 // Typed messages (including identical text) and later calls keep their history.
 function briefingRows(entries: TimelineEntry[], live?: ActiveSession): RawTimelineRow[] {
-  const turns = new Set(live?.repliedTurns.keys());
+  const turns = new Set<string>();
   if (live) {
-    for (const id of live.active.keys()) {
+    // The original request may already be outside the fetched page.
+    for (const id of live.relayMessages) {
       const turn = live.journal.deliveries.get(id)?.turnId;
       if (turn) turns.add(turn);
     }
   }
   const chat = entries.filter(({ item, turnId }) => {
     if (!live || item.type !== "user_message") return true;
-    const id = [item.messageId, item.clientMessageId].find((key) => {
-      const op = key && live.journal.deliveries.get(key);
-      return op && op.origin === "live" && !op.retryOf;
-    });
-    if (!id) return true;
-    // The projected message can precede both send acknowledgement and follow().
-    if (turnId && (live.journal.sending.has(id) || live.active.has(id))) turns.add(turnId);
+    if (![item.messageId, item.clientMessageId].some((id) => id && live.relayMessages.has(id))) return true;
+    // The timeline can also identify the turn before send() returns.
+    if (turnId) turns.add(turnId);
     return false;
   });
   return chat
@@ -329,6 +327,7 @@ export class VoiceSessionManager {
         submissions: Promise.resolve(),
         canceling: false,
         active: new Map(),
+        relayMessages: new Set(),
         deadline: Infinity,
         degraded: false,
         syncAtStart: settings.syncContextOnHangup,
@@ -775,6 +774,9 @@ export class VoiceSessionManager {
         turn.seq > s.boundary
       );
     };
+    // Keep a single source of identity across acknowledgement, playback and
+    // cancellation. A later manual retry or reconciliation has no live relay.
+    s.relayMessages.add(op.id);
     s.submissions = dispatch(s.journal, candidate, allowed, s.submissions)
       .then(() => {
         this.update(s);
@@ -798,6 +800,9 @@ export class VoiceSessionManager {
       .catch(() => {
         s.lastError = "Review the unsent request.";
         this.update(s);
+      })
+      .finally(() => {
+        if (op.status !== "accepted") s.relayMessages.delete(op.id);
       });
     this.update(s);
   }

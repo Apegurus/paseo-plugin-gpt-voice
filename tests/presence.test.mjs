@@ -204,12 +204,14 @@ test("streamed fragments yield an intelligible proposal without repeatedly fetch
     },
   });
   await x.start();
+  await x.control({ updates: "detailed" });
   const baseline = reads;
   for (const text of ["I'll", " keep", " the", " existing", " peer", " muted."]) {
     x.timeline({ type: "assistant_message", text, messageId: "a" });
     t.mock.timers.tick(280);
     await settle();
   }
+  assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /existing peer muted/);
   x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /I'll keep the existing peer muted\./);
@@ -516,6 +518,7 @@ test("one proposal can span multiple anonymous fragments", async (t) => {
   const x = await open(t);
   await x.start();
   for (const text of ["I'll", " keep", " the old code."]) x.timeline({ type: "assistant_message", text });
+  assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /existing peer muted/);
   x.say("Explain the proposed solution");
   await x.ask("Explain the proposed solution");
   assert.match(x.replies().at(-1), /I'll keep the old code\./);
@@ -1484,7 +1487,7 @@ test("chat refresh separates live handoffs by identity even before the completio
   x.say(request);
   await x.ask(request);
   const turn = x.state().activity.id;
-  const row = x.host.rows.find(r => r.item.type === "user_message");
+  const row = x.host.rows.find((r) => r.item.type === "user_message");
   row.item.clientMessageId = row.item.messageId;
   row.item.messageId = "host-id";
   await x.control({ speaking: true });
@@ -1494,7 +1497,7 @@ test("chat refresh separates live handoffs by identity even before the completio
   await x.host.update({ status: "idle" });
   t.mock.timers.tick(300);
   await settle();
-  const updates = () => x.transport.briefings.flatMap(b => b.history.map(h => h.text));
+  const updates = () => x.transport.briefings.flatMap((b) => b.history.map((h) => h.text));
   assert.deepEqual(updates(), [request, "The typed answer."]);
   assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /annual option/);
   await x.finish(turn);
@@ -1510,4 +1513,39 @@ test("chat refresh separates live handoffs by identity even before the completio
   t.mock.timers.tick(300);
   await settle();
   assert.deepEqual(updates(), [request, "The typed answer.", reply]);
+});
+
+test("a fast projection and late text after cancellation stay out of chat updates", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let accept;
+  const x = await open(t, {
+    send: () => new Promise((resolve) => {
+      accept = resolve;
+    }),
+  });
+  const request = "Draft an invitation.";
+  x.say(request);
+  await x.ask(request);
+  const { text, options } = x.host.runCalls[0];
+  const turn = "turn-" + options.messageId;
+  x.timeline({ type: "user_message", text, clientMessageId: options.messageId }, turn);
+  x.timeline({ type: "assistant_message", text: "Early invitation." }, turn);
+  await x.host.update({ status: "idle" });
+  t.mock.timers.tick(300);
+  await settle();
+  assert.equal(x.state().activeDelegations, 0);
+  assert.deepEqual(x.transport.briefings, []);
+  accept();
+  await settle();
+  assert.equal(x.state().activeDelegations, 1);
+  await x.manager.onAgentTurnEnded(agentId, "canceled", turn);
+  // Evict the request row, leaving only the known turn ID for the late text.
+  for (let i = 0; i < 120; i++) x.timeline({ type: "reasoning", text: "..." }, turn);
+  x.timeline({ type: "assistant_message", text: "Canceled invitation." }, turn);
+  x.timeline({ type: "user_message", text: "Unrelated note." }, "typed");
+  await x.host.update({ status: "idle" });
+  t.mock.timers.tick(300);
+  await settle();
+  assert.deepEqual(x.transport.briefings.flatMap((b) => b.history.map((h) => h.text)), ["Unrelated note."]);
+  assert.deepEqual(x.replies(), []);
 });
