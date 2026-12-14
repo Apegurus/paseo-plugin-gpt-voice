@@ -57,6 +57,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.voice, "account-default");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.autoOpenExplorer, true);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncContextOnHangup, true);
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncBrainstormNotes, true);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.recentTokenBudget, 2500);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.activeTurnBehavior, "queue");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructions, "");

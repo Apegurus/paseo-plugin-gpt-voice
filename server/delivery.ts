@@ -13,13 +13,15 @@ export function createCandidate(
   mode: Mode,
   request?: string,
   ids?: string[],
-  automatic?: "debrief" | { userSeq: number },
+  automatic?: "debrief" | "debrief-with-brainstorm" | { userSeq: number },
 ): Candidate {
-  const debrief = automatic === "debrief";
+  const debrief = typeof automatic === "string";
   // A spoken preamble may have finalized after the user turn. Only include
   // context up to that user turn, and still require an exact eligible source.
   const end = typeof automatic === "object" ? automatic.userSeq : j.turns.size;
-  const available = j.view(debrief).filter((t) => t.seq <= end && !t.held && t.offset < t.text.length);
+  const available = j
+    .view(debrief, automatic === "debrief-with-brainstorm")
+    .filter((t) => t.seq <= end && !t.held && t.offset < t.text.length);
   const selected = available.filter((t) => (ids ? ids.includes(t.id) : !t.manual));
   if (ids && new Set(ids).size !== selected.length) throw new Error(changed);
   const latest = selected.at(-1);

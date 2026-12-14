@@ -240,9 +240,16 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               <SettingsSwitch
                 label="Sync discussion notes on hang-up"
                 disabled={settings.saving}
-                hint="When a call ends or drops, queue notes of what was said in Voice mode, including live requests. Brainstorm is never included."
+                hint="When a call ends or drops, queue notes of what was said, including live requests."
                 value={draft.syncContextOnHangup}
                 onValueChange={(value) => update("syncContextOnHangup", value)}
+              />
+              <SettingsSwitch
+                label="Include Brainstorm in the notes"
+                disabled={settings.saving || !draft.syncContextOnHangup}
+                hint="Brainstorm never sends requests during a call. With this on, what you said there is part of the notes. Turn it off to keep Brainstorm between you and Voice."
+                value={draft.syncContextOnHangup && draft.syncBrainstormNotes !== false}
+                onValueChange={(value) => update("syncBrainstormNotes", value)}
               />
               <SettingsSelect
                 label="Recent history"

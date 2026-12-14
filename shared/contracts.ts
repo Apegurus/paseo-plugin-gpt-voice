@@ -57,6 +57,7 @@ export const voiceSessionSnapshotSchema = z.object({
   revision: z.number().default(0),
   mode: z.enum(["ordinary", "brainstorm"]).default("ordinary"),
   concise: z.boolean().default(false),
+  brainstormNotes: z.boolean().default(false),
 });
 export type VoiceSessionSnapshot = z.infer<typeof voiceSessionSnapshotSchema>;
 

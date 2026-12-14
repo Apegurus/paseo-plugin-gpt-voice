@@ -53,7 +53,10 @@ export async function boot(dir = root, options = {}) {
   const server = {
     registerSettings(def) {
       return {
-        read: async () => (valid ? { status: "ready", values: def.schema.parse({}) } : { status: "invalid" }),
+        read: async () =>
+          valid
+            ? { status: "ready", values: def.schema.parse(options.settings ?? {}) }
+            : { status: "invalid" },
         subscribe(f) {
           change = f;
           return () => {

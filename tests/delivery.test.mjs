@@ -69,6 +69,10 @@ async function setup(options = {}, config = {}, mode = "ordinary") {
   };
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 12));
+// The option that adds Brainstorm to the end-of-call notes, switched off.
+const brainstormPrivate = {
+  readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: false }),
+};
 test("rejected work retains exact attached context and never becomes notes on hang-up", async () => {
   const x = await setup({
     send() {
@@ -472,7 +476,7 @@ test("standalone queued instruction preview survives unrelated speech without ad
 
 test("collapsed records probe only the summary anchor and make missing-summary recovery read-only", async () => {
   const reads = [];
-  const x = await setup({ onRefetch: (opts) => reads.push(opts) }, {}, "brainstorm");
+  const x = await setup({ onRefetch: (opts) => reads.push(opts) }, brainstormPrivate, "brainstorm");
   x.cb.onTranscriptDone("user", "Original unshared idea");
   await x.stop();
   const { anchor } = x.host.rows.find((r) => r.item.data?.key === "t1").item.data;
@@ -494,13 +498,13 @@ test("collapsed records probe only the summary anchor and make missing-summary r
   assert.equal(x.host.sentMessages.length, 0);
 });
 
-test("ending in Brainstorm still hands over the earlier Voice-mode notes and keeps Brainstorm private", async () => {
+test("with Brainstorm notes off, ending in Brainstorm hands over only the Voice-mode notes", async () => {
   const x = await setup();
   x.cb.onTranscriptDone("user", "The plan works for me.");
   assert.equal((await x.stop()).contextSynced, true);
   {
     const mode = "brainstorm";
-    const y = await setup();
+    const y = await setup({}, brainstormPrivate);
     y.cb.onTranscriptDone("user", "Keep this ordinary note.");
     await y.manager.control({ ...y.ref, mode });
     y.cb.onTranscriptDone("user", "Private now.");
@@ -517,7 +521,7 @@ test("ending in Brainstorm still hands over the earlier Voice-mode notes and kee
   }
 });
 test("interrupted chunk write preserves the rest of the call for copying without dispatch", async () => {
-  const x = await setup({}, {}, "brainstorm");
+  const x = await setup({}, brainstormPrivate, "brainstorm");
   x.cb.onTranscriptDone("user", "keep this");
   x.cb.onTranscriptDone("user", "a".repeat(90000));
   await x.stop();

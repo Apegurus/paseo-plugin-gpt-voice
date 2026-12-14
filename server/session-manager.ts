@@ -98,6 +98,7 @@ interface ActiveSession {
   relayMessages: Map<string, PendingRelay | null>;
   speech: Speech;
   syncAtStart: boolean;
+  brainstormNotes: boolean;
   activity: Activity;
   updates: NonNullable<VoiceSessionSnapshot["updates"]>;
   facts?: { text: string; key: string; at: number };
@@ -257,6 +258,7 @@ export class VoiceSessionManager {
       receipt: own ? s.journal.receipt(true) : undefined,
       mode: own ? s.mode : "ordinary",
       concise: own && s.concise,
+      brainstormNotes: own && s.brainstormNotes,
     };
   }
   subscribe(agentId: string | undefined, push: Subscriber["push"], owner?: string) {
@@ -392,6 +394,7 @@ export class VoiceSessionManager {
       deadline: Infinity,
       degraded: false,
       syncAtStart: settings.syncContextOnHangup,
+      brainstormNotes: settings.syncContextOnHangup && settings.syncBrainstormNotes !== false,
       activity: new Activity(agent.cwd),
       speech: new Speech(),
       updates: "milestones",
@@ -417,6 +420,7 @@ export class VoiceSessionManager {
       hasUnfetchedOlderHistory: briefing.hasUnfetchedOlderHistory,
       truncatedMessages: briefing.truncatedMessages,
       customInstructions: settings.customInstructions,
+      brainstormNotes: active.brainstormNotes,
     });
     const transport = await this.transportAdapter.open({
       offerSdp: input.offerSdp,
@@ -546,13 +550,13 @@ export class VoiceSessionManager {
   private refusal(s: ActiveSession, prompt: string, sending = false, asked = false) {
     if (!prompt.trim()) return "Nothing sent. The request was empty. Ask the user what the agent should do.";
     if (s.mode !== "ordinary")
-      return "Nothing sent. Brainstorm keeps this conversation with Voice. The user can switch to Voice mode to involve the agent.";
+      return "Nothing sent. Brainstorm sends no requests to the agent. The user can switch to Voice mode to involve it.";
     // Once the request is about to go, the user's latest words are known.
     const words = sending ? s.journal.turns.get(s.id + ":" + s.userSeq) : undefined;
     // A request that arrives right after Brainstorm, or whose latest words
     // were said there, can only come from Brainstorm speech.
     if (sending ? s.userPrivate || s.privateCaptions.has("user") : Date.now() < s.privateUntil)
-      return "Nothing sent. The user's last words were said in Brainstorm and stay with Voice. They can repeat the request in Voice mode.";
+      return "Nothing sent. The user's last words were said in Brainstorm, which sends no requests. They can repeat the request in Voice mode.";
     // One spoken approval refuses every request that follows it, until the
     // user says something else. `asked` covers a permission that was pending
     // when the request arrived and got resolved while it waited.
@@ -1043,14 +1047,16 @@ export class VoiceSessionManager {
     const j = s.journal;
     const reachedLive = s.status === "live";
     // Every call that was live hands its notes over, including one that
-    // dropped. Brainstorm turns stay private and are never part of them.
+    // dropped. Brainstorm turns are part of them unless that option is off.
     // An archived conversation or an unready host receives nothing.
     const sync = notes && s.syncAtStart && reachedLive && !this.disposed && !j.retired;
     j.call.syncHeld =
       s.syncAtStart &&
       reachedLive &&
       !sync &&
-      j.view(true).some((t) => t.role === "user" && !t.manual && !t.held && t.offset < t.text.length);
+      j
+        .view(true, s.brainstormNotes)
+        .some((t) => t.role === "user" && !t.manual && !t.held && t.offset < t.text.length);
     // Once the close has timed out, nothing it left behind may still send.
     let expired = false;
     const open = () => !expired && !this.disposed && !j.retired;
@@ -1078,7 +1084,20 @@ export class VoiceSessionManager {
       // The notes follow a request that left with the call.
       if (last.length) await s.submissions.catch(() => {});
       if (sync) {
-        const candidate = createCandidate(j, "queue", undefined, undefined, "debrief");
+        // Brainstorm joins the notes only if that option was on from the
+        // start of the call and still is.
+        const brainstorm =
+          s.brainstormNotes &&
+          (await this.readSettings()
+            .then((now) => now.syncBrainstormNotes !== false)
+            .catch(() => false));
+        const candidate = createCandidate(
+          j,
+          "queue",
+          undefined,
+          undefined,
+          brainstorm ? "debrief-with-brainstorm" : "debrief",
+        );
         const allowed = async () => (await this.readSettings()).syncContextOnHangup && open();
         const eligible = candidate.delivery.included.some((span) => j.turns.get(span.id)?.role === "user");
         if (eligible && (await allowed().catch(() => false))) {

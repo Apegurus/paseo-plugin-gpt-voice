@@ -48,10 +48,13 @@ function ConversationMode({
   theme,
   value,
   onChange,
+  notes,
 }: {
   theme: Theme;
   value: Mode;
   onChange: (mode: Mode) => void;
+  // Brainstorm discussion joins the notes when the call ends.
+  notes: boolean;
 }) {
   return (
     <Choices
@@ -59,7 +62,7 @@ function ConversationMode({
       label="Conversation mode"
       items={[
         ["ordinary", "Voice", "Speak naturally. Voice can send your requests directly to your agent."],
-        ["brainstorm", "Brainstorm", "Talk it through. Sending to your agent is off."],
+        ["brainstorm", "Brainstorm", "Talk it through. Requests to your agent are off."],
       ]}
       value={value}
       onChange={onChange}
@@ -74,12 +77,17 @@ function ConversationMode({
             work. Ask for Voice’s own opinion to keep the answer conversational.
           </Label>
           <Label theme={theme} small>
-            <ModeName theme={theme}>Brainstorm</ModeName> blocks new requests and manual sends. Switch modes
-            or end the call to share selected notes.
+            <ModeName theme={theme}>Brainstorm</ModeName> blocks new requests and manual sends while you talk
+            it through.{" "}
+            {notes
+              ? "What you say there reaches your agent only in the notes when the call ends."
+              : "What you say there stays between you and Voice unless you select it yourself."}
           </Label>
           <Label theme={theme} small>
-            Everything said in Voice can travel with a request and appears in the notes when the call ends.
-            Use Brainstorm for anything the agent should never see.
+            Everything said in Voice can travel with a request and appears in the notes when the call ends.{" "}
+            {notes
+              ? "To keep Brainstorm out of the notes, turn off “Include Brainstorm in the notes” in Settings."
+              : "Use Brainstorm for anything the agent should never see."}
           </Label>
           <Label theme={theme} muted small>
             Both modes save the transcript here. Switching modes leaves existing work running. Approvals stay
@@ -134,10 +142,13 @@ function Sharing({
   theme,
   repeat,
   auto,
+  brainstorm,
   ready,
   mode,
 }: {
   theme: Theme;
+  // The notes include what was said in Brainstorm.
+  brainstorm: boolean;
   repeat: boolean;
   auto: boolean;
   ready: boolean;
@@ -162,14 +173,20 @@ function Sharing({
             ? "Check settings before starting."
             : !auto
               ? "Automatic sync is off."
-              : mode !== "ordinary"
-                ? "Nothing said in Brainstorm is sent. Notes from Voice mode still go out when the call ends."
-                : "When the call ends, notes of what was said in Voice mode go to the agent."}
+              : brainstorm
+                ? mode !== "ordinary"
+                  ? "No request is sent in Brainstorm. When the call ends, notes of what was said go to the agent."
+                  : "When the call ends, notes of what was said go to the agent, Brainstorm included."
+                : mode !== "ordinary"
+                  ? "Nothing said in Brainstorm is sent. Notes from Voice mode still go out when the call ends."
+                  : "When the call ends, notes of what was said in Voice mode go to the agent."}
         </Label>
       </Pair>
-      {auto && mode === "ordinary" && (
+      {auto && (
         <Label theme={theme} muted small>
-          Brainstorm stays out of the debrief. Change sync in Settings.
+          {brainstorm
+            ? "Change sync, or keep Brainstorm out of the notes, in Settings."
+            : "Brainstorm stays out of the notes. Change sync in Settings."}
         </Label>
       )}
       {!ready && (
@@ -215,6 +232,11 @@ function VoiceSurface({
 }: Place) {
   const state = useLocalVoiceState();
   const settings = useSettings(gptVoiceSettings);
+  // A host that saved its settings before this option existed has it on.
+  const brainstormNotes =
+    settings.status === "ready" &&
+    settings.values.syncContextOnHangup &&
+    settings.values.syncBrainstormNotes !== false;
   const start = useRpc(voiceStartRpc),
     stop = useRpc(voiceStopRpc),
     control = useRpc(voiceControlRpc);
@@ -294,7 +316,12 @@ function VoiceSurface({
       setSteer(steering);
       setPage(next);
     };
-    const modeNote = active.mode === "brainstorm" ? "Brainstorm · Stays between you and Voice" : null;
+    const modeNote =
+      active.mode !== "brainstorm"
+        ? null
+        : active.brainstormNotes
+          ? "Brainstorm · No requests, notes when the call ends"
+          : "Brainstorm · Stays between you and Voice";
     const review = receipt?.unavailable
       ? "Recovery unavailable. Copy unsent text now."
       : receipt?.uncertain
@@ -407,7 +434,12 @@ function VoiceSurface({
           </View>
           <CallPage name="Call options" current={page}>
             {heading}
-            <ConversationMode theme={theme} value={active.mode} onChange={(mode) => change({ mode })} />
+            <ConversationMode
+              theme={theme}
+              value={active.mode}
+              onChange={(mode) => change({ mode })}
+              notes={active.brainstormNotes}
+            />
             <View>
               <Entry
                 theme={theme}
@@ -731,7 +763,7 @@ function VoiceSurface({
               <>
                 {receipt && reviewFirst ? (
                   <Section theme={theme} title={replacing ? "Replacement call" : "New call"}>
-                    <ConversationMode theme={theme} value={mode} onChange={setMode} />
+                    <ConversationMode theme={theme} value={mode} onChange={setMode} notes={brainstormNotes} />
                   </Section>
                 ) : (
                   <View style={{ gap: 12 }}>
@@ -741,7 +773,7 @@ function VoiceSurface({
                         New call
                       </Label>
                     )}
-                    <ConversationMode theme={theme} value={mode} onChange={setMode} />
+                    <ConversationMode theme={theme} value={mode} onChange={setMode} notes={brainstormNotes} />
                   </View>
                 )}
                 {replacing && state.replacement?.muted && (
@@ -753,6 +785,7 @@ function VoiceSurface({
                   theme={theme}
                   repeat={!!receipt && ready && store.canStartDirect(agentId, settings.revision)}
                   auto={ready && settings.values.syncContextOnHangup}
+                  brainstorm={brainstormNotes}
                   ready={ready}
                   mode={mode}
                 />
@@ -797,11 +830,11 @@ function VoiceSurface({
             {short && ready && !connecting && (
               <View style={{ alignItems: "center" }}>
                 <Label theme={theme} muted small>
-                  {mode !== "ordinary"
-                    ? "Notes held for review"
-                    : settings.values.syncContextOnHangup
-                      ? "Eligible notes sync on hang-up"
-                      : "Automatic sync is off"}
+                  {!settings.values.syncContextOnHangup
+                    ? "Automatic sync is off"
+                    : mode !== "ordinary" && !brainstormNotes
+                      ? "Brainstorm notes held for review"
+                      : "Eligible notes sync on hang-up"}
                 </Label>
               </View>
             )}

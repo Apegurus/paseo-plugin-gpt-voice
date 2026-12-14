@@ -571,11 +571,11 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await page.evaluate(() => window.slash());
   await click("Brainstorm");
   await page
-    .getByText(/Brainstorm · Stays between you and Voice/)
+    .getByText(/Brainstorm · No requests, notes when the call ends/)
     .first()
     .waitFor();
   await click("Transcript");
-  await click("Brainstorm · Stays between you and Voice");
+  await click("Brainstorm · No requests, notes when the call ends");
   await click("Review transcript");
   await button("Actions for turn 1").click();
   await button("Select").first().click();
@@ -589,7 +589,7 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await click("Call options");
   await click("Voice");
   await page
-    .getByText(/Brainstorm · Stays between you and Voice/)
+    .getByText(/Brainstorm · No requests, notes when the call ends/)
     .first()
     .waitFor({ state: "hidden" });
   await click("Transcript");
@@ -686,6 +686,8 @@ test("settings separate device preferences, host edits, conflicts and confirmed 
   assert.equal(await button("Save changes").count(), 0);
   await click("Audio on this device");
   await click("Sharing and history");
+  // Brainstorm notes are their own switch. It is on by default.
+  await click("Include Brainstorm in the notes");
   await click("Sync discussion notes on hang-up");
   await click("Recent history");
   await button("Save changes").waitFor();
@@ -696,9 +698,10 @@ test("settings separate device preferences, host edits, conflicts and confirmed 
   assert.deepEqual(
     await page.evaluate(() => [
       window.hostSettings.values.syncContextOnHangup,
+      window.hostSettings.values.syncBrainstormNotes,
       window.hostSettings.values.recentTokenBudget,
     ]),
-    [false, 1500],
+    [false, false, 1500],
   );
   await page.setViewportSize({ width: 320, height: 430 });
   await page.evaluate(() => {
@@ -918,12 +921,15 @@ test("secondary screens keep the call controls, protect drafts and return new ca
 });
 
 test("closed call review preserves drafts on collapse and refreshes the matching summary", async (t) => {
-  const { page, render, click, button, screen, b, errors } = await browserFixture(t);
+  // Brainstorm is kept out of the notes here, so the call ends with an unsent turn.
+  const settings = { syncBrainstormNotes: false };
+  const { page, render, click, button, screen, b, errors } = await browserFixture(t, false, { settings });
+  await page.evaluate((values) => Object.assign(window.hostSettings.values, values), settings);
   await page.setViewportSize({ width: 320, height: 430 });
   await render("addWorkspacePanel:voice");
   await click("Brainstorm");
   await checkSurface(page);
-  await page.getByText("Notes held for review", { exact: true }).waitFor();
+  await page.getByText("Brainstorm notes held for review", { exact: true }).waitFor();
   await screen("start-dark");
   await click("Start voice");
   await click("Resume audio");

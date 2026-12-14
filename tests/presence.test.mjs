@@ -4,13 +4,14 @@ import "./ts-loader.mjs";
 import { createFakePaseo, createFakeTransport } from "./host.mjs";
 
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
+const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
 const agentId = "agent_test_1";
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-async function open(t, options = {}) {
+async function open(t, options = {}, managerOptions = {}) {
   const host = createFakePaseo({ runHandler: () => new Promise(() => {}), ...options });
   const transport = createFakeTransport();
-  const manager = new VoiceSessionManager(transport.adapter);
+  const manager = new VoiceSessionManager(transport.adapter, managerOptions);
   t.after(() => manager.dispose());
   const { sessionId, owner } = await manager.start(host.api, { agentId, offerSdp: "v=0 synthetic" });
   const ref = { sessionId, owner, agentId };
@@ -405,12 +406,16 @@ test("switching modes while Paseo acknowledges a message retains the eventual an
 });
 test("mode changes keep the answer to an already accepted message", async (t) => {
   let finish;
-  const x = await open(t, {
-    runHandler: () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  });
+  const x = await open(
+    t,
+    {
+      runHandler: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    },
+    { readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: false }) },
+  );
   x.say("Run checks");
   await x.ask("Run checks");
   await x.control({ mode: "brainstorm" });

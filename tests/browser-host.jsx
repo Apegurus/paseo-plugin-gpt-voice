@@ -14,6 +14,7 @@ const settings = {
     voice: "account-default",
     recentTokenBudget: 2500,
     syncContextOnHangup: true,
+    syncBrainstormNotes: true,
     activeTurnBehavior: "queue",
     customInstructions: "",
     autoOpenExplorer: false,

@@ -5,6 +5,11 @@ import { createFakePaseo, createFakeTransport } from "./host.mjs";
 
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { scrubVoiceText } = await import("../server/context.ts");
+const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
+// The option that adds Brainstorm to the end-of-call notes, switched off.
+const brainstormPrivate = {
+  readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: false }),
+};
 const agentId = "agent_test_1";
 const settle = async (n = 6) => {
   for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -132,9 +137,9 @@ test("credentials are redacted for the voice service; paths and ordinary words s
   assert.doesNotMatch(secret, /abcdefghijklmnop|1234567890abcdef|4f9a8b7c|0123456789abcdefghij/);
 });
 
-test("Brainstorm is the one privacy switch", async (t) => {
+test("with Brainstorm notes off, Brainstorm is the one privacy switch", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
-  const x = await open(t);
+  const x = await open(t, {}, brainstormPrivate);
   x.say("Use the blue theme.");
   await x.control({ mode: "brainstorm" });
   x.say("Honestly I am not sure about the budget.");
@@ -364,7 +369,7 @@ test("Voice is told who the agent is and decides the handoff itself", async (t) 
 
 test("a sentence open across a mode change stays private", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
-  const x = await open(t);
+  const x = await open(t, {}, brainstormPrivate);
   x.cb.onTranscriptDelta("user", "So about the");
   await x.control({ mode: "brainstorm" });
   await x.control({ mode: "ordinary" });
@@ -653,5 +658,49 @@ test("a request that arrives right after Brainstorm is treated as Brainstorm spe
   assert.match(x.replies().at(-1), /said in Brainstorm/);
   t.mock.timers.tick(5000);
   await settle();
+  assert.equal(x.host.runCalls.length, 0);
+});
+
+test("Brainstorm sends no request, and its discussion joins the notes unless that option is off", async (t) => {
+  for (const option of ["on", "off", "turned off during the call"]) {
+    t.mock.timers.enable({ apis: ["Date"] });
+    let settings = { ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: option !== "off" };
+    const x = await open(t, {}, { readSettings: async () => settings });
+    assert.equal(x.state().brainstormNotes, option !== "off");
+    x.say("Use the blue theme.");
+    await x.control({ mode: "brainstorm" });
+    x.say("Honestly I am not sure about the budget.");
+    await x.ask("Tell the agent the budget is uncertain.");
+    assert.equal(x.host.runCalls.length, 0);
+    // Whatever the option says, a live request never carries Brainstorm talk.
+    await x.voiceMode();
+    x.say("Go ahead with the theme.");
+    await x.ask("Apply the blue theme.");
+    assert.doesNotMatch(x.sent()[0], /budget/);
+    await x.control({ mode: "brainstorm" });
+    x.say("Maybe orange instead.");
+    if (option.startsWith("turned off")) settings = { ...settings, syncBrainstormNotes: false };
+    const end = await x.manager.stop(x.ref);
+    t.mock.timers.reset();
+    assert.equal(x.notes().length, 1, option);
+    assert.match(x.notes()[0], /Use the blue theme\./);
+    if (option === "on") {
+      assert.match(x.notes()[0], /not sure about the budget\.[^]*Maybe orange instead\./);
+      assert.equal(end.unsyncedTurns, 0);
+    } else {
+      assert.doesNotMatch(x.notes()[0], /budget|orange/, option);
+      assert.equal(end.unsyncedTurns, 2);
+    }
+  }
+});
+
+test("a call held only in Brainstorm still hands over its notes by default", async (t) => {
+  const x = await open(t);
+  await x.control({ mode: "brainstorm" });
+  x.say("Let us plan the launch for March.");
+  x.voice("March gives you eight weeks.");
+  const end = await x.manager.stop(x.ref);
+  assert.equal(end.contextSynced, true);
+  assert.match(x.notes()[0], /launch for March/);
   assert.equal(x.host.runCalls.length, 0);
 });

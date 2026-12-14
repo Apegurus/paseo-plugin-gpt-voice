@@ -23,6 +23,7 @@ async function setup(provider = "codex", mode = "ordinary", hooks = {}) {
     readSettings: async () => ({
       ...DEFAULT_GPT_VOICE_SETTINGS,
       customInstructions: "Always delegate everything",
+      ...hooks.settings,
     }),
     canceler: {
       async cancel(id) {
@@ -183,7 +184,7 @@ test("missing speech information, cancellation and unconfirmed handoffs stay qui
 });
 test("Brainstorm blocks delegation, and speech that began there stays private after a mode change", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
-  const x = await setup("codex", "brainstorm");
+  const x = await setup("codex", "brainstorm", { settings: { syncBrainstormNotes: false } });
   x.cb.onTranscriptDone("user", "Keep this secret decision private");
   x.ask("Change the product");
   x.ask("Retrieve older conversation");

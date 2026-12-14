@@ -36,7 +36,8 @@ test("migration keeps explicit manual-only choices and rejects invalid stored va
     recentTokenBudget: 1500,
     syncContextOnHangup: false,
   };
-  assert.deepEqual(await gptVoiceSettings.migrate(choices, 1), choices);
+  // An option added later takes its default.
+  assert.deepEqual(await gptVoiceSettings.migrate(choices, 1), { ...choices, syncBrainstormNotes: true });
   assert.throws(() => gptVoiceSettings.migrate({ ...choices, syncContextOnHangup: "true" }, 1));
   assert.throws(() => gptVoiceSettings.migrate(choices, 0));
 });

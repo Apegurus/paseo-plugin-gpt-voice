@@ -33,6 +33,9 @@ export const GptVoiceSettingsSchema = z.object({
   voice: z.string().trim().min(1).max(64).default("account-default"),
   autoOpenExplorer: z.boolean().default(true),
   syncContextOnHangup: z.boolean().default(true),
+  // Brainstorm never sends requests. This decides whether its discussion
+  // still joins the notes when the call ends.
+  syncBrainstormNotes: z.boolean().default(true),
   recentTokenBudget: RecentTokenBudgetSchema.default(2500),
   activeTurnBehavior: ActiveTurnBehaviorSchema.default("queue"),
   customInstructions: z.string().max(MAX_CUSTOM_INSTRUCTIONS_CHARS).default(""),

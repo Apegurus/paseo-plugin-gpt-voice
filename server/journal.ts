@@ -136,11 +136,12 @@ export class Journal {
       bookmarked: turn.bookmarked,
     });
   }
-  view(debrief = false) {
+  // Brainstorm turns are picked by hand, unless the notes include them.
+  view(debrief = false, brainstorm = false) {
     const turns = new Map(
       [...this.turns].map(([id, t]) => [
         id,
-        { ...t, offset: 0, manual: t.private, held: false, delegated: false },
+        { ...t, offset: 0, manual: t.private && !(debrief && brainstorm), held: false, delegated: false },
       ]),
     );
     for (const op of this.deliveries.values()) {

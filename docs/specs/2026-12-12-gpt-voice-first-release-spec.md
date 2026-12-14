@@ -9,7 +9,7 @@ Apegurus/paseo-plugin-gpt-voice · integration branch `main` · baseline `5a0a0c
 This correction supersedes every requirement below that pairs a delegation with a transcript, matches or vetoes requests by phrase, pauses or resumes handoffs by voice, answers status questions locally, or limits the debrief to a healthy deliberate hang-up in Voice.
 
 - The voice service decides when to involve the agent and writes the request. Send it immediately with recent Voice-mode discussion as context. Wait at most 1.5 seconds for the transcript of the triggering words. Tell Voice every time a request is not sent.
-- Brainstorm is the only privacy control. A pending permission blocks only a spoken approval.
+- Brainstorm blocks requests. Its discussion joins the end-of-call notes unless “Include Brainstorm in the notes” is off (owner decision of 14 December 2026, default on, superseding the earlier exclusion). With that option off, Brainstorm is the only privacy control. A pending permission blocks only a spoken approval.
 - Send the end-of-call notes whenever a live call ends, except for an archived conversation, an unready host or disabled sync. Present the user's statements as their decisions and preferences.
 - Hold an answer or a permission alert for a pause for at most seven seconds. Throttle routine status blocks to meaningful changes, the start of speech and a 30-second interval.
 
