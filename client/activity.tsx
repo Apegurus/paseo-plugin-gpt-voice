@@ -438,7 +438,7 @@ export function AgentActivity({
               <Label theme={theme}>{a.proposal}</Label>
             </Pair>
           )}
-          {a.reply && a.reply !== a.proposal && a.reply !== session.lastAgentReply && (
+          {a.reply && a.reply !== a.proposal && (!session.lastAgentReply || !a.outcome) && (
             <Pair theme={theme} label="Agent">
               <Label theme={theme}>{a.reply}</Label>
             </Pair>

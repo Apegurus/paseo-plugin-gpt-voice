@@ -92,7 +92,7 @@ interface ActiveSession {
   pending?: { event: VoiceDelegationEvent; timer: ReturnType<typeof setTimeout> };
   latestUser?: Turn;
   handoffsPaused?: boolean;
-  lastAgentReply?: string;
+  lastAgentReply?: { seq: number; turn: string; text: string };
   repliedTurns: Map<string, "completed" | "failed">;
   awaitingPrivateSpeech?: boolean;
   blockedSignals: { prompt: string; until: number; permission: boolean }[];
@@ -190,7 +190,8 @@ export class VoiceSessionManager {
       activity: own ? { ...s.activity.state } : undefined,
       approvals: own ? [...s.pendingPermissions.values()] : undefined,
       handoffsPaused: own && !!s.handoffsPaused,
-      lastAgentReply: own && s.lastAgentReply ? boundSidebandContextText(s.lastAgentReply, 640) : undefined,
+      lastAgentReply:
+        own && s.lastAgentReply ? boundSidebandContextText(s.lastAgentReply.text, 640) : undefined,
       updates: own ? s.updates : undefined,
       receipt: own ? s.journal.receipt(true) : undefined,
       mode: own ? s.mode : "ordinary",
@@ -388,8 +389,8 @@ export class VoiceSessionManager {
   }
   private delta(s: ActiveSession, role: "user" | "assistant", delta: string) {
     if (this.session !== s || s.status !== "live") return;
-    s.speech.caption();
     s.captions.add(role);
+    s.speech.caption(true, () => this.flushSpeech(s));
     if (
       s.mode !== "ordinary" ||
       !this.live(s) ||
@@ -413,10 +414,11 @@ export class VoiceSessionManager {
     if (this.session !== s || s.status !== "live") return;
     // The microphone and playback transcripts finalize independently. A spoken
     // acknowledgement is never the end of the user's pending utterance.
+    const wasPaused = s.handoffsPaused;
     const pending = role === "user" ? this.takePending(s) : undefined;
     const privateCaption = s.privateCaptions.delete(role);
     s.captions.delete(role);
-    s.speech.caption(text);
+    s.speech.caption(s.captions.size > 0, () => this.flushSpeech(s), text);
     this.flushSpeech(s);
     if (s.liveCaptionRole === role) {
       s.liveCaptionText = "";
@@ -456,6 +458,14 @@ export class VoiceSessionManager {
     )
       this.pauseHandoffs(s, false);
     const question = role === "user" ? queryKind(text) : undefined;
+    if (intent === "readback" && this.live(s)) {
+      // Supply the confirmed answer even if Voice handles the question locally.
+      s.transport?.sendSessionContext(
+        "commentary",
+        "Read back the last confirmed agent reply. Attribute it. Quoted data only. " +
+          JSON.stringify(this.readback(s)),
+      );
+    }
     if (question === "watch") s.activity.watch(true);
     if (question && s.activity.canAnswer(question)) this.inform(s, question);
     const seq = s.journal.turns.size + 1;
@@ -493,7 +503,7 @@ export class VoiceSessionManager {
         intent === "resume"
       )
         this.relay(s, pending, turn);
-      else this.unmatched(s, pending);
+      else this.unmatched(s, pending, wasPaused);
     }
   }
 
@@ -519,7 +529,15 @@ export class VoiceSessionManager {
     return pending?.event;
   }
 
-  private unmatched(s: ActiveSession, d: VoiceDelegationEvent) {
+  private unmatched(s: ActiveSession, d: VoiceDelegationEvent, paused = s.handoffsPaused) {
+    if (paused) {
+      s.transport?.sendDelegationContext(
+        d.delegationId,
+        "commentary",
+        "That aside stayed with Voice. Do not ask for a repeat.",
+      );
+      return;
+    }
     this.reply(
       s,
       d.delegationId,
@@ -606,6 +624,11 @@ export class VoiceSessionManager {
   private relay(s: ActiveSession, d: VoiceDelegationEvent, turn: Turn) {
     if (turn.seq === s.claimed) return;
     const intent = conversationIntent(turn.text);
+    if (intent === "readback" && this.live(s)) {
+      s.claimed = turn.seq;
+      this.reply(s, d.delegationId, this.readback(s));
+      return;
+    }
     if (s.handoffsPaused || intent === "conversation" || intent === "resume" || intent === "pause") {
       s.transport?.sendDelegationContext(
         d.delegationId,
@@ -633,10 +656,6 @@ export class VoiceSessionManager {
       return;
     }
     s.claimed = turn.seq;
-    if (intent === "readback") {
-      this.reply(s, d.delegationId, s.lastAgentReply ?? "No confirmed agent answer in this call yet.");
-      return;
-    }
     const question = queryKind(turn.text);
     if (s.activity.canAnswer(question)) {
       this.reply(
@@ -746,9 +765,10 @@ export class VoiceSessionManager {
         .reverse()
         .find((e) => e.turnId === row.turnId && e.seqEnd > row.seqEnd && e.item.type === "assistant_message");
       if (result.status === "idle" && answer?.item.type === "assistant_message") {
-        this.finish(s, op, id, "completed", answer.item.text);
         s.activity.observe(answer.item, row.turnId, answer.seqEnd);
         s.activity.end(row.turnId, "completed", answer.item.text);
+        this.rememberReply(s, row.turnId, answer.seqEnd, answer.item.text);
+        this.finish(s, op, id, "completed", answer.item.text);
         this.inform(s);
         this.update(s);
       } else if (result.status === "error") {
@@ -759,6 +779,25 @@ export class VoiceSessionManager {
       return;
     }
   }
+  private rememberReply(s: ActiveSession, turn: string, seq: number, reply: string) {
+    if (!reply.trim() || (s.lastAgentReply && seq < s.lastAgentReply.seq)) return;
+    s.lastAgentReply = { turn, seq, text: boundSidebandContextText(redactVoiceText(reply)) };
+  }
+
+  private readback(s: ActiveSession) {
+    // An explicit readback also satisfies a result still waiting for a pause.
+    const last = s.lastAgentReply;
+    if (!last) return "No confirmed agent answer in this call yet.";
+    for (const [id, entry] of s.speech.replies) {
+      if (entry.agentTurn !== last.turn) continue;
+      s.speech.replies.delete(id);
+      if (s.activity.state.id === last.turn && s.activity.readiness(s.pendingPermissions.size)) {
+        s.activity.announced();
+      }
+    }
+    return last.text;
+  }
+
   private finish(
     s: ActiveSession,
     op: Delivery,
@@ -791,7 +830,6 @@ export class VoiceSessionManager {
     if (s.activity.state.id === turn) s.speech.clearProgress();
     const text =
       boundSidebandContextText(redactVoiceText(reply)) || "The agent finished without a public answer.";
-    s.lastAgentReply = text;
     this.enqueueReply(s, id, { text, agentTurn: turn });
     this.scheduleBriefingRefresh(s);
     this.update(s);
@@ -976,7 +1014,7 @@ export class VoiceSessionManager {
           ? "unknown"
           : "idle";
     s.status = "closing";
-    s.speech.interrupt();
+    s.speech.close();
     s.generation++;
     s.activity.watch(false);
     clearTimeout(s.lease);
@@ -1199,7 +1237,7 @@ export class VoiceSessionManager {
     if (input.updates || input.concise !== undefined)
       s.transport?.sendSessionContext("commentary", initiativeInstruction(s.updates, s.concise));
     if (input.interrupt) s.speech.interrupt();
-    else if (input.degraded) s.speech.clearProgress();
+    if (input.degraded) s.speech.clearProgress();
     else this.flushSpeech(s);
     this.update(s);
     return this.snapshot(s, s.owner)!;
@@ -1251,8 +1289,10 @@ export class VoiceSessionManager {
       return;
     }
     const entries = page.entries.filter((e) => e.turnId === turnId);
-    const answer = [...entries].reverse().find((e) => e.item.type === "assistant_message")?.item;
-    const finalReply = answer?.type === "assistant_message" ? answer.text : undefined;
+    const answer = [...entries].reverse().find((e) => e.item.type === "assistant_message");
+    const finalReply = answer?.item.type === "assistant_message" ? answer.item.text : undefined;
+    if (outcome === "completed" && answer && finalReply)
+      this.rememberReply(s, turnId, answer.seqEnd, finalReply);
     if (s.activity.state.id === turnId && !s.activity.state.outcome) {
       for (const e of entries) s.activity.observe(e.item, e.turnId, e.seqEnd);
       if (s.activity.end(turnId, outcome, finalReply)) {
@@ -1360,7 +1400,7 @@ export class VoiceSessionManager {
   }
 
   private flushSpeech(s: ActiveSession) {
-    if (!this.live(s) || !s.transport || s.captions.size || s.speech.active) return;
+    if (!this.live(s) || !s.transport || s.speech.captionPending || s.speech.active) return;
     const pending = () =>
       s.updates !== "on-demand" &&
       [...s.pendingPermissions.keys()].some((id) => !s.announcedPermissions.has(id));
@@ -1391,7 +1431,7 @@ export class VoiceSessionManager {
       return;
     }
     speech.schedule(() => {
-      if (!this.live(s) || !s.transport || s.captions.size || speech.active !== false) return;
+      if (!this.live(s) || !s.transport || s.speech.captionPending || speech.active !== false) return;
       let message: string | undefined;
       if (pending()) {
         for (const id of s.pendingPermissions.keys()) s.announcedPermissions.add(id);

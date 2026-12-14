@@ -46,6 +46,17 @@ async function open(t, options = {}) {
 test("ordinary Voice relays natural work and questions in either event order", async (t) => {
   for (const prompt of [
     "Ask the agent to draft an itinerary without asking Sam.",
+    "Ask the agent to draft an invitation, don't send it.",
+    "Ask the agent to draft the announcement without telling anyone.",
+    "Tell the agent to never share keys with anyone.",
+    "Ask the agent to stop using the background worker.",
+    "Pedile al agente que arme el borrador, pero no lo compartas.",
+    "Pedile al agente que diseñe la campaña sin hablarle a la gente todavía.",
+    "No, preguntale al agente.",
+    "No pasa nada, preguntale al agente cómo va.",
+    "No, mandale al agente el informe.",
+    "Stop, ask the agent instead.",
+    "Ask the agent to draft the reply but don't send it.",
     "Pedile al agente una propuesta sin preguntarle a Ana.",
     "Run the unit tests and report failures",
     "Fix the failing test in auth.ts",
@@ -938,7 +949,7 @@ test("agent results respect a hesitation, partial captions, barge-in and an unin
   assert.deepEqual(x.replies(), [reply, reply]);
 });
 
-test("interruption and hang-up suppress waiting speech without canceling or replaying confirmed work", async (t) => {
+test("interrupt preserves a waiting answer while hang-up discards it without replaying work", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   for (const hangup of [true, false]) {
     const x = await open(t, {
@@ -949,8 +960,10 @@ test("interruption and hang-up suppress waiting speech without canceling or repl
     await x.ask("Check my reservation");
     if (hangup) await x.manager.stop(x.ref);
     else await x.control({ interrupt: true, speaking: false });
-    t.mock.timers.tick(5000);
+    t.mock.timers.tick(500);
     assert.deepEqual(x.replies(), []);
+    t.mock.timers.tick(4500);
+    assert.deepEqual(x.replies(), hangup ? [] : ["Your reservation is tentative."]);
     assert.equal(x.host.runCalls.length, 1);
     assert.equal((await x.history()).receipt.operations[0].execution, "completed");
   }
@@ -1076,4 +1089,88 @@ test("an older upsert cannot silence an unrelated new agent turn", async (t) => 
   await x.host.update({ status: "running", activeTurn: { turnId } });
   assert.equal(x.state().workState, "working");
   assert.equal(x.state().activity.id, "t");
+});
+
+test("a stale proposal from an aside never asks for repetition and a limited task can resume handoffs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const expired of [true, false]) {
+    const x = await open(t);
+    x.say("Stop asking the agent.");
+    assert.equal(x.state().handoffsPaused, true);
+    await x.ask("A paraphrased aside");
+    if (expired) t.mock.timers.tick(6000);
+    const request = "Now ask the agent to prepare the email, don't send it.";
+    x.say(request);
+    await x.ask(request);
+    assert.deepEqual(x.replies(), []);
+    assert.equal(x.state().handoffsPaused, false);
+    assert.equal(x.host.runCalls.length, 1);
+    assert.ok(x.host.runCalls[0].text.endsWith(request));
+  }
+});
+
+test("readback uses the newest confirmed chat turn even during an aside and without a delegation", async (t) => {
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The original answer." }) });
+  x.say("Check the fare");
+  await x.ask("Check the fare");
+  const old = x.state().activity.id;
+  await x.start();
+  const reply = "The new fare is €45.\nOnly until Friday.";
+  x.timeline({ type: "assistant_message", text: reply });
+  await x.finish();
+  await x.finish(old);
+  assert.equal(x.state().lastAgentReply, reply);
+  x.say("Don't ask the agent.");
+  x.say("Read the agent’s last reply");
+  const info = x.transport.sessionContexts.at(-1);
+  assert.equal(info.channel, "commentary");
+  assert.ok(info.text.includes(JSON.stringify(reply)));
+  await x.ask("Read the agent’s last reply");
+  assert.equal(x.replies().at(-1), reply);
+  assert.equal(x.state().handoffsPaused, true);
+  assert.equal(x.host.runCalls.length, 1);
+});
+
+test("a final answer fulfills its review watch before the first quiet media sample", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let complete;
+  const x = await open(t, {
+    runHandler: () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  });
+  x.say("Prepare a report");
+  await x.ask("Prepare a report");
+  await x.control({ watch: true, workId: x.state().activity.id });
+  assert.equal(x.state().activity.watching, true);
+  const reply = "The report is ready for review.";
+  complete({ status: "idle", reply });
+  await settle();
+  assert.deepEqual(x.replies(), [reply]);
+  assert.equal(x.state().activity.watching, false);
+  await x.control({ speaking: false });
+  t.mock.timers.tick(6000);
+  assert.deepEqual(x.spoken(), []);
+});
+
+test("an abandoned caption cannot indefinitely suppress an answer or become eligible for delivery", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The earlier train." }) });
+  await x.control({ speaking: true });
+  x.say("Compare trains");
+  await x.ask("Compare trains");
+  x.cb.onTranscriptDelta("assistant", "Unfinished aside");
+  await x.control({ speaking: false });
+  t.mock.timers.tick(7200);
+  assert.deepEqual(x.replies(), []);
+  await x.control({ speaking: true });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(x.replies(), []);
+  await x.control({ speaking: false });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(x.replies(), ["The earlier train."]);
+  const { receipt } = await x.manager.stop(x.ref);
+  assert.equal(receipt.call.incomplete, true);
+  assert.doesNotMatch(x.host.sentMessages[0].text, /Unfinished aside/);
 });

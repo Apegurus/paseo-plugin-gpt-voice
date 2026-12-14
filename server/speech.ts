@@ -24,6 +24,7 @@ export function deliverReply(transport: VoiceTransportSession, id: string, reply
 export class Speech {
   active?: boolean;
   private timer?: ReturnType<typeof setTimeout>;
+  private captionTimer?: ReturnType<typeof setTimeout>;
   private quietAfter = 0;
   private lastProgress?: number;
   private seen = new Set<string>();
@@ -40,8 +41,21 @@ export class Speech {
     this.active = active;
     this.unschedule();
   }
-  caption(text?: string) {
+  get captionPending() {
+    return this.captionTimer !== undefined;
+  }
+  caption(partial: boolean, wake: () => void, text?: string) {
     this.unschedule();
+    clearTimeout(this.captionTimer);
+    this.captionTimer = undefined;
+    // A canceled response may never be finalized. Expire only its speech
+    // hold, never the incomplete caption or its sharing restrictions.
+    if (partial) {
+      this.captionTimer = setTimeout(() => {
+        this.captionTimer = undefined;
+        wake();
+      }, 8000);
+    }
     if (text !== undefined) {
       // Give a hesitation or unfinished clause more room than a sentence.
       const unfinished = /(?:[,，…]|\.\.\.|\b(?:um|uh|este|eh|pero|porque|and|but))\s*$/iu.test(text);
@@ -55,6 +69,13 @@ export class Speech {
   interrupt() {
     this.unschedule();
     this.clearProgress();
+    // Interrupt stops current playback. An answer still waiting for its
+    // first opportunity to speak belongs to a different response.
+    this.quietAfter = Math.max(this.quietAfter, Date.now() + 1300);
+  }
+  close() {
+    this.interrupt();
+    clearTimeout(this.captionTimer);
     this.replies.clear();
   }
   progress(message: string, important: boolean, level: VoiceSessionSnapshot["updates"]) {

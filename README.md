@@ -47,7 +47,7 @@ Open **Voice live · Options** in the sidebar footer or type `/voice` in the bou
 
 **Relay** answers on request, including requested results. **Important** adds failures, approvals and completions. **Milestones** adds meaningful changes. **Companion** can volunteer individual steps and one relevant next suggestion. These choices affect initiative in speech only. Each new call starts at Milestones. Use **Concise updates** for shorter reports.
 
-Agent results wait through active speech and unfinished captions. A longer quiet interval after a hesitation gives you time to finish. Timing uses media activity and caption signals, so it can misjudge a pause. Voice receives attribution guidance and the ending along with the bounded, filtered answer. Spoken phrasing can vary. Look under **Agent activity → Last agent reply** for a text excerpt, ask “Read the agent’s last reply” or check the bound chat for the full source. **Interrupt** silences waiting speech and leaves accepted work intact.
+Agent results wait through active speech and unfinished captions. A longer quiet interval after a hesitation gives you time to finish. Timing uses media activity and caption signals, so it can misjudge a pause. Voice receives attribution guidance and the ending along with the bounded, filtered answer. Spoken phrasing can vary. Look under **Agent activity → Last agent reply** for a text excerpt, ask “Read the agent’s last reply” or check the bound chat for the full source. **Interrupt** stops current speech. A result still waiting for its first pause can play afterward. If a partial caption stops updating for eight seconds, it stops holding back replies. It remains incomplete and stays out of automatic delivery.
 
 ### What reaches the agent
 

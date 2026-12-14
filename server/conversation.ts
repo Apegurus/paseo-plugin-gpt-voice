@@ -12,18 +12,42 @@ function phrase(text: string) {
 
 export function conversationIntent(text: string) {
   const t = phrase(text);
-  // A contact ban wins over any positive instruction or partial delegation.
-  // Include "la gente", a frequent transcription of "al agente".
+  // Match a refusal to contact the agent. "No, preguntale" is an
+  // affirmative correction. "Don't send it" can limit the agent's work.
+  const agentRequest =
+    /\b(?:ask|tell|consult|send|relay|pass|pregunta\w*|pedi\w*|pide\w*|deci\w*|dile|consulta\w*|manda\w*|pasa\w*) (?:this to |that to |the |my |al |a mi )?(?:agent|worker|agente)\b/.test(
+      t,
+    );
+  const negative = [
+    /\b(?:dont|do not|never|no need to) (?:you |ever |go |please )?(?:ask|tell|consult|contact|involve|use|delegate|send|forward|relay|share|loop|pass|check|talk|speak|reach)\b/g,
+    /\b(?:without|stop) (?:asking|telling|consulting|contacting|involving|using|delegating|sending|forwarding|relaying|sharing|looping|passing|checking|talking|speaking|reaching)\b/g,
+    /\b(?:no|nunca|no quiero que) (?:se lo |le |lo |les )?(?:preguntes|consultes|delegues|mandes|pases|avises|involucres|digas|pidas|envies|compartas|hables|uses)\b/g,
+    /\b(?:sin|no(?: quiero| hay que| hace falta)?|deja de) (?:preguntar|consultar|delegar|mandar|pasar|avisar|involucrar|decir|pedir|enviar|compartir|hablar|usar)(?:le|les|lo|selo)?\b/g,
+  ];
+  for (const verb of negative) {
+    for (const match of t.matchAll(verb)) {
+      const after = t.slice(match.index + match[0].length);
+      // A direct refusal wins. "Anyone" or "la gente" can also refer
+      // to the agent in conversation, but not inside a delegated task.
+      if (
+        /^(?: \w+){0,7} (?:agent|agente|agentes)\b/.test(after) ||
+        /^ (?:the |my |your |al )?(?:worker|assistant|asistente)\b/.test(after) ||
+        (!agentRequest &&
+          /^(?: \w+){0,7} (?:worker|assistant|anyone|anybody|them|others|gente|nadie|asistente)\b/.test(
+            after,
+          ))
+      )
+        return "pause";
+    }
+  }
   if (
-    /\b(?:dont|do not|never|without|stop|no need to) (?:you |ever |go |please )?(?:ask|tell|consult|contact|involv(?:e|ing)|us(?:e|ing)|delegat(?:e|ing)|send|forward|relay|shar(?:e|ing)|loop|pass|check|talk|speak|reach)(?:ing)?\b(?: \w+){0,7} (?:agent|worker|assistant|anyone|anybody|them|others)\b/.test(
+    /\b(?:dont delegate|do not delegate|no delegues|sin delegar|just between us|keep (?:this|it) between us|esto queda entre nosotros|que quede entre nosotros)\b/.test(
       t,
     ) ||
-    /\b(?:no|sin|nunca|deja de) (?:hay que |quiero que |hace falta )?(?:se lo |le |lo |les )?(?:pregunt|consult|deleg|mand|pas|avis|involucr|dig|dec|envi|compart|habl|us)[a-z]*\b(?: \w+){0,7} (?:agente|agentes|gente|nadie|asistente)\b/.test(
-      t,
-    ) ||
-    /\b(?:dont delegate|do not delegate|no delegues|sin delegar|just between us|keep (?:this|it) between us|esto queda entre nosotros|que quede entre nosotros|no lo compartas|no se lo digas|(?:(?:no le (?:preguntes|consultes)|sin (?:consultarle|preguntarle))(?! a \w+))|(?:dont|do not) (?:share|send|forward|relay) (?:it|this|that)$)\b/.test(
-      t,
-    )
+    (!agentRequest &&
+      /\b(?:no lo compartas|no se lo digas|no le preguntes|no le consultes|sin consultarle|sin preguntarle|(?:dont|do not) (?:share|send|forward|relay) (?:it|this|that)$)\b/.test(
+        t,
+      ))
   )
     return "pause";
   if (
@@ -47,13 +71,7 @@ export function conversationIntent(text: string) {
     )
   )
     return "readback";
-  // A real handoff can quote a question or include multiple steps.
-  if (
-    /\b(?:ask|tell|consult|send|relay|pass|pregunta\w*|pedi\w*|pide\w*|deci\w*|dile|consulta\w*|pasa\w*) (?:this to |that to |the |my |al |a mi )?(?:agent|worker|agente)\b/.test(
-      t,
-    )
-  )
-    return;
+  if (agentRequest) return;
   if (
     /^(?:no no|no se a vos|a vos|you personally|just you|pensalo nomas(?: dale)?(?: preguntame)?|pensalo vos|preguntame a mi|think for yourself|just ask me)$/.test(
       t,

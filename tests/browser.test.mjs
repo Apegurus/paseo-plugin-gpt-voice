@@ -558,6 +558,11 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await page.getByText("Bound to Existing Test Chat").waitFor({ state: "hidden" });
   await page.getByText(last).waitFor();
   assert.equal(await page.getByText(last).evaluate((el) => getComputedStyle(el).fontSize), "21px");
+  // The new workspace panel measures its height after the first render.
+  // Wait for the compact layout, just as on the composer surface above.
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Live transcript"]')?.clientHeight > 280,
+  );
   await healthy();
   cb.onTranscriptDone("assistant", last);
   await page.evaluate(() => window.slash());
