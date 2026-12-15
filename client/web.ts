@@ -132,6 +132,8 @@ export interface WebVoicePeer {
   setMuted(muted: boolean): void;
   suspend(until: number): void;
   isMuted(): boolean;
+  // Temporary diagnosis: which signals this browser has, names and counts only.
+  signals?(): { events: Record<string, number>; mic: boolean; output: boolean; speechEvents: boolean };
   interruptSpeech(): void;
   resume(): Promise<void>;
   changeDevice(patch: Partial<Devices>): Promise<void>;
@@ -353,6 +355,7 @@ export async function createWebVoicePeer(options: {
     measuredInput: number | null = null,
     outputSpeech: boolean | null = null,
     combined: boolean | null | undefined;
+  const seen: Record<string, number> = {};
   function reportSpeech() {
     if (closed || disconnected || suspended || peer.connectionState !== "connected") {
       combined = undefined;
@@ -445,6 +448,10 @@ export async function createWebVoicePeer(options: {
     if (closed || typeof data !== "string") return;
     try {
       const msg = JSON.parse(data);
+      if (typeof msg.type === "string" && /^[\w.]{1,48}$/.test(msg.type)) {
+        if (seen[msg.type] !== undefined || Object.keys(seen).length < 40)
+          seen[msg.type] = (seen[msg.type] ?? 0) + 1;
+      }
       gate.receiveEvent(msg);
       if (["input_audio_buffer.speech_started", "speech_started"].includes(msg.type)) {
         inputSpeech = true;
@@ -589,6 +596,12 @@ export async function createWebVoicePeer(options: {
         status();
       },
       isMuted: () => muted,
+      signals: () => ({
+        events: { ...seen },
+        mic: measuredInput !== null,
+        output: outputSpeech !== null,
+        speechEvents: inputSpeech !== undefined,
+      }),
       interruptSpeech() {
         gate.interrupt();
         thinking = false;
