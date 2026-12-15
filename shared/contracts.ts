@@ -198,15 +198,6 @@ export const voiceControlRpc = defineRpc({
     watch: z.boolean().optional(),
     speaking: z.boolean().nullable().optional(),
     playback: z.boolean().optional(),
-    // Temporary diagnosis: which signals the browser has, names and counts only.
-    signals: z
-      .object({
-        events: z.record(z.string().max(48), z.number()),
-        mic: z.boolean(),
-        output: z.boolean(),
-        speechEvents: z.boolean(),
-      })
-      .optional(),
     degraded: z.boolean().optional(),
     updates: z.enum(["on-demand", "important", "milestones", "detailed"]).optional(),
     permissionId: z.string().optional(),

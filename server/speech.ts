@@ -81,9 +81,6 @@ export class Speech {
       wake();
     }, this.settleLeft);
   }
-  get waited() {
-    return this.held ? Date.now() - this.held.since : 0;
-  }
   get overdue() {
     return !!this.held && Date.now() - this.held.since >= MAX_HOLD_MS - 50;
   }

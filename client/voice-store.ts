@@ -186,7 +186,6 @@ export class VoiceClientStore {
           degraded: !!this.media?.reconnectUntil,
           playback: !this.media?.blocked,
           speaking: this.speaking,
-          signals: this.peer?.signals?.(),
         })
         .then((snapshot) => {
           if (this.owner !== ref || id !== attempt) return;

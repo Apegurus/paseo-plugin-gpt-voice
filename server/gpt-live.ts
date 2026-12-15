@@ -27,7 +27,6 @@ export interface VoiceTransportCallbacks {
   onDelegation(delegation: VoiceDelegationEvent): void;
   onError(message: string): void;
   onClosed(reason: string): void;
-  onMessageType?(type: string): void;
 }
 
 export interface VoiceTransportSession {
@@ -206,7 +205,6 @@ function parseSidebandMessage(raw: string, callbacks: VoiceTransportCallbacks): 
   }
 
   const type = typeof msg.type === "string" ? msg.type : "";
-  callbacks.onMessageType?.(type);
   if (type === "input_transcript.added" || type === "output_transcript.added") {
     const item = msg.item as { text?: unknown } | undefined;
     const delta = typeof item?.text === "string" ? item.text : "";

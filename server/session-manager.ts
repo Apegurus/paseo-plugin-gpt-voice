@@ -1,4 +1,3 @@
-import { type BrowserSignals, Signals } from "./signals";
 import { deliverReply, Speech, type SpokenReply } from "./speech";
 import { initiativeInstruction } from "./conversation";
 import { Activity, approval } from "./activity";
@@ -107,7 +106,6 @@ interface ActiveSession {
   userSeq: number;
   userAt: number;
   claimed: number;
-  signals: Signals;
   // The user's latest speech was private, even if it produced no turn.
   userPrivate: boolean;
   privateUntil: number;
@@ -402,7 +400,6 @@ export class VoiceSessionManager {
       updates: settings.spokenUpdates ?? "milestones",
       userSeq: 0,
       userAt: 0,
-      signals: new Signals(id),
       claimed: 0,
       userPrivate: false,
       privateUntil: 0,
@@ -439,7 +436,6 @@ export class VoiceSessionManager {
       voice: input.voice ?? (settings.voice === "account-default" ? undefined : settings.voice),
       signal: s.abort.signal,
       callbacks: {
-        onMessageType: (type) => active.signals.received(type),
         onTranscriptDelta: (role, delta) => this.delta(active, role, delta),
         onTranscriptDone: (role, text) => this.turn(active, role, text),
         onDelegation: (d) => this.delegate(active, d),
@@ -485,7 +481,6 @@ export class VoiceSessionManager {
   private delta(s: ActiveSession, role: "user" | "assistant", delta: string) {
     if (this.session !== s || s.status !== "live") return;
     const first = !s.captions.has(role);
-    if (role === "user") s.signals.words(first);
     s.captions.add(role);
     s.speech.caption(role, () => this.flushSpeech(s));
     // Speech that starts in Brainstorm stays private, even if the mode
@@ -505,7 +500,6 @@ export class VoiceSessionManager {
   }
   private turn(s: ActiveSession, role: "user" | "assistant", text: string) {
     if (this.session !== s || s.status !== "live") return;
-    s.signals.turn(role, text.length);
     const tail = !s.captions.has(role) && Date.now() < s.privateUntil;
     const privateCaption = s.privateCaptions.delete(role) || tail;
     s.captions.delete(role);
@@ -1080,7 +1074,6 @@ export class VoiceSessionManager {
           ? "unknown"
           : "idle";
     s.status = "closing";
-    s.signals.close();
     s.speech.close();
     s.generation++;
     s.activity.watch(false);
@@ -1285,7 +1278,6 @@ export class VoiceSessionManager {
       watch?: boolean;
       speaking?: boolean | null;
       playback?: boolean;
-      signals?: BrowserSignals;
     },
   ) {
     const s = this.assertOwner(input);
@@ -1293,10 +1285,8 @@ export class VoiceSessionManager {
     if (input.renew) this.renew(s);
     // While the browser blocks playback nobody can hear Voice. Answers wait.
     if (input.playback !== undefined) s.speech.muted = !input.playback;
-    if (input.signals) s.signals.browser = input.signals;
     if (input.speaking !== undefined) {
       const was = s.speech.active;
-      if ((input.speaking ?? undefined) !== was) s.signals.speaking(input.speaking);
       s.speech.signal(input.speaking ?? undefined);
       // Someone started talking. Voice may be asked about the work next.
       if (input.speaking && !was) this.inform(s, true);
@@ -1574,7 +1564,6 @@ export class VoiceSessionManager {
       return;
     }
     if (overdue || (speech.active === undefined && !speech.muted)) {
-      if (replies.size) s.signals.answer(overdue ? "overdue" : "unknown", speech.active, speech.waited);
       sendAlert();
       while (replies.size) sendReply();
       speech.hold(false, () => {});
@@ -1584,7 +1573,6 @@ export class VoiceSessionManager {
     }
     speech.schedule(() => {
       if (!this.live(s) || !s.transport || s.speech.captionPending || speech.active !== false) return;
-      if (replies.size) s.signals.answer("quiet", speech.active, speech.waited);
       if (sendAlert() || sendReply()) {
         // An alert or a final answer supersedes stale progress.
       } else if (ready()) {
