@@ -685,6 +685,10 @@ test("settings separate device preferences, host edits, conflicts and confirmed 
   );
   assert.equal(await button("Save changes").count(), 0);
   await click("Audio on this device");
+  // The level new calls start at is a setting, next to the speaking voice.
+  await click("Voice");
+  await page.getByText("Spoken updates", { exact: true }).waitFor();
+  await click("Voice");
   await click("Sharing and history");
   // Brainstorm notes are their own switch. It is on by default.
   await click("Include Brainstorm in the notes");
@@ -1239,14 +1243,20 @@ test("mode tips preview without changing delivery, and keyboard focus follows on
   assert.equal(b.host.runCalls.length + b.host.sentMessages.length, 0);
   await click("Settings");
   await click("Voice instructions");
-  await text(/Custom text replaces/).waitFor();
-  await text(/Leave blank for the built-in prompt/).scrollIntoViewIfNeeded();
+  await text(/Your text is added after it and wins where the two differ/).waitFor();
+  // The built-in prompt can be read without editing anything.
+  await click("Show built-in prompt");
+  await text(/Hand off to the agent whenever the user wants it to act/).waitFor();
+  await click("Hide built-in prompt");
+  await button("Replace the built-in prompt").scrollIntoViewIfNeeded();
   await screen("instructions");
+  // Editing the built-in prompt means replacing it.
   await click("Edit built-in prompt");
   assert.match(
     await page.getByRole("textbox", { name: "Voice instructions" }).inputValue(),
     /Hand off to the agent whenever the user wants it to act/,
   );
+  await text(/Your text is used instead of it/).waitFor();
   assert.equal(await page.evaluate(() => window.hostSettings.values.customInstructions), "");
   assert.deepEqual(errors, []);
 });

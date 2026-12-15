@@ -33,7 +33,7 @@ The voice service interprets natural speech, and recognition can fail or arrive 
 
 Switching modes leaves accepted work running. Approvals happen only in the Paseo permission card. A spoken “yes” or “approve it” while a permission is pending is not sent anywhere, and Voice tells you to use the card. Any other request still goes to the agent and waits in its queue.
 
-**Voice instructions** apply to new calls across all modes and conversations on this host. Custom text replaces the built-in style and behavior prompt. The plugin still supplies its handoff, attribution and permission rules. Choose **Edit built-in prompt** to keep its guidance and add your preferences. These settings leave your agent's instructions and permissions unchanged.
+**Voice instructions** apply to new calls across all modes and conversations on this host. The built-in prompt holds everything about how Voice behaves: when it hands off to your agent, how it words a request, what it does while the agent works and how it relays the answer. Choose **Show built-in prompt** to read it. Text you add is sent after the built-in prompt and wins where the two differ. Turn on **Replace the built-in prompt**, or choose **Edit built-in prompt**, to use only your own text. The plugin itself adds only facts and the rules it enforces: who the agent is, what history was cut, whether a request was sent, that the agent's answers are the agent's, that permissions are decided in the Paseo card and that Brainstorm sends no requests. These settings leave your agent's instructions and permissions unchanged.
 
 ## Try a call
 
@@ -49,7 +49,7 @@ Open **Voice live · Options** in the sidebar footer or type `/voice` in the bou
 
 ### Hearing the result
 
-**Relay** answers on request, including requested results. **Important** adds failures, approvals and completions. **Milestones** adds meaningful changes. **Companion** can volunteer individual steps and one relevant next suggestion. These choices affect initiative in speech only. Each new call starts at Milestones. Use **Concise updates** for shorter reports.
+**Relay** answers on request, including requested results. **Important** adds failures, approvals and completions. **Milestones** adds meaningful changes. **Companion** can volunteer individual steps and one relevant next suggestion. These choices affect initiative in speech only. Each new call starts at the level set under **Settings → Voice → Spoken updates**, which is Milestones unless you change it. Use **Concise updates** for shorter reports.
 
 Agent results wait for a pause in speech, for at most seven seconds. After that the answer is delivered even if someone is still talking or a caption never finished. Permission alerts follow the same rule. While the browser blocks playback, both are kept until you resume it. Timing uses media activity and caption signals, so it can misjudge a pause. The plugin keeps the answer to a live request out of background chat updates for that call and sends it once, with a cue to credit the agent. Spoken timing and phrasing still depend on the voice service. Look under **Agent activity → Last agent reply** for a text excerpt, ask Voice to read the agent’s last reply or check the bound chat for the full source. **Interrupt** stops current speech. A result still waiting for its first pause can play afterward.
 

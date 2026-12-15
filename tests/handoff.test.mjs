@@ -224,7 +224,7 @@ test("an answer waits for a pause but never longer than the ceiling", async (t) 
   assert.deepEqual(x.replies(), [reply]);
   assert.match(
     x.transport.delegationContexts.filter((c) => c.channel === "commentary").at(-1).text,
-    /The next answer is the agent's, not yours/,
+    /The next answer comes from the agent, not from you/,
   );
   t.mock.timers.tick(20000);
   assert.deepEqual(x.replies(), [reply]);
@@ -362,7 +362,7 @@ test("Voice is told who the agent is and decides the handoff itself", async (t) 
   const x = await open(t);
   const instructions = x.transport.getInstructions();
   assert.match(instructions, /"Existing Test Chat"\) running on codex\/gpt-5\.4/);
-  assert.match(instructions, /You decide when the agent is needed/);
+  assert.match(instructions, /Hand off to the agent whenever the user wants it to act/);
   assert.match(instructions, /complete request the agent can act on without hearing the call/);
   assert.doesNotMatch(instructions, /verbatim|\/projects\/demo|loaded_commands/);
 });
@@ -706,4 +706,21 @@ test("a call held only in Brainstorm still hands over its notes by default", asy
   assert.equal(x.host.rows.findLast((r) => r.item.kind === "voice-call")?.item.data.synced, 2);
   assert.match(x.notes()[0], /launch for March/);
   assert.equal(x.host.runCalls.length, 0);
+});
+
+test("a call starts at the saved spoken-update level and uses the saved prompt mode", async (t) => {
+  const settings = {
+    ...DEFAULT_GPT_VOICE_SETTINGS,
+    spokenUpdates: "on-demand",
+    customInstructions: "Send every question to the agent.",
+    customInstructionsMode: "replace",
+  };
+  const x = await open(t, {}, { readSettings: async () => settings });
+  assert.equal(x.state().updates, "on-demand");
+  const instructions = x.transport.getInstructions();
+  assert.match(
+    instructions,
+    /How to behave: Send every question to the agent\. Speaking preference for this call\. Relay\./,
+  );
+  assert.doesNotMatch(instructions, /Hand off to the agent whenever/);
 });

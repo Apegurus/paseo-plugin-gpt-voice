@@ -397,7 +397,7 @@ export class VoiceSessionManager {
       brainstormNotes: settings.syncContextOnHangup && settings.syncBrainstormNotes !== false,
       activity: new Activity(agent.cwd),
       speech: new Speech(),
-      updates: "milestones",
+      updates: settings.spokenUpdates ?? "milestones",
       userSeq: 0,
       userAt: 0,
       claimed: 0,
@@ -420,6 +420,7 @@ export class VoiceSessionManager {
       hasUnfetchedOlderHistory: briefing.hasUnfetchedOlderHistory,
       truncatedMessages: briefing.truncatedMessages,
       customInstructions: settings.customInstructions,
+      replaceBuiltIn: settings.customInstructionsMode === "replace",
       brainstormNotes: active.brainstormNotes,
     });
     const transport = await this.transportAdapter.open({

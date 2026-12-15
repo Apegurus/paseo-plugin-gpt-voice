@@ -8,11 +8,7 @@ export type SpokenReply = { text: string; reviewId?: string; agentTurn?: string 
 // payload stays the exact redacted answer, including its last words.
 export function deliverReply(transport: VoiceTransportSession, id: string, reply: SpokenReply) {
   if (reply.agentTurn) {
-    transport.sendDelegationContext(
-      id,
-      "commentary",
-      "The next answer is the agent's, not yours. Say that the agent says it, turn its 'I' into 'the agent', and preserve its questions and exact ending.",
-    );
+    transport.sendDelegationContext(id, "commentary", "The next answer comes from the agent, not from you.");
   }
   transport.sendDelegationContext(id, "speakable", reply.text);
 }

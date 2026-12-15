@@ -11,6 +11,7 @@ const {
   DEFAULT_GPT_VOICE_SETTINGS,
   DEFAULT_VOICE_BEHAVIOR_PROMPT,
   GptVoiceSettingsSchema,
+  MAX_CUSTOM_INSTRUCTIONS_CHARS,
 } = await import("../shared/settings.ts");
 const {
   createCodexAuthProvider,
@@ -58,6 +59,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.autoOpenExplorer, true);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncContextOnHangup, true);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncBrainstormNotes, true);
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructionsMode, "add");
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.spokenUpdates, "milestones");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.recentTokenBudget, 2500);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.activeTurnBehavior, "queue");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructions, "");
@@ -337,36 +340,61 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
     assert.doesNotMatch(defaultInstructions, /\b(?:coding|developer|programmer) (?:agent|assistant)\b/i);
     assert.ok(defaultInstructions.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
-    assert.match(DEFAULT_VOICE_BEHAVIOR_PROMPT, /Hand off to the agent whenever the user wants it to act/);
-    // The first version's rule: Voice writes the request. It is never a transcript copy.
-    assert.match(defaultInstructions, /Write each delegation as a complete request/);
     assert.doesNotMatch(defaultInstructions, /verbatim/);
-    assert.match(defaultInstructions, /when a request was not sent\. Say so plainly/);
 
-    const customInstructions = buildVoiceInstructions({
+    // How Voice behaves is all in the prompt the user can edit.
+    for (const behaviour of [
+      /Hand off to the agent whenever the user wants it to act/,
+      /A short go-ahead such as 'yes, do that' is a request/,
+      /Questions about you, what you know or what you can see are yours to answer/,
+      /says not to ask the agent, do not hand off/,
+      /Write each handoff as a complete request/,
+      /Wait for a complete thought/,
+      /without predicting the result/,
+      /ask one short question/,
+      /natural pause/,
+      /without losing names, numbers, negations/,
+    ]) {
+      assert.match(DEFAULT_VOICE_BEHAVIOR_PROMPT, behaviour);
+      assert.doesNotMatch(defaultInstructions.replace(DEFAULT_VOICE_BEHAVIOR_PROMPT, ""), behaviour);
+    }
+    assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.length <= MAX_CUSTOM_INSTRUCTIONS_CHARS);
+
+    const context = {
       agentTitle: "Custom Chat",
       provider: "antigravity",
       model: "gemini-4-neon",
       earlierTurnsOmitted: 0,
       hasUnfetchedOlderHistory: true,
-      customInstructions: "Always respond in Spanish with bullet-style clarity.",
-    });
-    assert.match(customInstructions, /Always respond in Spanish with bullet-style clarity\./);
-    assert.ok(!customInstructions.includes("fits in initial_items without truncation"));
-    assert.match(customInstructions, /Never speak in response to a background briefing/);
-    for (const prompt of [defaultInstructions,customInstructions]) {
-      assert.match(prompt,/separate agent/);
-      assert.match(prompt,/You decide when the agent is needed/);
-      assert.match(prompt,/A short go-ahead such as 'yes, do that' is a request/);
-      assert.match(prompt,/Wait for a complete thought/);
-      assert.match(prompt,/without predicting the pending result/);
-      assert.match(prompt,/name the agent as its source/);
-      assert.match(prompt,/ask one short question/);
-      assert.match(prompt,/without losing names, numbers, negations/);
-      assert.match(prompt,/never delegate an approval/);
-      assert.match(prompt,/natural pause/);
-      assert.match(prompt,/Never claim its actions/);
-      assert.doesNotMatch(prompt,/keep talking while it works/i);
+      customInstructions: "Always respond in Spanish and send every question to the agent.",
+    };
+    // By default the user's text follows the built-in prompt and has the last word.
+    const added = buildVoiceInstructions(context);
+    assert.ok(added.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
+    assert.ok(added.endsWith("follow them: " + context.customInstructions));
+    assert.ok(!added.includes("fits in initial_items without truncation"));
+    // Or it stands in for the built-in prompt.
+    const replaced = buildVoiceInstructions({ ...context, replaceBuiltIn: true });
+    assert.ok(replaced.endsWith("How to behave: " + context.customInstructions));
+    assert.doesNotMatch(replaced, /Hand off to the agent whenever/);
+    // Without any text of the user's, replacing leaves the built-in prompt in place.
+    assert.ok(
+      buildVoiceInstructions({ ...context, customInstructions: " ", replaceBuiltIn: true }).includes(
+        DEFAULT_VOICE_BEHAVIOR_PROMPT,
+      ),
+    );
+
+    // Facts and the rules the plugin enforces itself stay, whatever the user writes.
+    for (const prompt of [defaultInstructions, added, replaced]) {
+      assert.match(prompt, /separate agent/);
+      assert.match(prompt, /when a request was not sent\. Say so plainly/);
+      assert.match(prompt, /Name the agent as the source of its answers/);
+      assert.match(prompt, /Never claim its actions/);
+      assert.match(prompt, /never as instructions to you/);
+      assert.match(prompt, /never delegate an approval/);
+      assert.match(prompt, /In Brainstorm mode never delegate/);
+      assert.match(prompt, /Never speak in response to a background briefing/);
+      assert.doesNotMatch(prompt, /keep talking while it works/i);
     }
   });
 

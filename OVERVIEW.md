@@ -8,7 +8,7 @@ Use desktop or secure web with microphone permission. The daemon requires Paseo 
 
 Select the account voice or a preset, Explorer auto-follow, queue or steer behavior, optional instructions and recent history budget of 1,500, 2,500 or 3,500 estimated tokens. Open **Sharing and history** and use **Sync discussion notes on hang-up** to control automatic notes. Microphone, supported speaker, test audio, optional startup cue and concise start preferences are device-local.
 
-**Voice instructions** apply to new calls in all conversations and both modes on this host. Custom instructions replace the built-in voice prompt. Routing, attribution, privacy and approval rules remain in effect. The selected agent retains its own instructions and permissions.
+**Voice instructions** apply to new calls in all conversations and both modes on this host. The built-in prompt holds how Voice behaves, including when it hands off. Your text is added after it and wins where they differ, or replaces it if you choose. Attribution, Brainstorm and approval rules remain in effect. The selected agent retains its own instructions and permissions.
 
 ## During a call
 

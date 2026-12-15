@@ -22,6 +22,14 @@ const TOKEN_BUDGET_OPTIONS = [
   { label: "Extended · 3,500", value: "3500" },
 ] as const;
 
+// The same four levels a call offers under Agent activity.
+const SPOKEN_UPDATE_OPTIONS: ReadonlyArray<{ label: string; value: GptVoiceSettings["spokenUpdates"] }> = [
+  { label: "Relay · Requested answers only", value: "on-demand" },
+  { label: "Important · Failures, approvals, completed work", value: "important" },
+  { label: "Milestones · Meaningful progress and decisions", value: "milestones" },
+  { label: "Companion · Steps and a next suggestion", value: "detailed" },
+];
+
 const BUSY_BEHAVIOR_OPTIONS: ReadonlyArray<{ label: string; value: ActiveTurnBehavior }> = [
   { label: "Queue", value: "queue" },
   { label: "Steer", value: "steer" },
@@ -35,6 +43,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const [draftRevision, setDraftRevision] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [showBuiltIn, setShowBuiltIn] = useState(false);
   const lastToastedError = useRef<string | null>(null);
 
   const voicesQuery = useQuery({
@@ -141,6 +150,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
       ? voicesQuery.data.voices
       : VOICE_PRESET_OPTIONS.map((v) => ({ value: v.value, label: v.label }));
 
+  const replacing = draft.customInstructionsMode === "replace";
   const update = <K extends keyof GptVoiceSettings>(key: K, value: GptVoiceSettings[K]) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
     setDirty(true);
@@ -205,6 +215,17 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 value={draft.voice}
                 options={voiceOptions}
                 onValueChange={(value) => update("voice", value)}
+              />
+              <SettingsSelect
+                label="Spoken updates"
+                disabled={settings.saving}
+                hint="How much Voice volunteers while your agent works. New calls start here. Change it for one call under Agent activity."
+                value={draft.spokenUpdates ?? "milestones"}
+                options={SPOKEN_UPDATE_OPTIONS.map((o) => ({ ...o }))}
+                onValueChange={(value) => {
+                  const level = SPOKEN_UPDATE_OPTIONS.find((o) => o.value === value);
+                  if (level) update("spokenUpdates", level.value);
+                }}
               />
             </Fold>
             <Fold
@@ -272,15 +293,21 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               label="Voice instructions"
               icon="TextQuote"
               detail="Voice and Brainstorm"
-              value={draft.customInstructions.trim() ? "Custom" : "Built-in"}
+              value={
+                !draft.customInstructions.trim() ? "Built-in" : replacing ? "Custom" : "Built-in and yours"
+              }
             >
               <Label theme={theme}>
                 Saved instructions apply to new calls in all conversations on this host. Your agent’s
                 instructions and permissions stay the same.
               </Label>
               <Label theme={theme} muted small>
-                Custom text replaces the built-in voice prompt. Set your tone, language or pacing. Sharing,
-                attribution and approval rules still apply.
+                The built-in prompt says when Voice hands off to your agent, how it words a request and how it
+                relays the answer.{" "}
+                {replacing
+                  ? "Your text is used instead of it."
+                  : "Your text is added after it and wins where the two differ."}{" "}
+                Permission, Brainstorm and attribution rules always apply.
               </Label>
               <Field
                 theme={theme}
@@ -291,7 +318,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 editable={!settings.saving}
                 value={draft.customInstructions}
                 onChangeText={(text) => update("customInstructions", text)}
-                placeholder="How should voice respond?"
+                placeholder={replacing ? "How should Voice behave?" : "What should Voice do differently?"}
               />
               <Row spread>
                 {draft.customInstructions ? (
@@ -300,7 +327,10 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                     disabled={settings.saving}
                     quiet
                     label="Use built-in default"
-                    onPress={() => update("customInstructions", "")}
+                    onPress={() => {
+                      update("customInstructions", "");
+                      update("customInstructionsMode", "add");
+                    }}
                   />
                 ) : (
                   <Button
@@ -308,16 +338,34 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                     disabled={settings.saving}
                     quiet
                     label="Edit built-in prompt"
-                    onPress={() => update("customInstructions", DEFAULT_VOICE_BEHAVIOR_PROMPT)}
+                    onPress={() => {
+                      update("customInstructions", DEFAULT_VOICE_BEHAVIOR_PROMPT);
+                      update("customInstructionsMode", "replace");
+                    }}
                   />
                 )}
                 <Label theme={theme} muted small>
                   {draft.customInstructions.length} / {MAX_CUSTOM_INSTRUCTIONS_CHARS}
                 </Label>
               </Row>
-              <Label theme={theme} muted small>
-                Leave blank for the built-in prompt. Mode restrictions and Paseo approvals always apply.
-              </Label>
+              <SettingsSwitch
+                label="Replace the built-in prompt"
+                disabled={settings.saving}
+                hint="Off: your text is added to the built-in prompt. On: only your text says how Voice behaves."
+                value={replacing}
+                onValueChange={(value) => update("customInstructionsMode", value ? "replace" : "add")}
+              />
+              <Button
+                theme={theme}
+                quiet
+                label={showBuiltIn ? "Hide built-in prompt" : "Show built-in prompt"}
+                onPress={() => setShowBuiltIn(!showBuiltIn)}
+              />
+              {showBuiltIn && (
+                <Label theme={theme} muted small>
+                  {DEFAULT_VOICE_BEHAVIOR_PROMPT}
+                </Label>
+              )}
             </Fold>
           </View>
         </Section>

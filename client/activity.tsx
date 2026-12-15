@@ -156,8 +156,8 @@ function SpokenUpdates({
                 </View>
               ))}
               <Label theme={theme} muted small>
-                This choice lasts for one call. New calls start at Milestones. It changes what Voice
-                volunteers, never what it can send. Ask “Read the agent’s last reply” to hear the answer
+                This choice lasts for one call. Set the level new calls start at in Settings. It changes what
+                Voice volunteers, never what it can send. Ask “Read the agent’s last reply” to hear the answer
                 again.
               </Label>
               <Label theme={theme} muted small>
