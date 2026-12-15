@@ -688,6 +688,7 @@ test("settings separate device preferences, host edits, conflicts and confirmed 
   // The level new calls start at is a setting, next to the speaking voice.
   await click("Voice");
   await page.getByText("Spoken updates", { exact: true }).waitFor();
+  await page.getByText("Pause before an answer", { exact: true }).waitFor();
   await click("Voice");
   await click("Sharing and history");
   // Brainstorm notes are their own switch. It is on by default.

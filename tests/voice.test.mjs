@@ -13,6 +13,8 @@ const {
   GptVoiceSettingsSchema,
   MAX_CUSTOM_INSTRUCTIONS_CHARS,
 } = await import("../shared/settings.ts");
+// Tests that are not about timing run without the pause before an answer.
+const readSettings = async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 });
 const {
   createCodexAuthProvider,
   listAvailableVoices,
@@ -61,6 +63,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncBrainstormNotes, true);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructionsMode, "add");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.spokenUpdates, "milestones");
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.answerDelay, 2);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.recentTokenBudget, 2500);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.activeTurnBehavior, "queue");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructions, "");
@@ -657,7 +660,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const fakeTransport = createFakeTransport();
-    const manager = new VoiceSessionManager(fakeTransport.adapter);
+    const manager = new VoiceSessionManager(fakeTransport.adapter, { readSettings });
 
     const p1 = manager.start(fakePaseo.api, { agentId: "agent_race", offerSdp: "v=0\r\na" });
     const p2 = manager.start(fakePaseo.api, { agentId: "agent_race", offerSdp: "v=0\r\nb" });
@@ -679,7 +682,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const fastPaseo = createFakePaseo({ agentId: "agent_resurrect" });
-    const manager2 = new VoiceSessionManager(slowTransport.adapter);
+    const manager2 = new VoiceSessionManager(slowTransport.adapter, { readSettings });
     const pendingStart = manager2.start(fastPaseo.api, {
       agentId: "agent_resurrect",
       offerSdp: "v=0\r\noffer",
@@ -699,7 +702,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
         throw new Error("Headers invalid: Bearer super_secret_token_999");
       },
     });
-    const manager3 = new VoiceSessionManager(errTransport.adapter);
+    const manager3 = new VoiceSessionManager(errTransport.adapter, { readSettings });
     await assert.rejects(
       () => manager3.start(fastPaseo.api, { agentId: "agent_resurrect", offerSdp: "v=0\r\noffer" }),
       (err) => {
@@ -773,7 +776,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const permTransport = createFakeTransport();
-    const permManager = new VoiceSessionManager(permTransport.adapter);
+    const permManager = new VoiceSessionManager(permTransport.adapter, { readSettings });
     const permStarted = await permManager.start(permPaseo.api, {
       agentId: "agent_perm",
       offerSdp: "v=0\r\noffer",
@@ -816,6 +819,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     });
     const timeoutTransport = createFakeTransport();
     const timeoutManager = new VoiceSessionManager(timeoutTransport.adapter, {
+      readSettings,
       delegationTimeoutMs: 50,
     });
     const timeoutStarted = await timeoutManager.start(timeoutPaseo.api, {
@@ -851,6 +855,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     });
     const cancelTransport = createFakeTransport();
     const cancelManager = new VoiceSessionManager(cancelTransport.adapter, {
+      readSettings,
       canceler: {
         async cancel() {
           // Simulate real Paseo ordering: interrupted turn finishes BEFORE `paseo stop` exits.
@@ -891,7 +896,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const midHangupTransport = createFakeTransport();
-    const midHangupManager = new VoiceSessionManager(midHangupTransport.adapter);
+    const midHangupManager = new VoiceSessionManager(midHangupTransport.adapter, { readSettings });
     const midStarted = await midHangupManager.start(midHangupPaseo.api, {
       agentId: "agent_mid_hangup",
       offerSdp: "v=0\r\noffer",
@@ -922,7 +927,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const hangupTransport = createFakeTransport();
-    const hangupManager = new VoiceSessionManager(hangupTransport.adapter);
+    const hangupManager = new VoiceSessionManager(hangupTransport.adapter, { readSettings });
     const hangupStarted = await hangupManager.start(hangupPaseo.api, {
       agentId: "agent_hangup",
       offerSdp: "v=0\r\noffer",

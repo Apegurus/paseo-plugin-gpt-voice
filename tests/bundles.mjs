@@ -55,7 +55,8 @@ export async function boot(dir = root, options = {}) {
       return {
         read: async () =>
           valid
-            ? { status: "ready", values: def.schema.parse(options.settings ?? {}) }
+            ? // Browser tests are not about timing and run without the pause before an answer.
+              { status: "ready", values: { ...def.schema.parse(options.settings ?? {}), answerDelay: 0 } }
             : { status: "invalid" },
         subscribe(f) {
           change = f;

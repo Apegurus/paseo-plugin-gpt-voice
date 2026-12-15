@@ -15,6 +15,8 @@ const settings = {
     recentTokenBudget: 2500,
     syncContextOnHangup: true,
     syncBrainstormNotes: true,
+    spokenUpdates: "milestones",
+    answerDelay: 2,
     activeTurnBehavior: "queue",
     customInstructions: "",
     autoOpenExplorer: false,

@@ -48,13 +48,18 @@ test("a long turn splits at a safe boundary and the pending suffix is identifiab
 import { createFakePaseo, createFakeTransport } from "./host.mjs";
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
+// Tests that are not about timing run without the pause before an answer.
+const instant = { ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 };
 const { Journal } = await import("../server/journal.ts");
 const { createCandidate, dispatch } = await import("../server/delivery.ts");
 
 async function setup(options = {}, config = {}, mode = "ordinary") {
   const host = createFakePaseo(options),
     transport = createFakeTransport();
-  const manager = new VoiceSessionManager(transport.adapter, config);
+  const manager = new VoiceSessionManager(transport.adapter, {
+    readSettings: async () => instant,
+    ...config,
+  });
   const result = await manager.start(host.api, { agentId: "agent_test_1", offerSdp: "v=0", mode });
   const ref = { agentId: result.agentId, owner: result.owner, sessionId: result.sessionId };
   const cb = transport.getCallbacks();
@@ -71,7 +76,7 @@ async function setup(options = {}, config = {}, mode = "ordinary") {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 12));
 // The option that adds Brainstorm to the end-of-call notes, switched off.
 const brainstormPrivate = {
-  readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: false }),
+  readSettings: async () => ({ ...instant, syncBrainstormNotes: false }),
 };
 test("rejected work retains exact attached context and never becomes notes on hang-up", async () => {
   const x = await setup({

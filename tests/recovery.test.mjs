@@ -42,6 +42,7 @@ test("migration keeps explicit manual-only choices and rejects invalid stored va
     syncBrainstormNotes: true,
     customInstructionsMode: "add",
     spokenUpdates: "milestones",
+    answerDelay: 2,
   });
   assert.throws(() => gptVoiceSettings.migrate({ ...choices, syncContextOnHangup: "true" }, 1));
   assert.throws(() => gptVoiceSettings.migrate(choices, 0));

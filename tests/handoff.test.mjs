@@ -6,9 +6,11 @@ import { createFakePaseo, createFakeTransport } from "./host.mjs";
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { scrubVoiceText } = await import("../server/context.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
+// Tests that are not about timing run without the pause before an answer.
+const instant = { ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 };
 // The option that adds Brainstorm to the end-of-call notes, switched off.
 const brainstormPrivate = {
-  readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: false }),
+  readSettings: async () => ({ ...instant, syncBrainstormNotes: false }),
 };
 const agentId = "agent_test_1";
 const settle = async (n = 6) => {
@@ -18,7 +20,10 @@ const settle = async (n = 6) => {
 async function open(t, options = {}, managerOptions = {}) {
   const host = createFakePaseo({ runHandler: () => new Promise(() => {}), ...options });
   const transport = createFakeTransport();
-  const manager = new VoiceSessionManager(transport.adapter, managerOptions);
+  const manager = new VoiceSessionManager(transport.adapter, {
+    readSettings: async () => instant,
+    ...managerOptions,
+  });
   t.after(() => manager.dispose());
   const { sessionId, owner } = await manager.start(host.api, { agentId, offerSdp: "v=0 synthetic" });
   const ref = { sessionId, owner, agentId };
@@ -723,4 +728,61 @@ test("a call starts at the saved spoken-update level and uses the saved prompt m
     /How to behave: Send every question to the agent\. Speaking preference for this call\. Relay\./,
   );
   assert.doesNotMatch(instructions, /Hand off to the agent whenever/);
+});
+
+test("an answer waits for quiet counted from its own arrival, and anything said meanwhile keeps it waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "The fare is 42 euros.";
+  let finish;
+  const x = await open(
+    t,
+    { runHandler: () => new Promise((resolve) => (finish = resolve)) },
+    { readSettings: async () => DEFAULT_GPT_VOICE_SETTINGS },
+  );
+  // The plugin last heard speech long ago. Its detector says nobody is talking.
+  await x.control({ speaking: false });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  t.mock.timers.tick(10000);
+  finish({ status: "idle", reply });
+  await settle();
+  // The answer arrived. Half a second of apparent silence is not enough.
+  t.mock.timers.tick(1500);
+  assert.deepEqual(x.replies(), []);
+  // The user was still talking: the next piece of their sentence lands.
+  x.say("and the morning brief,");
+  t.mock.timers.tick(1900);
+  assert.deepEqual(x.replies(), []);
+  // Only real quiet releases it.
+  t.mock.timers.tick(600);
+  assert.deepEqual(x.replies(), [reply]);
+});
+
+test("the pause before an answer follows the setting, also without an audio signal", async (t) => {
+  for (const [answerDelay, signal] of [
+    [1, false],
+    [3, false],
+    [3, undefined],
+  ]) {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    const reply = "Done.";
+    let finish;
+    const x = await open(
+      t,
+      { runHandler: () => new Promise((resolve) => (finish = resolve)) },
+      { readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay }) },
+    );
+    if (signal !== undefined) await x.control({ speaking: signal });
+    x.say("Run it.");
+    await x.ask("Run the job.");
+    t.mock.timers.tick(10000);
+    finish({ status: "idle", reply });
+    await settle();
+    t.mock.timers.tick(answerDelay * 1000 - 100);
+    assert.deepEqual(x.replies(), [], answerDelay + " " + signal);
+    t.mock.timers.tick(200);
+    await settle();
+    assert.deepEqual(x.replies(), [reply], answerDelay + " " + signal);
+    t.mock.timers.reset();
+  }
 });

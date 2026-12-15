@@ -5,13 +5,18 @@ import { createFakePaseo, createFakeTransport } from "./host.mjs";
 
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
+// Tests that are not about timing run without the pause before an answer.
+const instant = { ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 };
 const agentId = "agent_test_1";
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 async function open(t, options = {}, managerOptions = {}) {
   const host = createFakePaseo({ runHandler: () => new Promise(() => {}), ...options });
   const transport = createFakeTransport();
-  const manager = new VoiceSessionManager(transport.adapter, managerOptions);
+  const manager = new VoiceSessionManager(transport.adapter, {
+    readSettings: async () => instant,
+    ...managerOptions,
+  });
   t.after(() => manager.dispose());
   const { sessionId, owner } = await manager.start(host.api, { agentId, offerSdp: "v=0 synthetic" });
   const ref = { sessionId, owner, agentId };
@@ -414,7 +419,7 @@ test("mode changes keep the answer to an already accepted message", async (t) =>
           finish = resolve;
         }),
     },
-    { readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, syncBrainstormNotes: false }) },
+    { readSettings: async () => ({ ...instant, syncBrainstormNotes: false }) },
   );
   x.say("Run checks");
   await x.ask("Run checks");

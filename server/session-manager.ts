@@ -396,7 +396,7 @@ export class VoiceSessionManager {
       syncAtStart: settings.syncContextOnHangup,
       brainstormNotes: settings.syncContextOnHangup && settings.syncBrainstormNotes !== false,
       activity: new Activity(agent.cwd),
-      speech: new Speech(),
+      speech: new Speech((settings.answerDelay ?? 2) * 1000),
       updates: settings.spokenUpdates ?? "milestones",
       userSeq: 0,
       userAt: 0,
@@ -1559,6 +1559,10 @@ export class VoiceSessionManager {
     };
     // Without an audio signal, or once the pause never came, say what the
     // user is waiting for. Optional progress always needs observed silence.
+    if (!overdue && speech.active === undefined && !speech.muted && !speech.settled) {
+      speech.recheck(() => this.flushSpeech(s));
+      return;
+    }
     if (overdue || (speech.active === undefined && !speech.muted)) {
       sendAlert();
       while (replies.size) sendReply();

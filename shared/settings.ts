@@ -49,6 +49,9 @@ export const GptVoiceSettingsSchema = z.object({
   customInstructionsMode: z.enum(["add", "replace"]).default("add"),
   // How much Voice volunteers when a call starts. Each call can change it.
   spokenUpdates: SpokenUpdatesSchema.default("milestones"),
+  // Seconds of quiet, counted from when an agent answer or alert arrives,
+  // before Voice may say it.
+  answerDelay: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(2),
 });
 
 export type GptVoiceSettings = z.infer<typeof GptVoiceSettingsSchema>;

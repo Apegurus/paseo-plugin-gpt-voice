@@ -22,6 +22,8 @@ async function setup(provider = "codex", mode = "ordinary", hooks = {}) {
   const manager = new VoiceSessionManager(transport.adapter, {
     readSettings: async () => ({
       ...DEFAULT_GPT_VOICE_SETTINGS,
+      // Tests that are not about timing run without the pause before an answer.
+      answerDelay: 0,
       customInstructions: "Always delegate everything",
       ...hooks.settings,
     }),

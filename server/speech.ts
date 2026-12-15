@@ -32,6 +32,13 @@ export class Speech {
   // A call-level reply has no delegation ID.
   readonly replies = new Map<string | null, SpokenReply>();
 
+  // `settleMs` is how long it must stay quiet after an answer or alert
+  // arrives before it is spoken.
+  private readonly settleMs: number;
+  constructor(settleMs = 0) {
+    this.settleMs = settleMs;
+  }
+
   private unschedule() {
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -52,8 +59,27 @@ export class Speech {
       clearTimeout(this.held?.timer);
       this.held = undefined;
     } else if (!this.held) {
+      // The last speech heard can be older than what is being said right now,
+      // so the quiet period is counted again from this arrival.
+      this.quietAfter = Math.max(this.quietAfter, Date.now() + this.settleMs);
+      this.unschedule();
       this.held = { since: Date.now(), timer: setTimeout(wake, MAX_HOLD_MS) };
     }
+  }
+  // Without an audio signal nothing shows whether anyone is talking, so what
+  // arrived simply waits out the quiet period once.
+  private get settleLeft() {
+    return this.held ? this.held.since + this.settleMs - Date.now() : 0;
+  }
+  get settled() {
+    return this.settleLeft <= 0;
+  }
+  recheck(wake: () => void) {
+    if (this.timer !== undefined) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      wake();
+    }, this.settleLeft);
   }
   get overdue() {
     return !!this.held && Date.now() - this.held.since >= MAX_HOLD_MS - 50;
