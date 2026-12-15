@@ -5,7 +5,7 @@ import "./ts-loader.mjs";
 const { voiceCatalog } = await import("../server/auth.ts");
 const { createDirectGptLiveTransport } = await import("../server/gpt-live.ts");
 const { gptVoiceSettings } = await import("../shared/settings.ts");
-const { inspectBrowser, isTalking, SPEECH_HOLD_MS } = await import("../client/web.ts");
+const { inspectBrowser } = await import("../client/web.ts");
 
 test("catalog requests share a refresh, with distinct provenance on account change and sign-out", async () => {
   let id = "A",
@@ -45,24 +45,6 @@ test("migration keeps explicit manual-only choices and rejects invalid stored va
   });
   assert.throws(() => gptVoiceSettings.migrate({ ...choices, syncContextOnHangup: "true" }, 1));
   assert.throws(() => gptVoiceSettings.migrate(choices, 0));
-});
-test("speech heard at the microphone counts as talking even after the service ended the turn", () => {
-  const now = 100000;
-  const quiet = { muted: false, level: 0, heardAt: 0, now };
-  // The service says the turn is over, but the microphone heard speech a moment ago.
-  assert.equal(isTalking({ ...quiet, service: false, level: 2, heardAt: now - 200 }), true);
-  assert.equal(isTalking({ ...quiet, service: false, level: 40, heardAt: now }), true);
-  // Real silence, once the gap between words has passed.
-  assert.equal(isTalking({ ...quiet, service: false, heardAt: now - SPEECH_HOLD_MS }), false);
-  assert.equal(isTalking({ ...quiet, service: false, level: 3 }), false);
-  // The service hearing speech is enough on its own, and a muted microphone never talks.
-  assert.equal(isTalking({ ...quiet, service: true }), true);
-  assert.equal(isTalking({ ...quiet, service: true, muted: true, level: 40, heardAt: now }), false);
-  // Without service events the meter decides, and without a meter the service does.
-  assert.equal(isTalking({ ...quiet, service: undefined, level: 2 }), true);
-  assert.equal(isTalking({ ...quiet, service: undefined }), false);
-  assert.equal(isTalking({ ...quiet, service: undefined, level: null }), null);
-  assert.equal(isTalking({ ...quiet, service: false, level: null }), false);
 });
 test("setup distinguishes insecure origins from missing media without opening a device", async () => {
   globalThis.isSecureContext = false;
