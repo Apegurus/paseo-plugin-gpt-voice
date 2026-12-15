@@ -7,6 +7,8 @@ const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
 // Tests that are not about timing run without the pause before an answer.
 const instant = { ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 };
+// Timing tests run with the saved pause, 2 seconds by default.
+const paused = { readSettings: async () => DEFAULT_GPT_VOICE_SETTINGS };
 const agentId = "agent_test_1";
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -23,6 +25,8 @@ async function open(t, options = {}, managerOptions = {}) {
   const cb = transport.getCallbacks();
   let n = 0;
   const say = (text) => cb.onTranscriptDone("user", text);
+  // The service reports a word it recognised while the user is still talking.
+  const words = (text) => cb.onTranscriptDelta("user", text);
   const ask = async (prompt) => {
     cb.onDelegation({ delegationId: "d" + ++n, prompt });
     await settle();
@@ -33,6 +37,7 @@ async function open(t, options = {}, managerOptions = {}) {
     host,
     transport,
     say,
+    words,
     ask,
     timeline,
     cb,
@@ -148,8 +153,8 @@ test("ordinary Voice relays natural work and questions in either event order", a
     }
   }
 });
-test("ready notices use the complete handoff, wait for reliable silence, and fire once", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("ready notices use the complete handoff, wait for the pause, and fire once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   for (const ending of [
     "Ready for review.",
     "Not ready for review.",
@@ -157,7 +162,7 @@ test("ready notices use the complete handoff, wait for reliable silence, and fir
     "It might be ready for review.",
     "```\nReady for review.\n```",
   ]) {
-    const x = await open(t);
+    const x = await open(t, {}, paused);
     await x.start();
     await x.control({ watch: true, workId: "t" });
     const prefix = "A".repeat(297) + ". ";
@@ -167,14 +172,13 @@ test("ready notices use the complete handoff, wait for reliable silence, and fir
       text: prefix + "Checking. " + "Completed the tests. ".repeat(20) + ending,
     });
     await x.finish();
-    t.mock.timers.tick(600);
+    t.mock.timers.tick(1900);
     assert.equal(x.spoken().length, 0);
     const ready = ending === "Ready for review.";
     assert.equal(x.state().activity.ready, ready, ending);
-    await x.control({ speaking: false });
-    t.mock.timers.tick(500);
+    t.mock.timers.tick(200);
     await x.finish();
-    t.mock.timers.tick(500);
+    t.mock.timers.tick(5000);
     assert.equal(x.spoken().filter((text) => /ready for review/i.test(text)).length, ready ? 1 : 0, ending);
     if (ready) assert.equal(x.state().activity.watching, false);
     await x.manager.stop(x.ref);
@@ -259,7 +263,7 @@ test("a short reconnect preserves outstanding approval alerts but never reads a 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const resolved of [true, false]) {
     const x = await open(t);
-    await x.control({ speaking: false, degraded: true });
+    await x.control({ degraded: true });
     await x.manager.onAgentPermissionRequested(agentId, "a", "edit");
     if (resolved) await x.manager.onAgentPermissionResolved(agentId, "a", "deny");
     t.mock.timers.tick(800);
@@ -296,20 +300,20 @@ test("the wait callback alone can settle a receipt offline without replay, even 
   }
 });
 test("a permission or canceled watch suppresses a pending review announcement", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   for (const cancel of [true, false]) {
-    const x = await open(t);
+    const x = await open(t, {}, paused);
     await x.start();
-    await x.control({ speaking: false, watch: true, workId: "t", updates: "on-demand" });
+    await x.control({ watch: true, workId: "t", updates: "on-demand" });
     x.timeline({ type: "assistant_message", text: "Ready for review." });
     await x.finish();
     if (cancel) await x.control({ watch: false, workId: "t" });
     else await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
-    t.mock.timers.tick(1000);
+    t.mock.timers.tick(5000);
     assert.deepEqual(x.spoken(), []);
     if (!cancel) {
       await x.manager.onAgentPermissionResolved(agentId, "p", "allow");
-      t.mock.timers.tick(500);
+      t.mock.timers.tick(2100);
       assert.equal(x.spoken().length, 1);
     }
     await x.manager.stop(x.ref);
@@ -451,17 +455,20 @@ test("empty final clears an interrupted caption and never reuses prior user spee
 test("interrupt preserves a waiting answer while hang-up discards it without replaying work", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   for (const hangup of [true, false]) {
-    const x = await open(t, {
-      runHandler: () => ({ status: "idle", reply: "Your reservation is tentative." }),
-    });
-    await x.control({ speaking: true });
+    const x = await open(
+      t,
+      { runHandler: () => ({ status: "idle", reply: "Your reservation is tentative." }) },
+      paused,
+    );
     x.say("Check my reservation");
     await x.ask("Check my reservation");
+    t.mock.timers.tick(1500);
     if (hangup) await x.manager.stop(x.ref);
-    else await x.control({ interrupt: true, speaking: false });
-    t.mock.timers.tick(500);
+    else await x.control({ interrupt: true });
+    // Interrupt takes the floor like a spoken word. The pause starts again.
+    t.mock.timers.tick(1900);
     assert.deepEqual(x.replies(), []);
-    t.mock.timers.tick(4500);
+    t.mock.timers.tick(200);
     assert.deepEqual(x.replies(), hangup ? [] : ["Your reservation is tentative."]);
     assert.equal(x.host.runCalls.length, 1);
     assert.equal((await x.history()).receipt.operations[0].execution, "completed");
@@ -490,7 +497,7 @@ test("the initiative slider controls suggestions and groups progress without res
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const x = await open(t);
   await x.start();
-  await x.control({ speaking: false, updates: "on-demand" });
+  await x.control({ updates: "on-demand" });
   const step = (text) => x.timeline({ type: "todo", items: [{ text, status: "in_progress" }] });
   step("Gathering sources");
   t.mock.timers.tick(5000);
@@ -573,33 +580,44 @@ test("a final answer fulfills its review watch before the first quiet media samp
   await settle();
   assert.deepEqual(x.replies(), [reply]);
   assert.equal(x.state().activity.watching, false);
-  await x.control({ speaking: false });
   t.mock.timers.tick(6000);
   assert.deepEqual(x.spoken(), []);
 });
 
-test("finishing one speaker's turn never renews the other speaker's abandoned caption", async (t) => {
+test("Voice's own unfinished caption neither delays an answer nor reaches the notes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  for (const age of [6500, 10000]) {
-    const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The earlier train." }) });
-    await x.control({ speaking: false });
-    x.cb.onTranscriptDelta("assistant", "Orphaned caption");
-    t.mock.timers.tick(age);
-    x.cb.onTranscriptDelta("user", "Compare");
-    x.say("Compare trains");
-    await x.ask("Compare trains");
-    t.mock.timers.tick(1250);
-    assert.deepEqual(x.replies(), []);
-    if (age < 8000) {
-      t.mock.timers.tick(250); // The first speaker's original deadline.
-      assert.deepEqual(x.replies(), []);
-      t.mock.timers.tick(450); // Check for quiet audio.
-    } else t.mock.timers.tick(50);
-    assert.deepEqual(x.replies(), ["The earlier train."]);
-    const { receipt } = await x.manager.stop(x.ref);
-    assert.equal(receipt.call.incomplete, true);
-    assert.doesNotMatch(x.host.sentMessages[0].text, /Orphaned caption/);
-  }
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The earlier train." }) }, paused);
+  x.cb.onTranscriptDelta("assistant", "Orphaned caption");
+  t.mock.timers.tick(6500);
+  x.words("Compare");
+  x.say("Compare trains");
+  await x.ask("Compare trains");
+  // Voice keeps captioning. Only the user's words hold the answer back.
+  t.mock.timers.tick(1000);
+  x.cb.onTranscriptDelta("assistant", " still going");
+  t.mock.timers.tick(900);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(x.replies(), ["The earlier train."]);
+  const { receipt } = await x.manager.stop(x.ref);
+  assert.equal(receipt.call.incomplete, true);
+  assert.doesNotMatch(x.host.sentMessages[0].text, /Orphaned caption/);
+});
+
+test("an alert that joins a waiting progress notice gets its own full pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t, {}, paused);
+  await x.start();
+  x.timeline({ type: "todo", items: [{ text: "Comparing dates", status: "in_progress" }] });
+  t.mock.timers.tick(1900);
+  assert.deepEqual(x.spoken(), []);
+  await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+  t.mock.timers.tick(1900);
+  assert.deepEqual(x.spoken(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
+  t.mock.timers.tick(20000);
+  assert.equal(x.spoken().length, 1);
 });
 
 test("specific follow-ups reach both ongoing work and an idle chat with prior agent answers", async (t) => {
@@ -641,12 +659,16 @@ test("specific follow-ups reach both ongoing work and an idle chat with prior ag
 test("a reply arriving mid-conversation reaches Voice once, only at the pause", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   let finish;
-  const x = await open(t, {
-    runHandler: () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  });
+  const x = await open(
+    t,
+    {
+      runHandler: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    },
+    paused,
+  );
   const request = "Check the reservation and tell me the price.";
   const reply = "The confirmed price for the family plan is 42 euros.";
   const background = () =>
@@ -658,7 +680,6 @@ test("a reply arriving mid-conversation reaches Voice once, only at the pause", 
   x.say(request);
   await x.ask(request);
   x.say("While we wait, recap the agenda.");
-  await x.control({ speaking: true });
   x.cb.onTranscriptDelta("assistant", "Today's agenda");
   finish({ status: "idle", reply });
   await settle();
@@ -669,9 +690,11 @@ test("a reply arriving mid-conversation reaches Voice once, only at the pause", 
   assert.doesNotMatch(background(), /42 euros|Check the reservation|Requested task/);
 
   x.cb.onTranscriptDone("assistant", "Today's agenda starts with lunch.");
-  await x.control({ speaking: false });
+  // The user answers Voice. The reply keeps waiting on their words.
+  x.words("Thanks, and");
   t.mock.timers.tick(1400);
   await x.finish(x.state().activity.id);
+  assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(4000);
   await settle();
   assert.deepEqual(x.replies(), [reply]);
@@ -691,7 +714,6 @@ test("chat refresh separates live handoffs by identity even before the completio
   const row = x.host.rows.find((r) => r.item.type === "user_message");
   row.item.clientMessageId = row.item.messageId;
   row.item.messageId = "host-id";
-  await x.control({ speaking: true });
   x.timeline({ type: "assistant_message", text: reply }, turn);
   x.timeline({ type: "user_message", text: request, messageId: "typed" }, "other");
   x.timeline({ type: "assistant_message", text: "The typed answer." }, "other");
@@ -702,7 +724,6 @@ test("chat refresh separates live handoffs by identity even before the completio
   assert.deepEqual(updates(), [request, "The typed answer."]);
   assert.doesNotMatch(JSON.stringify(x.transport.sessionContexts), /annual option/);
   await x.finish(turn);
-  await x.control({ speaking: false });
   t.mock.timers.tick(1500);
   await settle();
   assert.deepEqual(x.replies(), [reply]);
@@ -760,7 +781,6 @@ for (const mode of ["normal", "watch"]) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     const ack = Promise.withResolvers();
     const x = await open(t, { send: () => ack.promise });
-    await x.control({ speaking: false });
     const request = "Compare the offers.";
     const reply = "The annual option saves €40. Ready for review.";
     x.say(request);
@@ -792,7 +812,6 @@ test("a pending result does not silence unrelated typed work", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const ack = Promise.withResolvers();
   const x = await open(t, { send: () => ack.promise });
-  await x.control({ speaking: false });
   x.say("Compare the offers.");
   await x.ask("Compare the offers.");
   const { text, options } = x.host.runCalls[0];

@@ -196,7 +196,6 @@ export const voiceControlRpc = defineRpc({
     workId: z.string().optional(),
     renew: z.boolean().optional(),
     watch: z.boolean().optional(),
-    speaking: z.boolean().nullable().optional(),
     playback: z.boolean().optional(),
     degraded: z.boolean().optional(),
     updates: z.enum(["on-demand", "important", "milestones", "detailed"]).optional(),

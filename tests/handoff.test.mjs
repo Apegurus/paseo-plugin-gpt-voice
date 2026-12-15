@@ -8,6 +8,8 @@ const { scrubVoiceText } = await import("../server/context.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
 // Tests that are not about timing run without the pause before an answer.
 const instant = { ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 };
+// Timing tests run with the saved pause, 2 seconds by default.
+const paused = { readSettings: async () => DEFAULT_GPT_VOICE_SETTINGS };
 // The option that adds Brainstorm to the end-of-call notes, switched off.
 const brainstormPrivate = {
   readSettings: async () => ({ ...instant, syncBrainstormNotes: false }),
@@ -36,6 +38,8 @@ async function open(t, options = {}, managerOptions = {}) {
     cb,
     ref,
     say: (text) => cb.onTranscriptDone("user", text),
+    // The service reports a word it recognised while the user is still talking.
+    words: (text) => cb.onTranscriptDelta("user", text),
     voice: (text) => cb.onTranscriptDone("assistant", text),
     ask: async (prompt) => {
       cb.onDelegation({ delegationId: "d" + ++n, prompt });
@@ -214,18 +218,21 @@ test("every call that was live hands over its notes, including one that dropped"
   }
 });
 
-test("an answer waits for a pause but never longer than the ceiling", async (t) => {
+test("an answer waits for as long as the user's words keep arriving", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const reply = "The fare is 42 euros. Should I book it?";
-  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
-  await x.control({ speaking: true });
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) }, paused);
   x.say("Check the fare.");
   await x.ask("Check the fare to Lisbon.");
-  t.mock.timers.tick(6000);
+  // A long thought with a word every second and a half. No ceiling cuts in.
+  for (let i = 0; i < 20; i++) {
+    x.words(" and another thing");
+    t.mock.timers.tick(1500);
+  }
   assert.deepEqual(x.replies(), []);
-  // Nobody stopped talking and the caption never finished.
-  x.cb.onTranscriptDelta("user", "and another thing");
-  t.mock.timers.tick(1100);
+  t.mock.timers.tick(400);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
   assert.deepEqual(x.replies(), [reply]);
   assert.match(
     x.transport.delegationContexts.filter((c) => c.channel === "commentary").at(-1).text,
@@ -235,16 +242,19 @@ test("an answer waits for a pause but never longer than the ceiling", async (t) 
   assert.deepEqual(x.replies(), [reply]);
 });
 
-test("a permission alert is spoken without an audio signal and through continuous speech", async (t) => {
+test("a permission alert waits for the same pause as an answer", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  for (const speaking of [undefined, true]) {
-    const x = await open(t);
-    if (speaking) await x.control({ speaking });
+  for (const talking of [false, true]) {
+    const x = await open(t, {}, paused);
     await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
-    if (speaking) {
-      assert.deepEqual(x.spoken(), []);
-      t.mock.timers.tick(7100);
-    }
+    if (talking)
+      for (let i = 0; i < 10; i++) {
+        x.words(" still talking");
+        t.mock.timers.tick(1500);
+      }
+    else t.mock.timers.tick(1900);
+    assert.deepEqual(x.spoken(), []);
+    t.mock.timers.tick(600);
     assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
     t.mock.timers.tick(20000);
     assert.equal(x.spoken().length, 1);
@@ -491,7 +501,6 @@ test("without turn identities, the spoken answer is not repeated in background u
     runHandler: () => new Promise(() => {}),
     waitHandler: () => new Promise(() => {}),
   });
-  await x.control({ speaking: true });
   x.say("Check the fare.");
   await x.ask("Check the fare to Lisbon.");
   x.timeline({ type: "assistant_message", text: "Looking it up." }, undefined);
@@ -608,14 +617,17 @@ test("one spoken approval sends nothing, however the next request is worded or t
 test("an answer is kept while the browser blocks playback", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const reply = "The fare is 42 euros.";
-  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
-  await x.control({ speaking: true, playback: false });
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) }, paused);
+  await x.control({ playback: false });
   x.say("Check the fare.");
   await x.ask("Check the fare to Lisbon.");
   t.mock.timers.tick(20000);
   assert.deepEqual(x.replies(), []);
-  await x.control({ speaking: false, playback: true });
-  t.mock.timers.tick(2000);
+  // Playback is back. The pause is counted from here.
+  await x.control({ playback: true });
+  t.mock.timers.tick(1900);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
   assert.deepEqual(x.replies(), [reply]);
 });
 
@@ -730,40 +742,30 @@ test("a call starts at the saved spoken-update level and uses the saved prompt m
   assert.doesNotMatch(instructions, /Hand off to the agent whenever/);
 });
 
-test("an answer waits for quiet counted from its own arrival, and anything said meanwhile keeps it waiting", async (t) => {
+test("an answer waits for quiet counted from its own arrival and from the user's last word", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const reply = "The fare is 42 euros.";
   let finish;
-  const x = await open(
-    t,
-    { runHandler: () => new Promise((resolve) => (finish = resolve)) },
-    { readSettings: async () => DEFAULT_GPT_VOICE_SETTINGS },
-  );
-  // The plugin last heard speech long ago. Its detector says nobody is talking.
-  await x.control({ speaking: false });
+  const x = await open(t, { runHandler: () => new Promise((resolve) => (finish = resolve)) }, paused);
   x.say("Check the fare.");
   await x.ask("Check the fare to Lisbon.");
+  // Nothing was heard for a long time. The user may have just begun a
+  // sentence whose first word has not been reported yet.
   t.mock.timers.tick(10000);
   finish({ status: "idle", reply });
   await settle();
-  // The answer arrived. Half a second of apparent silence is not enough.
   t.mock.timers.tick(1500);
   assert.deepEqual(x.replies(), []);
-  // The user was still talking: the next piece of their sentence lands.
-  x.say("and the morning brief,");
+  // They had: the first words of the sentence land.
+  x.words("and the morning brief,");
   t.mock.timers.tick(1900);
   assert.deepEqual(x.replies(), []);
-  // Only real quiet releases it.
-  t.mock.timers.tick(600);
+  t.mock.timers.tick(200);
   assert.deepEqual(x.replies(), [reply]);
 });
 
-test("the pause before an answer follows the setting, also without an audio signal", async (t) => {
-  for (const [answerDelay, signal] of [
-    [1, false],
-    [3, false],
-    [3, undefined],
-  ]) {
+test("the pause before an answer follows the setting", async (t) => {
+  for (const answerDelay of [2, 4]) {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     const reply = "Done.";
     let finish;
@@ -772,17 +774,16 @@ test("the pause before an answer follows the setting, also without an audio sign
       { runHandler: () => new Promise((resolve) => (finish = resolve)) },
       { readSettings: async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay }) },
     );
-    if (signal !== undefined) await x.control({ speaking: signal });
     x.say("Run it.");
     await x.ask("Run the job.");
     t.mock.timers.tick(10000);
     finish({ status: "idle", reply });
     await settle();
     t.mock.timers.tick(answerDelay * 1000 - 100);
-    assert.deepEqual(x.replies(), [], answerDelay + " " + signal);
+    assert.deepEqual(x.replies(), [], String(answerDelay));
     t.mock.timers.tick(200);
     await settle();
-    assert.deepEqual(x.replies(), [reply], answerDelay + " " + signal);
+    assert.deepEqual(x.replies(), [reply], String(answerDelay));
     t.mock.timers.reset();
   }
 });

@@ -13,118 +13,68 @@ export function deliverReply(transport: VoiceTransportSession, id: string, reply
   transport.sendDelegationContext(id, "speakable", reply.text);
 }
 
-// An answer or a permission alert waits for a pause, but never longer than this.
-export const MAX_HOLD_MS = 7000;
-
-// One clock per call. Media activity and unfinished captions both interrupt
-// the pause. Repeated host snapshots must never push a quiet deadline out.
+// One rule for everything Voice is asked to say. The service reports the
+// user's speech only as recognised words, about two seconds after they are
+// spoken, so the quiet is counted from the latest of two moments: the last
+// word heard and the arrival of what is waiting.
 export class Speech {
-  active?: boolean;
-  // Playback is blocked. The ceiling on waiting does not run meanwhile.
+  // The browser cannot play audio. Nothing is handed over meanwhile.
   muted = false;
   private timer?: ReturnType<typeof setTimeout>;
-  private held?: { since: number; timer: ReturnType<typeof setTimeout> };
-  private captionTimers = new Map<"user" | "assistant", ReturnType<typeof setTimeout>>();
-  private quietAfter = 0;
+  private heardAt = 0;
+  private since?: number;
+  private urgent = false;
   private lastProgress?: number;
   private seen = new Set<string>();
   private notice?: { message: string; important: boolean };
   // A call-level reply has no delegation ID.
   readonly replies = new Map<string | null, SpokenReply>();
 
-  // `settleMs` is how long it must stay quiet after an answer or alert
-  // arrives before it is spoken.
-  private readonly settleMs: number;
-  constructor(settleMs = 0) {
-    this.settleMs = settleMs;
+  private readonly quietMs: number;
+  constructor(quietMs = 0) {
+    this.quietMs = quietMs;
   }
 
-  private unschedule() {
+  // The user said a word, or took the floor with Interrupt.
+  heard() {
+    this.heardAt = Date.now();
+  }
+  // Calls `say` once it has been quiet long enough. An answer or alert that
+  // joins an optional notice already waiting starts the count again.
+  wait(waiting: boolean, urgent: boolean, say: () => void) {
     clearTimeout(this.timer);
     this.timer = undefined;
-  }
-  signal(active: boolean | undefined) {
-    if (active === this.active) return;
-    if (this.active) this.quietAfter = Math.max(this.quietAfter, Date.now() + 1300);
-    this.active = active;
-    this.unschedule();
-  }
-  get captionPending() {
-    return this.captionTimers.size > 0;
-  }
-  // Start one deadline for whatever is waiting to be said. Continuous speech
-  // or a missing end-of-speech signal can delay it, never swallow it.
-  hold(waiting: boolean, wake: () => void) {
-    if (!waiting) {
-      clearTimeout(this.held?.timer);
-      this.held = undefined;
-    } else if (!this.held) {
-      // The last speech heard can be older than what is being said right now,
-      // so the quiet period is counted again from this arrival.
-      this.quietAfter = Math.max(this.quietAfter, Date.now() + this.settleMs);
-      this.unschedule();
-      this.held = { since: Date.now(), timer: setTimeout(wake, MAX_HOLD_MS) };
-    }
-  }
-  // Without an audio signal nothing shows whether anyone is talking, so what
-  // arrived simply waits out the quiet period once.
-  private get settleLeft() {
-    return this.held ? this.held.since + this.settleMs - Date.now() : 0;
-  }
-  get settled() {
-    return this.settleLeft <= 0;
-  }
-  recheck(wake: () => void) {
-    if (this.timer !== undefined) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      wake();
-    }, this.settleLeft);
-  }
-  get overdue() {
-    return !!this.held && Date.now() - this.held.since >= MAX_HOLD_MS - 50;
-  }
-  caption(role: "user" | "assistant", wake: () => void, text?: string) {
-    this.unschedule();
-    clearTimeout(this.captionTimers.get(role));
-    this.captionTimers.delete(role);
-    // Expire only this speaker's hold. The incomplete transcript still
-    // belongs to the journal and must retain its privacy restrictions.
-    if (text === undefined) {
-      this.captionTimers.set(
-        role,
-        setTimeout(() => {
-          this.captionTimers.delete(role);
-          if (!this.captionPending) wake();
-        }, 8000),
-      );
+    if (this.muted || !waiting) {
+      this.since = undefined;
+      this.urgent = false;
       return;
     }
-    // Give a hesitation or unfinished clause more room than a sentence.
-    const unfinished = /(?:[,，…]|\.\.\.|\b(?:um|uh|este|eh|pero|porque|and|but))\s*$/iu.test(text);
-    // A late caption from the other speaker must not shorten that pause.
-    this.quietAfter = Math.max(this.quietAfter, Date.now() + (unfinished ? 2400 : 1300));
+    if (this.since === undefined || (urgent && !this.urgent)) this.since = Date.now();
+    this.urgent = urgent;
+    const left = Math.max(this.since, this.heardAt) + this.quietMs - Date.now();
+    if (left > 0) {
+      this.timer = setTimeout(() => this.wait(true, urgent, say), left);
+      return;
+    }
+    this.since = undefined;
+    this.urgent = false;
+    say();
   }
   clearProgress(newTurn = false) {
     this.notice = undefined;
     if (newTurn) this.seen.clear();
   }
   interrupt() {
-    this.unschedule();
     this.clearProgress();
-    // Interrupt stops current playback. An answer still waiting for its
-    // first opportunity to speak belongs to a different response.
-    this.quietAfter = Math.max(this.quietAfter, Date.now() + 1300);
+    this.heard();
   }
   close() {
-    this.interrupt();
-    this.hold(false, () => {});
-    for (const timer of this.captionTimers.values()) clearTimeout(timer);
-    this.captionTimers.clear();
+    this.wait(false, false, () => {});
+    this.clearProgress();
     this.replies.clear();
   }
   progress(message: string, important: boolean, level: VoiceSessionSnapshot["updates"]) {
-    if (this.active === undefined || level === "on-demand" || (!important && level === "important")) return;
+    if (level === "on-demand" || (!important && level === "important")) return;
     if (!important && level !== "detailed") {
       // Raw command starts, reads and repeated invocations are not milestones.
       if (
@@ -137,8 +87,8 @@ export class Speech {
     if (this.seen.has(message) || (this.notice?.important && !important)) return;
     this.notice = { message, important };
   }
-  get queued() {
-    return !!this.notice || this.replies.size > 0;
+  get noticed() {
+    return !!this.notice;
   }
   takeProgress(level: VoiceSessionSnapshot["updates"], concise: boolean) {
     const notice = this.notice;
@@ -150,20 +100,5 @@ export class Speech {
     this.seen.add(notice.message);
     this.lastProgress = now;
     return fact(notice.message, concise ? 75 : 165);
-  }
-  schedule(emit: () => void) {
-    if (this.timer !== undefined || this.active !== false) return;
-    this.timer = setTimeout(
-      () => {
-        this.timer = undefined;
-        emit();
-      },
-      Math.max(450, this.quietAfter - Date.now()),
-    );
-  }
-  emitted() {
-    this.unschedule();
-    this.quietAfter = Date.now() + 1800;
-    this.clearProgress();
   }
 }

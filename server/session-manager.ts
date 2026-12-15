@@ -482,7 +482,11 @@ export class VoiceSessionManager {
     if (this.session !== s || s.status !== "live") return;
     const first = !s.captions.has(role);
     s.captions.add(role);
-    s.speech.caption(role, () => this.flushSpeech(s));
+    if (role === "user") {
+      s.speech.heard();
+      // Someone started talking. Voice may be asked about the work next.
+      if (first) this.inform(s, true);
+    }
     // Speech that starts in Brainstorm stays private, even if the mode
     // changes before the sentence ends or before its transcript begins.
     if (s.mode !== "ordinary" || (first && Date.now() < s.privateUntil)) s.privateCaptions.add(role);
@@ -503,8 +507,6 @@ export class VoiceSessionManager {
     const tail = !s.captions.has(role) && Date.now() < s.privateUntil;
     const privateCaption = s.privateCaptions.delete(role) || tail;
     s.captions.delete(role);
-    s.speech.caption(role, () => this.flushSpeech(s), text);
-    this.flushSpeech(s);
     if (s.liveCaptionRole === role) {
       s.liveCaptionText = "";
       s.liveCaptionRole = null;
@@ -1276,21 +1278,14 @@ export class VoiceSessionManager {
       degraded?: boolean;
       permissionId?: string;
       watch?: boolean;
-      speaking?: boolean | null;
       playback?: boolean;
     },
   ) {
     const s = this.assertOwner(input);
     if (s.status !== "live") throw new Error("Voice is closing.");
     if (input.renew) this.renew(s);
-    // While the browser blocks playback nobody can hear Voice. Answers wait.
+    // While the browser blocks playback nobody can hear Voice. Everything waits.
     if (input.playback !== undefined) s.speech.muted = !input.playback;
-    if (input.speaking !== undefined) {
-      const was = s.speech.active;
-      s.speech.signal(input.speaking ?? undefined);
-      // Someone started talking. Voice may be asked about the work next.
-      if (input.speaking && !was) this.inform(s, true);
-    }
     if (input.mode && input.mode !== s.mode) {
       // A sentence that is open across a mode change may hold Brainstorm speech.
       for (const role of s.captions) s.privateCaptions.add(role);
@@ -1526,14 +1521,8 @@ export class VoiceSessionManager {
     const alert = () =>
       s.updates !== "on-demand" &&
       [...s.pendingPermissions.keys()].some((id) => !s.announcedPermissions.has(id));
-    // Answers and permission alerts wait for a pause, up to a ceiling.
-    speech.hold(!speech.muted && (replies.size > 0 || alert()), () => this.flushSpeech(s));
-    const overdue = speech.overdue;
-    if (!overdue && (speech.captionPending || speech.active)) return;
     const ready = () =>
       s.activity.readiness(s.pendingPermissions.size) && !this.awaitingAcceptance(s, s.activity.state.id);
-    if (!speech.queued && !ready() && !alert()) return;
-
     const sendReply = () => {
       for (const [id, entry] of replies) {
         replies.delete(id);
@@ -1557,34 +1546,23 @@ export class VoiceSessionManager {
       s.transport!.sendSessionContext("speakable", "Permission required. Review the request in Paseo.");
       return true;
     };
-    // Without an audio signal, or once the pause never came, say what the
-    // user is waiting for. Optional progress always needs observed silence.
-    if (!overdue && speech.active === undefined && !speech.muted && !speech.settled) {
-      speech.recheck(() => this.flushSpeech(s));
-      return;
-    }
-    if (overdue || (speech.active === undefined && !speech.muted)) {
-      sendAlert();
-      while (replies.size) sendReply();
-      speech.hold(false, () => {});
-      // Leave the usual gap before any optional notice follows.
-      if (overdue) speech.emitted();
-      return;
-    }
-    speech.schedule(() => {
-      if (!this.live(s) || !s.transport || s.speech.captionPending || speech.active !== false) return;
+    const urgent = replies.size > 0 || alert();
+    speech.wait(urgent || speech.noticed || ready(), urgent, () => {
+      if (!this.live(s) || !s.transport) return;
       if (sendAlert() || sendReply()) {
         // An alert or a final answer supersedes stale progress.
+        speech.clearProgress();
       } else if (ready()) {
         s.activity.announced();
         s.transport.sendSessionContext("speakable", "The work is ready for review.");
+        speech.clearProgress();
         this.update(s);
       } else {
         const message = speech.takeProgress(s.updates, s.concise);
         if (!message) return;
         s.transport.sendSessionContext("speakable", message);
       }
-      speech.emitted();
+      // Whatever is still waiting gets its own pause.
       this.flushSpeech(s);
     });
   }

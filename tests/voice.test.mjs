@@ -64,6 +64,9 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructionsMode, "add");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.spokenUpdates, "milestones");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.answerDelay, 2);
+    // A 1 saved by an earlier build is shorter than the service's own delay.
+    assert.equal(GptVoiceSettingsSchema.parse({ answerDelay: 1 }).answerDelay, 2);
+    assert.equal(GptVoiceSettingsSchema.parse({ answerDelay: 4 }).answerDelay, 4);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.recentTokenBudget, 2500);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.activeTurnBehavior, "queue");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructions, "");

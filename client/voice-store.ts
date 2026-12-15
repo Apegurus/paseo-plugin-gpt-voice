@@ -53,7 +53,6 @@ export class VoiceClientStore {
   private client?: PluginClientContext;
   private owner: Owner | null = null;
   private release?: () => void;
-  private speaking?: boolean | null;
   private heartbeat?: ReturnType<typeof setInterval>;
   private expires = 0;
   private captionTimer?: ReturnType<typeof setTimeout>;
@@ -96,12 +95,7 @@ export class VoiceClientStore {
   async changeDevice(patch: Partial<Devices>) {
     await this.peer?.changeDevice(patch);
   }
-  private sendSignal(update: {
-    interrupt?: boolean;
-    speaking?: boolean | null;
-    degraded?: boolean;
-    playback?: boolean;
-  }) {
+  private sendSignal(update: { interrupt?: boolean; degraded?: boolean; playback?: boolean }) {
     if (this.owner && this.client)
       void this.client.rpc(voiceControlRpc, { ...this.owner, ...update }).catch(() => {});
   }
@@ -185,7 +179,6 @@ export class VoiceClientStore {
           renew: true,
           degraded: !!this.media?.reconnectUntil,
           playback: !this.media?.blocked,
-          speaking: this.speaking,
         })
         .then((snapshot) => {
           if (this.owner !== ref || id !== attempt) return;
@@ -563,12 +556,6 @@ export class VoiceClientStore {
         onMedia: (status) => {
           if (isCurrentAttempt()) this.setMedia(status);
         },
-        onSpeech: (speaking) => {
-          if (isCurrentAttempt()) {
-            this.speaking = speaking;
-            this.sendSignal({ speaking });
-          }
-        },
         signal: abort.signal,
         onFailure: (message) => {
           if (this.activeAttemptId !== myAttempt) return;
@@ -736,7 +723,6 @@ export class VoiceClientStore {
     clearTimeout(this.bootTimer);
     clearTimeout(this.deadline);
     this.setMedia(null);
-    this.speaking = undefined;
     this.owner = null;
     this.release?.();
     this.release = undefined;

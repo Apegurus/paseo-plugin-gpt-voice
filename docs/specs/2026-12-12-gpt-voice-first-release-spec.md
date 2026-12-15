@@ -11,7 +11,7 @@ This correction supersedes every requirement below that pairs a delegation with 
 - The voice service decides when to involve the agent and writes the request. Send it immediately with recent Voice-mode discussion as context. Wait at most 1.5 seconds for the transcript of the triggering words. Tell Voice every time a request is not sent.
 - Brainstorm blocks requests. Its discussion joins the end-of-call notes unless “Include Brainstorm in the notes” is off (owner decision of 14 December 2026, default on, superseding the earlier exclusion). With that option off, Brainstorm is the only privacy control. A pending permission blocks only a spoken approval.
 - Send the end-of-call notes whenever a live call ends, except for an archived conversation, an unready host or disabled sync. Present the user's statements as their decisions and preferences.
-- Hold an answer or a permission alert for a pause for at most seven seconds. Throttle routine status blocks to meaningful changes, the start of speech and a 30-second interval.
+- Hold anything Voice is asked to say until no word from the user has been recognised for the set pause, counted no earlier than its arrival, with no ceiling. Throttle routine status blocks to meaningful changes, the start of speech and a 30-second interval.
 
 ## Owner update · 14 December 2026
 

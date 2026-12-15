@@ -327,7 +327,6 @@ export async function createWebVoicePeer(options: {
   onFailure(message: string): void;
   initialMuted?: boolean;
   onMedia?(status: MediaStatus): void;
-  onSpeech?(speaking: boolean | null): void;
 }): Promise<WebVoicePeer> {
   if (!isWebVoiceSupported())
     throw new Error("Use Paseo desktop or an HTTPS browser with WebRTC and microphone support.");
@@ -342,37 +341,12 @@ export async function createWebVoicePeer(options: {
   let closed = false,
     muted = !!options.initialMuted,
     blocked = false,
-    playbackReady = false,
     lost = false,
     outputFallback = false,
     thinking = false;
   let suspended = 0,
     disconnected = 0,
     changing = false;
-  let inputSpeech: boolean | undefined,
-    measuredInput: number | null = null,
-    outputSpeech: boolean | null = null,
-    combined: boolean | null | undefined;
-  function reportSpeech() {
-    if (closed || disconnected || suspended || peer.connectionState !== "connected") {
-      combined = undefined;
-      return;
-    }
-    // Some peers don't send speech events. A disabled mic or a quiet,
-    // running analyser can establish silence without a first utterance.
-    const talking = muted ? false : (inputSpeech ?? (measuredInput === null ? null : measuredInput > 1));
-    // Unknown levels permit requested replies but never proactive prompts.
-    // Thinking can mean the service is waiting for our reply, not playback.
-    const active =
-      !remote || !playbackReady || blocked || outputSpeech || talking
-        ? true
-        : outputSpeech === null || talking === null
-          ? null
-          : false;
-    if (active === combined) return;
-    combined = active;
-    options.onSpeech?.(active);
-  }
   const gate = createPlaybackGate((enabled) => {
     audio.muted = !enabled;
     remote?.getAudioTracks().forEach((t) => {
@@ -390,11 +364,8 @@ export async function createWebVoicePeer(options: {
       return;
     }
     const playing = blocked || audio.muted || audio.paused ? 0 : (output?.level() ?? null);
-    measuredInput = muted || lost || disconnected || suspended ? 0 : (input?.level() ?? null);
-    outputSpeech = playing === null ? null : playing > 1;
-    reportSpeech();
     options.onMedia?.({
-      input: measuredInput,
+      input: muted || lost || disconnected || suspended ? 0 : (input?.level() ?? null),
       output: playing,
       state: peer.connectionState || "unavailable",
       blocked,
@@ -433,9 +404,7 @@ export async function createWebVoicePeer(options: {
     try {
       await audio.play();
       blocked = false;
-      playbackReady = true;
     } catch {
-      playbackReady = false;
       blocked = true;
     }
     status();
@@ -446,14 +415,6 @@ export async function createWebVoicePeer(options: {
     try {
       const msg = JSON.parse(data);
       gate.receiveEvent(msg);
-      if (["input_audio_buffer.speech_started", "speech_started"].includes(msg.type)) {
-        inputSpeech = true;
-        reportSpeech();
-      }
-      if (["input_audio_buffer.speech_stopped", "speech_stopped"].includes(msg.type)) {
-        inputSpeech = false;
-        reportSpeech();
-      }
       if (msg.type === "response.created") thinking = true;
       if (
         [
@@ -469,7 +430,6 @@ export async function createWebVoicePeer(options: {
   };
   peer.ontrack = (event) => {
     if (closed) return;
-    playbackReady = false;
     remote = event.streams[0] ?? new browser.MediaStream([event.track]);
     event.track.enabled = gate.isOutputEnabled();
     audio.srcObject = remote;
@@ -481,7 +441,6 @@ export async function createWebVoicePeer(options: {
     if (closed) return;
     const state = peer.connectionState;
     if (state === "disconnected" && !disconnected) disconnected = Date.now() + 10000;
-    if (disconnected) inputSpeech = undefined;
     if (state === "connected" && Date.now() < disconnected) disconnected = 0;
     if (state === "failed" || state === "closed") {
       fail("Connection lost. Review and start a replacement call.");
@@ -511,12 +470,10 @@ export async function createWebVoicePeer(options: {
           release(stream);
           input?.close();
           stream = next;
-          inputSpeech = undefined;
           input = meter(next);
           track.onended = () => {
             if (!closed) {
               muted = true;
-              inputSpeech = undefined;
               lost = true;
               enable();
               status();
@@ -574,7 +531,6 @@ export async function createWebVoicePeer(options: {
       changeDevice,
       suspend(until) {
         suspended = until;
-        inputSpeech = undefined;
         enable();
         status();
       },
@@ -584,7 +540,6 @@ export async function createWebVoicePeer(options: {
       },
       setMuted(next) {
         muted = lost || next;
-        if (muted) inputSpeech = undefined;
         enable();
         status();
       },

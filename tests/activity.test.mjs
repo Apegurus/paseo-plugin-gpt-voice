@@ -120,10 +120,9 @@ for (const provider of ["codex", "claude", "antigravity", "omp"]) {
 }
 
 test("Voice gets grounded facts for live questions, one review notice after silence and no raw tool data", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const x = await setup();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await setup("codex", "ordinary", { settings: { answerDelay: 2 } });
   await x.start();
-  await x.control({ speaking: true });
   x.timeline({ type: "reasoning", text: "PRIVATE REASONING" });
   x.timeline(tool("r", { type: "read", filePath: "src/base.ts", content: "PRIVATE CONTENT" }));
   x.timeline(tool("e", { type: "edit", filePath: "src/call.ts", newString: "PRIVATE EDIT" }));
@@ -155,10 +154,10 @@ test("Voice gets grounded facts for live questions, one review notice after sile
   assert.equal(x.state().activity.ready, true);
   const notices = () => x.transport.sessionContexts.filter((c) => c.channel === "speakable");
   assert.equal(notices().length, 0);
-  await x.control({ speaking: false });
-  t.mock.timers.tick(500);
+  x.cb.onTranscriptDelta("user", "So then");
+  t.mock.timers.tick(1900);
   assert.equal(notices().length, 0, "a breath while thinking is not a conversational break");
-  t.mock.timers.tick(900);
+  t.mock.timers.tick(200);
   assert.equal(notices().length, 1);
   assert.match(notices()[0].text, /ready for review/);
   assert.doesNotMatch(
@@ -168,7 +167,7 @@ test("Voice gets grounded facts for live questions, one review notice after sile
   assert.equal(x.sent.length, 0);
   await x.manager.stop(x.ref);
 });
-test("missing speech information, cancellation and unconfirmed handoffs stay quiet", async () => {
+test("cancellation and unconfirmed handoffs never announce a review", async () => {
   for (const ending of ["Not ready for review.", "Tests passed.", "Ready for review?"]) {
     const x = await setup();
     await x.start();
@@ -176,7 +175,10 @@ test("missing speech information, cancellation and unconfirmed handoffs stay qui
     x.timeline({ type: "assistant_message", text: ending });
     await x.manager.onAgentTurnEnded(agentId, "completed", "w1");
     assert.equal(x.state().activity.ready, false);
-    assert.equal(x.transport.sessionContexts.filter((c) => c.channel === "speakable").length, 0);
+    assert.deepEqual(
+      x.transport.sessionContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
+      ["Turn completed"],
+    );
     await x.start("w2");
     assert.equal(x.state().activity.watching, false);
     x.host.event({ type: "rewind" });
@@ -252,7 +254,7 @@ for (const missing of ["gap", "staleCursor", "error", "identity"]) {
       page: () => (flag && missing !== "identity" ? { [missing]: true } : {}),
     });
     await x.start();
-    await x.control({ watch: true, workId: "w1", speaking: false });
+    await x.control({ watch: true, workId: "w1" });
     if (missing === "identity") x.timeline(tool("unattributed", { type: "write", filePath: "x.ts" }), null);
     x.timeline({ type: "assistant_message", text: "Ready for review." });
     flag = true;
@@ -332,10 +334,10 @@ for (const timing of ["before cancel", "during cancel", "after cancel", "after c
     const x = await setup("codex", "ordinary", {
       send: () => ack.promise,
       cancel: () => stop.promise,
+      settings: { answerDelay: 2 },
     });
     t.after(() => x.manager.dispose());
     await x.start("earlier");
-    await x.control({ speaking: true });
     x.request("Draft a short invitation.");
     await settle();
     const { text, opts } = x.sent[0];
@@ -368,8 +370,7 @@ for (const timing of ["before cancel", "during cancel", "after cancel", "after c
     const spoken = () => x.transport.delegationContexts.filter((c) => c.channel === "speakable");
     assert.deepEqual(spoken(), []);
     assert.equal(x.state().lastAgentReply, answer);
-    await x.control({ speaking: false });
-    t.mock.timers.tick(1500);
+    t.mock.timers.tick(2100);
     await settle();
     assert.deepEqual(spoken(), [{ id: "d1", channel: "speakable", text: answer }]);
     // Late or repeated hooks must not replace the answer or speak a second time.
