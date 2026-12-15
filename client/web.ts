@@ -167,6 +167,28 @@ export function isWebVoiceSupported() {
     typeof browser.Audio === "function"
   );
 }
+// Peak microphone level, out of 100, that counts as someone speaking, and how
+// long that lasts so the gaps between words do not read as silence.
+export const SPEECH_LEVEL = 10;
+export const SPEECH_HOLD_MS = 600;
+// Whether the person is talking. The voice service can declare a turn over
+// while they keep going, and it can split one sentence in two. Speech heard
+// at the microphone therefore counts on its own, whatever the service says.
+export function isTalking(input: {
+  muted: boolean;
+  service: boolean | undefined;
+  level: number | null;
+  heardAt: number;
+  now: number;
+}) {
+  if (input.muted) return false;
+  if (input.service) return true;
+  if (input.level === null) return input.service ?? null;
+  if (input.now - input.heardAt < SPEECH_HOLD_MS) return true;
+  // Some peers don't send speech events. A quiet, running analyser can
+  // establish silence without a first utterance.
+  return input.service === undefined ? input.level > 1 : false;
+}
 export async function inspectBrowser() {
   if (Platform.OS !== "web") return "Use Paseo desktop or secure web.";
   if (!browser.isSecureContext) return "Open Paseo over HTTPS or localhost.";
@@ -352,15 +374,20 @@ export async function createWebVoicePeer(options: {
   let inputSpeech: boolean | undefined,
     measuredInput: number | null = null,
     outputSpeech: boolean | null = null,
+    heardAt = 0,
     combined: boolean | null | undefined;
   function reportSpeech() {
     if (closed || disconnected || suspended || peer.connectionState !== "connected") {
       combined = undefined;
       return;
     }
-    // Some peers don't send speech events. A disabled mic or a quiet,
-    // running analyser can establish silence without a first utterance.
-    const talking = muted ? false : (inputSpeech ?? (measuredInput === null ? null : measuredInput > 1));
+    const talking = isTalking({
+      muted,
+      service: inputSpeech,
+      level: measuredInput,
+      heardAt,
+      now: Date.now(),
+    });
     // Unknown levels permit requested replies but never proactive prompts.
     // Thinking can mean the service is waiting for our reply, not playback.
     const active =
@@ -391,6 +418,7 @@ export async function createWebVoicePeer(options: {
     }
     const playing = blocked || audio.muted || audio.paused ? 0 : (output?.level() ?? null);
     measuredInput = muted || lost || disconnected || suspended ? 0 : (input?.level() ?? null);
+    if (measuredInput !== null && measuredInput > SPEECH_LEVEL) heardAt = Date.now();
     outputSpeech = playing === null ? null : playing > 1;
     reportSpeech();
     options.onMedia?.({
