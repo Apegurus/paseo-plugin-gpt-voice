@@ -11,7 +11,7 @@ export function deliverReply(transport: VoiceTransportSession, id: string, reply
     transport.sendDelegationContext(
       id,
       "commentary",
-      "Attribute the next answer to the agent. Preserve its questions and exact ending.",
+      "The next answer is the agent's, not yours. Say that the agent says it, turn its 'I' into 'the agent', and preserve its questions and exact ending.",
     );
   }
   transport.sendDelegationContext(id, "speakable", reply.text);

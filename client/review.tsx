@@ -796,7 +796,15 @@ export function CallCard({ theme, item }: PluginTimelineItemProps<CallInfo>) {
         theme={theme}
         icon="AudioLines"
         label={item.data.interrupted ? "Interrupted voice call" : "Voice call"}
-        detail={new Date(item.data.started).toLocaleString()}
+        // The notes and their acknowledgement are hidden, so say here that they went.
+        detail={
+          new Date(item.data.started).toLocaleString() +
+          (item.data.synced
+            ? " · Notes sent to your agent · " + turnCount(item.data.synced)
+            : item.data.syncHeld
+              ? " · Notes not sent"
+              : "")
+        }
         expanded={open}
         onPress={() => {
           setVisited(item.data.sessionId);

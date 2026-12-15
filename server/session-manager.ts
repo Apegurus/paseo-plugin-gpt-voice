@@ -1104,6 +1104,7 @@ export class VoiceSessionManager {
           await j.save(candidate.delivery);
           await dispatch(j, candidate, allowed);
           contextSynced = candidate.delivery.status === "accepted";
+          if (contextSynced) j.call.synced = candidate.delivery.included.length;
         }
         if (eligible && !contextSynced) j.call.syncHeld = true;
       }

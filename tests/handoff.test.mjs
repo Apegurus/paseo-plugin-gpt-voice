@@ -224,7 +224,7 @@ test("an answer waits for a pause but never longer than the ceiling", async (t) 
   assert.deepEqual(x.replies(), [reply]);
   assert.match(
     x.transport.delegationContexts.filter((c) => c.channel === "commentary").at(-1).text,
-    /Attribute the next answer to the agent/,
+    /The next answer is the agent's, not yours/,
   );
   t.mock.timers.tick(20000);
   assert.deepEqual(x.replies(), [reply]);
@@ -701,6 +701,9 @@ test("a call held only in Brainstorm still hands over its notes by default", asy
   x.voice("March gives you eight weeks.");
   const end = await x.manager.stop(x.ref);
   assert.equal(end.contextSynced, true);
+  // The call card in the chat says the notes went, since the notes themselves are hidden.
+  assert.equal(end.receipt.call.synced, 2);
+  assert.equal(x.host.rows.findLast((r) => r.item.kind === "voice-call")?.item.data.synced, 2);
   assert.match(x.notes()[0], /launch for March/);
   assert.equal(x.host.runCalls.length, 0);
 });

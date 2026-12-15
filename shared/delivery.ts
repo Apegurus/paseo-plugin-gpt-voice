@@ -19,6 +19,8 @@ export const callSchema = z.object({
   started: z.string(),
   ended: z.string().optional(),
   syncHeld: z.boolean().optional(),
+  // Turns in the end-of-call notes that Paseo accepted.
+  synced: z.number().int().optional(),
   firstSeq: z.number().optional(),
   revision: z.number().optional(),
   interrupted: z.boolean().default(false),
