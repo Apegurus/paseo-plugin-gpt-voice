@@ -5,6 +5,7 @@ import { createFakePaseo, createFakeTransport } from "./host.mjs";
 
 const { VoiceSessionManager } = await import("../server/session-manager.ts");
 const { scrubVoiceText } = await import("../server/context.ts");
+const { serializeBoundedBriefing } = await import("../server/gpt-live.ts");
 const { DEFAULT_GPT_VOICE_SETTINGS } = await import("../shared/settings.ts");
 // Tests that are not about timing run without the pause before an answer.
 const instant = { ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 };
@@ -140,6 +141,11 @@ test("credentials are redacted for the voice service; paths and ordinary words s
   ])
     assert.equal(scrubVoiceText(text), text);
   assert.equal(scrubVoiceText("Authorization: Bearer ab12cd34"), "Authorization: Bearer [redacted]");
+  // A header value is a credential even when it is short and has no digit.
+  assert.equal(
+    scrubVoiceText("Authorization: Bearer " + "abcdef".repeat(2)),
+    "Authorization: Bearer [redacted]",
+  );
   const secret = scrubVoiceText(
     "Bearer abcdefghijklmnopqrstuvwxyz012345 sk-live_1234567890abcdef api_key=4f9a8b7c6d5e4f3a ghp_0123456789abcdefghij",
   );
@@ -677,7 +683,7 @@ test("an answer is kept while the browser blocks playback", async (t) => {
   assert.deepEqual(x.replies(), ["Agent: " + reply]);
 });
 
-test("without turn identities, a request that ended silently does not hold back the next one", async (t) => {
+test("without turn identities, two requests the agent took in one turn are answered once", async (t) => {
   const x = await open(t, {
     anonymous: true,
     runHandler: () => new Promise(() => {}),
@@ -692,10 +698,12 @@ test("without turn identities, a request that ended silently does not hold back 
   await x.manager.onAgentTurnEnded(agentId, "completed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 0);
-  assert.deepEqual(x.replies(), [
-    "Paseo: The agent finished without a public answer.",
-    "Agent: The fare is 42 euros.",
-  ]);
+  assert.deepEqual(x.replies(), ["Agent: The fare is 42 euros."]);
+  assert.ok(
+    x.transport.delegationContexts.some(
+      (c) => c.text === "Paseo: Already answered in the same agent turn. Stay silent.",
+    ),
+  );
 });
 
 test("a close that timed out sends nothing afterwards", async (t) => {
@@ -867,35 +875,68 @@ test("Brainstorm notes switched off during hang-up stay out of the notes", async
   assert.doesNotMatch(x.notes().join("\n"), /budget is 50/);
 });
 
-test("without turn identities, a late failure notice leaves a later running request open", async (t) => {
+test("without turn identities, a result never settles a request made after it arrived", async (t) => {
+  let gate;
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+    onRefetch() {
+      const waitFor = gate;
+      gate = undefined;
+      return waitFor;
+    },
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  x.timeline({ type: "assistant_message", text: "The fare service is down." }, undefined);
+  let release;
+  gate = new Promise((resolve) => (release = resolve));
+  // The failure is still being looked up when the next request goes out and starts.
+  const ended = x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  x.say("And the hotel.");
+  await x.ask("Check the hotel prices.");
+  x.timeline({ type: "assistant_message", text: "Looking for hotels." }, undefined);
+  release();
+  await ended;
+  await settle();
+  assert.deepEqual(
+    (await x.history()).receipt.operations.map((o) => o.execution),
+    ["failed", "unknown"],
+  );
+  assert.deepEqual(x.replies(), ["Agent: The fare service is down."]);
+  x.timeline({ type: "assistant_message", text: "Hotels start at 90 euros." }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.deepEqual(x.replies(), ["Agent: The fare service is down.", "Agent: Hotels start at 90 euros."]);
+});
+
+test("without turn identities, the end of an earlier typed turn settles no waiting request", async (t) => {
   const x = await open(t, {
     anonymous: true,
     runHandler: () => new Promise(() => {}),
     waitHandler: () => new Promise(() => {}),
   });
+  x.timeline({ type: "user_message", text: "Typed task" }, undefined);
   x.say("Check the fare.");
   await x.ask("Check the fare to Lisbon.");
   x.say("And the hotel.");
   await x.ask("Check the hotel prices.");
-  x.timeline(
-    {
-      type: "tool_call",
-      status: "running",
-      name: "shell",
-      callId: "c1",
-      detail: { type: "shell", command: "ls" },
-      error: null,
-    },
-    undefined,
-  );
-  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 2);
+  assert.deepEqual(x.replies(), []);
+  // Each request then takes the notice of its own turn, in order.
+  const [, first, second] = x.host.rows.filter((r) => r.item.type === "user_message");
+  x.host.rows.splice(x.host.rows.indexOf(second), 0, {
+    seq: first.seq + 0.5,
+    item: { type: "assistant_message", text: "The fare is 42 euros." },
+  });
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 1);
-  assert.deepEqual(x.replies(), ["Paseo: The agent reported an error."]);
-  assert.deepEqual(
-    (await x.history()).receipt.operations.map((o) => o.execution),
-    ["failed", "unknown"],
-  );
+  assert.deepEqual(x.replies(), ["Agent: The fare is 42 euros."]);
 });
 
 test("notes confirmed by Check Paseo clear the call card's not-sent warning", async (t) => {
@@ -917,6 +958,46 @@ test("notes confirmed by Check Paseo clear the call card's not-sent warning", as
   assert.equal(receipt.operations[0].status, "accepted");
   assert.equal(receipt.call.syncHeld, false);
   assert.equal(receipt.call.synced, 1);
+});
+
+test("notes that go through on a retry, or turn up during one, clear the not-sent warning", async (t) => {
+  for (const path of ["retry", "found during retry", "edited retry"]) {
+    let fail = path === "found during retry" ? Error("transport lost") : Error("sendAgentMessage rejected");
+    const x = await open(t, {
+      send() {
+        if (fail) throw fail;
+      },
+    });
+    x.say("We decided to use Postgres.");
+    let { receipt } = await x.manager.stop(x.ref);
+    const op = receipt.operations[0];
+    assert.equal(receipt.call.syncHeld, true, path);
+    const review = async (action) => {
+      const result = await x.manager.review(x.host.api, { ...x.ref, revision: receipt.revision, action });
+      receipt = result.receipt;
+      return result;
+    };
+    if (path === "found during retry") await review({ type: "reconcile", deliveryId: op.id });
+    const { preview } = await review({ type: "preview", ids: [], retryOf: op.id });
+    fail = undefined;
+    if (path === "found during retry") {
+      // Paseo had the original all along. The retry stops, and the card is corrected.
+      x.host.setQueue([{ id: op.id }]);
+      await assert.rejects(
+        review({ type: "send", previewId: preview.id, text: preview.text, acceptRisk: true }),
+        /call changed/i,
+      );
+      receipt = (await x.history()).receipt;
+    } else {
+      const text = path === "edited retry" ? "Something else entirely." : preview.text;
+      await review({ type: "send", previewId: preview.id, text });
+      assert.equal(receipt.operations.at(-1).status, "accepted", path);
+    }
+    // Text the user wrote in place of the notes does not count as the notes.
+    assert.equal(receipt.call.syncHeld, path === "edited retry", path);
+    assert.equal(receipt.call.synced, path === "edited retry" ? undefined : 1, path);
+    await x.manager.dispose();
+  }
 });
 
 test("a reworded request still marks the user's words as sent", async (t) => {
@@ -1037,5 +1118,58 @@ test("a call that starts in Brainstorm is told so, and a Voice call is told noth
   assert.match(
     transport.getInstructions(),
     /Paseo: Brainstorm is on\. Do not hand off until the user switches back\. What is said now is not sent to the agent\.$/,
+  );
+});
+
+test("a permission or review notice that replaces a waiting item gets its own pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t, {}, paused);
+  await x.host.update({ pendingPermissions: [{ id: "one", name: "Read" }] });
+  t.mock.timers.tick(1950);
+  await x.host.update({ pendingPermissions: [{ id: "two", name: "Edit" }] });
+  t.mock.timers.tick(50);
+  assert.deepEqual(x.spoken(), []);
+  t.mock.timers.tick(1950);
+  assert.equal(x.spoken().length, 1);
+  await x.host.update({ pendingPermissions: [] });
+  // A step is waiting to be mentioned when the turn ends ready for review.
+  x.host.event({ type: "turn_started", turnId: "t1" });
+  await x.control({ workId: "t1", watch: true });
+  const plan = { type: "tool_call", callId: "c1", name: "plan", status: "completed", error: null };
+  x.timeline({ ...plan, detail: { type: "plan" } }, "t1");
+  t.mock.timers.tick(1800);
+  x.timeline({ type: "assistant_message", text: "The report is ready for review." }, "t1");
+  await x.manager.onAgentTurnEnded(agentId, "completed", "t1");
+  await settle();
+  t.mock.timers.tick(300);
+  assert.equal(x.spoken().length, 1);
+  t.mock.timers.tick(1700);
+  assert.deepEqual(x.spoken().slice(1), ["Paseo: The work is ready for review."]);
+});
+
+test("a request sent from Review during a call reaches Voice in the chat update, as a request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  const { receipt } = await x.history();
+  const review = (action) => x.manager.review(x.host.api, { ...x.ref, revision: receipt.revision, action });
+  const { preview } = await review({
+    type: "preview",
+    ids: [],
+    request: "Switch to port 8080.",
+    mode: "queue",
+  });
+  await review({ type: "send", previewId: preview.id, text: preview.text });
+  x.timeline({ type: "assistant_message", text: "Switched to port 8080." }, "t9");
+  await x.manager.onAgentTurnEnded(agentId, "completed", "t9");
+  t.mock.timers.tick(500);
+  await settle(10);
+  const update = {
+    workState: "idle",
+    replaced: false,
+    history: x.transport.briefings.flatMap((b) => b.history),
+  };
+  assert.match(
+    serializeBoundedBriefing(update),
+    /\{"from":"Voice, to the agent","text":"Switch to port 8080\."\},\{"from":"Agent","text":"Switched to port 8080\."\}/,
   );
 });

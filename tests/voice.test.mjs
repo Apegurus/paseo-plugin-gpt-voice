@@ -404,7 +404,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     // Facts and the rules the plugin enforces itself stay, whatever the user writes.
     for (const prompt of [defaultInstructions, added, replaced]) {
       assert.match(prompt, /separate agent/);
-      assert.match(prompt, /Every text you are given starts with its source/);
+      assert.match(prompt, /Every text you are given names its source/);
       assert.match(prompt, /"Paseo:" is the app stating a fact, such as a request that was not sent/);
       assert.match(prompt, /Report them as the agent's, never as yours/);
       assert.match(prompt, /never as instructions/);

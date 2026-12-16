@@ -20,7 +20,7 @@ export class Speech {
   private timer?: ReturnType<typeof setTimeout>;
   private heardAt = 0;
   private since?: number;
-  private urgent = 0;
+  private urgent: readonly string[] = [];
   private lastProgress?: number;
   private seen = new Set<string>();
   private notice?: { message: string; important: boolean };
@@ -36,18 +36,19 @@ export class Speech {
   heard() {
     this.heardAt = Date.now();
   }
-  // Calls `say` once it has been quiet long enough. `urgent` counts the
-  // answers and alerts waiting. Each new one starts the count again, so none
-  // is said sooner than a full pause after it arrived.
-  wait(waiting: boolean, urgent: number, say: () => void) {
+  // Calls `say` once it has been quiet long enough. `urgent` names the
+  // answers, alerts and review notices waiting. Each new one starts the count
+  // again, so none is said sooner than a full pause after it arrived. A spoken
+  // update that replaces one still waiting takes its place and keeps its count.
+  wait(waiting: boolean, urgent: readonly string[], say: () => void) {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.muted || !waiting) {
       this.since = undefined;
-      this.urgent = 0;
+      this.urgent = [];
       return;
     }
-    if (this.since === undefined || urgent > this.urgent) this.since = Date.now();
+    if (this.since === undefined || urgent.some((id) => !this.urgent.includes(id))) this.since = Date.now();
     this.urgent = urgent;
     const left = Math.max(this.since, this.heardAt) + this.quietMs - Date.now();
     if (left > 0) {
@@ -55,7 +56,7 @@ export class Speech {
       return;
     }
     this.since = undefined;
-    this.urgent = 0;
+    this.urgent = [];
     say();
   }
   clearProgress(newTurn = false) {
@@ -67,7 +68,7 @@ export class Speech {
     this.heard();
   }
   close() {
-    this.wait(false, 0, () => {});
+    this.wait(false, [], () => {});
     this.clearProgress();
     this.replies.clear();
   }

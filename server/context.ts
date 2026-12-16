@@ -97,7 +97,8 @@ export interface VoiceBriefingUpdate {
   earlierTurnsOmitted?: number;
   hasUnfetchedOlderHistory?: boolean;
   truncatedMessages?: number;
-  history: VoiceHistoryItem[];
+  // `request` marks what Voice or the Review screen asked the agent.
+  history: (VoiceHistoryItem & { request?: boolean })[];
 }
 
 export interface RawTimelineRow {
@@ -144,7 +145,9 @@ export function estimateItemsTokens(items: readonly VoiceHistoryItem[]): number 
 export function scrubVoiceText(text: string) {
   return (
     text
-      // A short token counts once it holds a digit. Prose after "bearer" stays.
+      // In a header, whatever follows "Bearer" is the credential, however short.
+      .replace(/(\bAuthorization\s*[:=]\s*Bearer\s+)[^\s,;"']+/gi, "$1[redacted]")
+      // Elsewhere a short token counts once it holds a digit. Prose after "bearer" stays.
       .replace(/Bearer\s+(?:[\w.~+/=-]{16,}|(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,})/gi, "Bearer [redacted]")
       .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, "[redacted]")
       .replace(/\b(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
@@ -252,12 +255,13 @@ function extractEntry(row: RawTimelineRow): {
     if (isVoiceContextSyncMessage(trimmed) && /^\[Voice Context Sync\] session=vs_[\w-]+\n/.test(trimmed)) {
       return { role: "user", text: trimmed, fromVoice: true, isVoiceSync: true };
     }
-    // An earlier call's request comes back as what Voice asked, without the
-    // wrapper and the discussion the agent got with it.
-    const mark = trimmed.startsWith(REQUEST_INTRO) ? trimmed.lastIndexOf(REQUEST_MARK) : -1;
+    // A request comes back as what was asked, without the wrapper and the
+    // discussion the agent got with it. It is part of the chat, not of what
+    // Voice said aloud.
+    const mark = trimmed.startsWith(REQUEST_INTRO) ? trimmed.indexOf(REQUEST_MARK) : -1;
     if (mark >= 0) {
       const text = trimmed.slice(mark + REQUEST_MARK.length).trim();
-      if (text) return { role: "assistant", text, fromVoice: true, isVoiceSync: false, request: true };
+      if (text) return { role: "assistant", text, fromVoice: false, isVoiceSync: false, request: true };
     }
     return { role: "user", text: trimmed, fromVoice: false, isVoiceSync: false };
   }
@@ -637,7 +641,9 @@ export function computeBriefingUpdate(
       replaced ||
       entry.seq > previous.maxSeq ||
       (previousTextBySeq.has(entry.seq) && previousTextBySeq.get(entry.seq) !== entry.text);
-    return changed ? [{ role: entry.role, text: entry.text }] : [];
+    return changed
+      ? [{ role: entry.role, text: entry.text, ...(entry.request ? { request: true } : {}) }]
+      : [];
   });
   if (!replaced && history.length === 0 && previous.workState === next.workState) {
     return null;

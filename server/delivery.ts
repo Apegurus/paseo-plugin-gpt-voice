@@ -65,6 +65,17 @@ function accept(op: Delivery) {
   delete op.request;
 }
 
+// Records how a send ended. The call card was written at hang-up, so notes
+// that Paseo accepts later correct it. An edited retry is the user's own
+// text, not the call's notes.
+async function record(j: Journal, op: Delivery) {
+  await j.save(op);
+  if (op.status !== "accepted" || op.origin !== "debrief" || op.edited || !j.call.syncHeld) return;
+  j.call.synced = op.included.length;
+  j.call.syncHeld = false;
+  await j.saveCall();
+}
+
 export async function reconcile(j: Journal, op: Delivery) {
   if (op.status !== "unknown") return;
   const q = await j.handle.queue?.list().catch(() => null);
@@ -95,7 +106,7 @@ export async function reconcile(j: Journal, op: Delivery) {
       });
     }
   }
-  await j.save(op);
+  await record(j, op);
 }
 
 // There is just one submission boundary. Guard again after every asynchronous preflight.
@@ -180,7 +191,7 @@ async function submit(j: Journal, op: Delivery, text: string, allowed: Guard) {
       op.reason = "Delivery uncertain. Check Paseo before retrying.";
     }
   }
-  await j.save(op);
+  await record(j, op);
   if (op.status === "unknown") await reconcile(j, op).catch(() => {});
 }
 function unsupported(err: unknown) {
@@ -228,12 +239,6 @@ export class Reviews {
         const op = j.deliveries.get(a.deliveryId);
         if (!op) throw new Error(changed);
         await reconcile(j, op);
-        // The call card was written at hang-up, before this confirmation.
-        if (op.status === "accepted" && op.origin === "debrief") {
-          j.call.synced = op.included.length;
-          j.call.syncHeld = false;
-          await j.saveCall();
-        }
         if (op.status === "unknown") {
           op.checked = true;
           await j.save(op);

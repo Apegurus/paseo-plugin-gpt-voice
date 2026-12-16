@@ -782,13 +782,17 @@ export class VoiceSessionManager {
     }
   }
 
-  // Without turn identities, a request's answer is the last agent message
-  // between its own row and the next user message.
-  private async settleUnidentified(s: ActiveSession, outcome: TurnOutcome) {
+  // Without turn identities, one end notice is matched to one turn: the
+  // earliest request that was already sent when the notice arrived and whose
+  // own stretch, from its row to the next user message, shows agent activity.
+  // Turns run one after another, so that is the turn that ended. A notice that
+  // finds no such request belonged to some other turn. The answer is the last
+  // agent message in that stretch.
+  private async settleUnidentified(s: ActiveSession, outcome: TurnOutcome, sent: ReadonlySet<string>) {
     const waiting = () =>
       [...s.active].filter(([key]) => {
         const op = s.journal.deliveries.get(key);
-        return op && !op.turnId;
+        return op && !op.turnId && sent.has(key);
       });
     if (!waiting().length) return;
     const page = await s.journal.handle.timeline
@@ -797,45 +801,32 @@ export class VoiceSessionManager {
     if (s.canceling) await s.canceling.done;
     if (!page || !this.current(s) || page.epoch !== s.journal.epoch) return;
     if (page.gap || page.error || page.staleCursor) return;
-    // Turns run one after another. The turn that just ended belongs to the
-    // earliest request still waiting, never to a later one.
     const row = (key: string) =>
       page.entries.findIndex(
         ({ item, turnId }) =>
           !turnId && item.type === "user_message" && (item.messageId === key || item.clientMessageId === key),
       );
-    const order = waiting()
-      .map(([key, id]) => ({ key, id, at: row(key) }))
-      .filter((w) => w.at >= 0)
-      .sort((a, b) => a.at - b.at);
-    if (!order.length) return;
     // The plugin's own record rows are not agent activity.
     const stretch = (at: number) => {
       const rest = page.entries.slice(at + 1).filter((e) => e.item.type !== "plugin");
       const next = rest.findIndex((e) => e.item.type === "user_message");
-      return { own: next < 0 ? rest : rest.slice(0, next), closed: next >= 0 };
+      return next < 0 ? rest : rest.slice(0, next);
     };
-    // A request that has not started is not the one that ended. Nor is one whose
-    // tool still runs, when an earlier request can take the notice. It waits.
-    while (order.length) {
-      const { own, closed } = stretch(order.at(-1)!.at);
-      const tail = own.at(-1)?.item;
-      const tool = tail?.type === "tool_call" && tail.status === "running";
-      if (closed || (own.length && !(tool && order.length > 1))) break;
-      order.pop();
-    }
-    for (const [i, w] of order.entries()) {
-      const op = s.journal.deliveries.get(w.key)!;
-      const answer = stretch(w.at).own.findLast((e) => e.item.type === "assistant_message");
-      const said = answer?.item.type === "assistant_message" ? answer.item.text : "";
-      if (said) this.rememberReply(s, w.key, answer!.seqEnd, said);
-      // The last request that ended takes the notice. A later message closed the ones before it.
-      const result = i < order.length - 1 ? "completed" : outcome;
-      if (result === "completed") this.finish(s, op, w.id, "completed", said);
-      // Voice speaks the agent's own explanation when there is one.
-      else if (result === "failed") this.finish(s, op, w.id, "failed", said);
-      else this.finish(s, op, w.id, "canceled", "");
-    }
+    const order = waiting()
+      .map(([key, id]) => ({ key, id, at: row(key) }))
+      .filter((w) => w.at >= 0)
+      .sort((a, b) => a.at - b.at);
+    const ended = order.findIndex((w) => stretch(w.at).length);
+    if (ended < 0) return;
+    const w = order[ended];
+    const answer = stretch(w.at).findLast((e) => e.item.type === "assistant_message");
+    const said = answer?.item.type === "assistant_message" ? answer.item.text : "";
+    if (said) this.rememberReply(s, w.key, answer!.seqEnd, said);
+    // Voice speaks the agent's own explanation of a failure when there is one.
+    this.finish(s, s.journal.deliveries.get(w.key)!, w.id, outcome, outcome === "canceled" ? "" : said);
+    // Earlier requests with nothing of their own were taken in the same turn.
+    for (const grouped of order.slice(0, ended))
+      this.finish(s, s.journal.deliveries.get(grouped.key)!, grouped.id, outcome, "", w.key);
     this.inform(s);
     this.update(s);
   }
@@ -855,7 +846,14 @@ export class VoiceSessionManager {
     }
     return false;
   }
-  private finish(s: ActiveSession, op: Delivery, id: string, outcome: TurnOutcome, reply: string) {
+  private finish(
+    s: ActiveSession,
+    op: Delivery,
+    id: string,
+    outcome: TurnOutcome,
+    reply: string,
+    turn = op.turnId ?? op.id,
+  ) {
     if (!s.active.delete(op.id)) return;
     if (
       !s.active.size &&
@@ -867,7 +865,6 @@ export class VoiceSessionManager {
     void s.journal.save(op);
     // Paseo can group several user messages in one turn. Record every
     // delivery, but announce that turn's answer just once.
-    const turn = op.turnId ?? op.id;
     if (outcome === "canceled") {
       s.settledTurns.set(turn, outcome);
       return;
@@ -1388,7 +1385,9 @@ export class VoiceSessionManager {
       // A provider without turn identities still owes its answer.
       // The host may wait for this hook before it confirms a stop.
       const settled = outcome === "completed" || outcome === "canceled" ? outcome : "failed";
-      s.unidentified = s.unidentified.then(() => this.settleUnidentified(s, settled)).catch(() => {});
+      // A request made after this notice cannot be the turn that ended.
+      const sent = new Set([...s.active.keys(), ...s.relayMessages.keys()]);
+      s.unidentified = s.unidentified.then(() => this.settleUnidentified(s, settled, sent)).catch(() => {});
       return;
     }
     const generation = s.generation;
@@ -1566,8 +1565,18 @@ export class VoiceSessionManager {
       );
       return true;
     };
-    const urgent = replies.size + Number(alert());
-    speech.wait(urgent > 0 || speech.noticed || ready(), urgent, () => {
+    // What must not ride on an earlier item's pause: each answer, each
+    // permission not yet announced and each review notice.
+    const urgent = [
+      ...replies.keys(),
+      ...(alert()
+        ? [...s.pendingPermissions.keys()]
+            .filter((id) => !s.announcedPermissions.has(id))
+            .map((id) => "permission:" + id)
+        : []),
+      ...(ready() ? ["ready:" + s.activity.state.id] : []),
+    ];
+    speech.wait(urgent.length > 0 || speech.noticed, urgent, () => {
       if (!this.live(s) || !s.transport) return;
       if (sendAlert() || sendReply()) {
         // An alert or a final answer supersedes stale progress.
