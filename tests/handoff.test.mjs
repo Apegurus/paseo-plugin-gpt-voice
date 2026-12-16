@@ -1232,6 +1232,11 @@ test("the same words handed over twice with nothing new said are one request", a
     t.mock.timers.tick(1500);
     await settle(10);
     assert.equal(x.sent().length, 3);
+    // The first of them again is the same request again.
+    await x.ask("Check the fare to Lisbon");
+    t.mock.timers.tick(1500);
+    await settle(10);
+    assert.equal(x.sent().length, 3);
     // So are the same words while the user's next sentence is still being recognised.
     x.words("Yes");
     await x.ask("And the fare to Porto");
@@ -1266,6 +1271,9 @@ test("a repeated request waits for the first to be delivered, and goes out only 
     await settle(10);
     // Nothing is said about the repeat while the first is on its way.
     assert.deepEqual(told(), []);
+    // What the user says meanwhile does not turn the repeat into a request.
+    if (outcome === "delivered") x.words("And another thing");
+    if (outcome === "unconfirmed") x.say("Something else entirely.");
     release();
     await settle(20);
     if (outcome === "rejected") {
@@ -1279,4 +1287,35 @@ test("a repeated request waits for the first to be delivered, and goes out only 
         : "Paseo: This request was already handed over and its delivery is unconfirmed. Do not hand it over again. Stay silent.",
     ]);
   }
+});
+
+test("without turn identities, an answer is not lost while its request's record is being written", async (t) => {
+  let hold = false;
+  const written = Promise.withResolvers();
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+    // Paseo has the second request. The plugin's own record of that is slow.
+    onAppend(item) {
+      const record = JSON.parse(Buffer.from(item.data?.chunk ?? "", "base64").toString() || "{}");
+      if (hold && record.delivery?.status === "accepted") return written.promise;
+    },
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  hold = true;
+  x.say("And the hotel.");
+  await x.ask("Check the hotel prices.");
+  await settle(12);
+  assert.equal(x.sent().length, 2);
+  assert.equal(x.state().activeDelegations, 1);
+  x.timeline({ type: "assistant_message", text: "Hotels start at 90 euros." }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.deepEqual(x.replies(), []);
+  written.resolve();
+  await settle(12);
+  assert.deepEqual(x.replies(), ["Agent: Hotels start at 90 euros."]);
+  assert.equal(x.state().activeDelegations, 0);
 });

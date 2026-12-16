@@ -36,7 +36,7 @@ export class Speech {
   heard() {
     this.heardAt = Date.now();
   }
-  // Milliseconds since the last recognised word.
+  // Milliseconds since the user last took the floor, with a word or with Interrupt.
   get quiet() {
     return this.heardAt ? Date.now() - this.heardAt : undefined;
   }

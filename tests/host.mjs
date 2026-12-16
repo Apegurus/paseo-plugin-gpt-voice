@@ -175,6 +175,7 @@ export function createFakePaseo(options = {}) {
               };
             },
             async append(item) {
+              if (options.onAppend) await options.onAppend(item);
               item = { ...item, pluginId: "gpt-voice" };
               appendedItems.push(item);
               const index = rows.findIndex((r) => r.item.type === "plugin" && r.item.id === item.id);

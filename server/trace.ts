@@ -7,4 +7,4 @@ export function trace(event: string, detail: Record<string, unknown> = {}) {
 }
 
 // Who a text given to Voice is from: the name it starts with.
-export const source = (text: string) => /^[A-Z][a-z]+(?: [a-z]+)?(?=:)/.exec(text)?.[0] ?? "other";
+export const source = (text: string) => /^[A-Z][a-z]+(?: [a-z]+)?(?=[:,])/.exec(text)?.[0] ?? "other";

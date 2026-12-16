@@ -105,8 +105,8 @@ interface ActiveSession {
   userSeq: number;
   userAt: number;
   claimed: number;
-  // The last request handed over in this call, with the user turn it came after.
-  lastRequest?: { text: string; userSeq: number; op: Delivery };
+  // The requests handed over since the user's last finished turn, by their words.
+  handed: { userSeq: number; byText: Map<string, Delivery> };
   // The user's latest speech was private, even if it produced no turn.
   userPrivate: boolean;
   privateUntil: number;
@@ -402,6 +402,7 @@ export class VoiceSessionManager {
       userSeq: 0,
       userAt: 0,
       claimed: 0,
+      handed: { userSeq: 0, byText: new Map() },
       userPrivate: false,
       privateUntil: 0,
       waiting: [],
@@ -612,11 +613,12 @@ export class VoiceSessionManager {
     ending?: () => boolean,
     asked = false,
     rev = s.modeRevision,
+    again = false,
   ) {
     if (!this.current(s)) return;
     // A stop in progress finishes first. The request then counts as new work.
     if (s.canceling) {
-      void s.canceling.done.then(() => this.relay(s, d, ending, asked, rev));
+      void s.canceling.done.then(() => this.relay(s, d, ending, asked, rev, again));
       return;
     }
     const refusal = this.refusal(s, d.prompt, true, asked);
@@ -629,32 +631,37 @@ export class VoiceSessionManager {
     }
     // Voice sometimes hands the same words over twice. With nothing new said
     // by the user, finished or still being recognised, that is one request,
-    // unless the first never went out.
+    // unless the first never went out. Once matched, the repeat is decided by
+    // what became of the first, whatever is said in the meantime.
     const text = d.prompt.trim();
-    const last = s.lastRequest;
-    if (last?.text === text && last.userSeq === s.userSeq && !s.captions.has("user")) {
-      if (s.relayMessages.get(last.op.id)) {
-        void s.submissions.then(() => this.relay(s, d, ending, asked, rev));
-        return;
-      }
-      if (last.op.status === "accepted" || last.op.status === "unknown") {
+    if (s.handed.userSeq !== s.userSeq) s.handed = { userSeq: s.userSeq, byText: new Map() };
+    const first = again || s.captions.has("user") ? undefined : s.handed.byText.get(text);
+    if (first) {
+      const settle = () => {
+        if (!this.current(s)) return;
+        if (first.status !== "accepted" && first.status !== "unknown") {
+          this.relay(s, d, ending, asked, rev, true);
+          return;
+        }
         trace("handoff", { id: d.delegationId.slice(-6), result: "repeat" });
         s.transport?.sendDelegationContext(
           d.delegationId,
           "commentary",
-          last.op.status === "accepted"
+          first.status === "accepted"
             ? "Paseo: The agent already has this request. Stay silent."
             : "Paseo: This request was already handed over and its delivery is unconfirmed. Do not hand it over again. Stay silent.",
         );
-        return;
-      }
+      };
+      if (s.relayMessages.get(first.id)) void s.submissions.then(settle);
+      else settle();
+      return;
     }
     const generation = s.generation;
     const candidate = createCandidate(s.journal, "queue", text, undefined, {
       userSeq: s.userSeq,
     });
     const op = candidate.delivery;
-    s.lastRequest = { text, userSeq: s.userSeq, op };
+    s.handed.byText.set(text, op);
     void s.journal.save(op);
     const allowed = async () => {
       const settings = await this.readSettings();
@@ -721,6 +728,7 @@ export class VoiceSessionManager {
         void this.follow(s, op, d.delegationId).catch(() => {});
       })
       .catch(() => {
+        trace("handoff", { id: d.delegationId.slice(-6), result: "error" });
         this.update(s);
         this.reply(s, d.delegationId, "Not sent to the agent. The request is saved in Review.", op.id);
       })
@@ -1111,7 +1119,8 @@ export class VoiceSessionManager {
     j.call.interrupted = !userEnd;
     trace("closed", {
       by: userEnd ? "user" : "drop",
-      sinceRenewal: Date.now() - (s.deadline - this.leaseMs),
+      // Absent for a call that never went live.
+      sinceRenewal: Number.isFinite(s.deadline) ? Date.now() - (s.deadline - this.leaseMs) : undefined,
     });
     j.call.incomplete = !!s.captions.size;
     j.call.work =
@@ -1413,8 +1422,17 @@ export class VoiceSessionManager {
       // The host may wait for this hook before it confirms a stop.
       const settled = outcome === "completed" || outcome === "canceled" ? outcome : "failed";
       // A request Paseo accepts after this notice cannot be the turn that ended.
-      const sent = new Set(s.active.keys());
-      s.unidentified = s.unidentified.then(() => this.settleUnidentified(s, settled, sent)).catch(() => {});
+      // One it has accepted counts even while its record is being written,
+      // and the notice then waits until that request is registered.
+      const landing = [...s.relayMessages]
+        .filter(([key, pending]) => pending && s.journal.deliveries.get(key)?.status === "accepted")
+        .map(([key]) => key);
+      const sent = new Set([...s.active.keys(), ...landing]);
+      const registered = landing.length ? s.submissions : undefined;
+      s.unidentified = s.unidentified
+        .then(() => registered)
+        .then(() => this.settleUnidentified(s, settled, sent))
+        .catch(() => {});
       return;
     }
     const generation = s.generation;
