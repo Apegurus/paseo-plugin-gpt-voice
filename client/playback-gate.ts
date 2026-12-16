@@ -23,6 +23,8 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
   let suppressUntilBoundary = false;
   let suppressedResponseId: string | null = null;
   let lastOutputResponseId: string | null = null;
+  // Voice is in the middle of saying something.
+  let speaking = false;
 
   const setEnabled = (enabled: boolean) => {
     const nextMuted = !enabled;
@@ -40,8 +42,10 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
     isOutputEnabled() {
       return !mutedByInterruption;
     },
+    // Silences the rest of what Voice is saying. With nothing being said,
+    // the next thing it says plays.
     interrupt() {
-      suppressUntilBoundary = true;
+      suppressUntilBoundary = speaking;
       suppressedResponseId = lastOutputResponseId;
       setEnabled(false);
     },
@@ -49,11 +53,10 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
       const type = typeof event.type === "string" ? event.type : "";
       const eventResponseId = readResponseId(event);
 
-      if (
-        type === "input_audio_buffer.speech_started" ||
-        type === "speech_started" ||
-        type === "input_transcript.added"
-      ) {
+      // The user's recognised words are no reason to mute. They arrive about
+      // two seconds late, when Voice has often begun its answer, and the
+      // service itself stops Voice when the user talks over it.
+      if (type === "input_audio_buffer.speech_started" || type === "speech_started") {
         suppressUntilBoundary = true;
         suppressedResponseId = lastOutputResponseId;
         setEnabled(false);
@@ -67,6 +70,9 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
         type === "response.canceled" ||
         type === "output_audio_buffer.stopped"
       ) {
+        // The end of the user's own turn is not the end of what Voice was saying.
+        if ((event.turn as { role?: unknown } | undefined)?.role === "user") return;
+        speaking = false;
         clearSuppression();
         return;
       }
@@ -100,6 +106,7 @@ export function createPlaybackGate(onOutputEnabledChange: (enabled: boolean) => 
         type === "output_transcript.added" ||
         type === "response.audio.delta"
       ) {
+        speaking = true;
         if (suppressUntilBoundary) {
           if (
             eventResponseId !== null &&

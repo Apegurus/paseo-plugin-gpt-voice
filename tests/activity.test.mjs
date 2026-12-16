@@ -119,7 +119,7 @@ for (const provider of ["codex", "claude", "antigravity", "omp"]) {
   );
 }
 
-test("Voice gets grounded facts for live questions, one review notice after silence and no raw tool data", async (t) => {
+test("the panel gets grounded facts, Voice one review notice after silence, and neither any raw tool data", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const x = await setup("codex", "ordinary", { settings: { answerDelay: 2 } });
   await x.start();
@@ -137,12 +137,14 @@ test("Voice gets grounded facts for live questions, one review notice after sile
   x.timeline(tool("f", check, "failed", "Timeout /projects/demo token=PRIVATE"));
   x.timeline(tool("next", check, "running"));
   x.timeline({ type: "assistant_message", text: "I propose keeping the old peer muted." });
-  // A spoken question refreshes the facts Voice answers from. Nothing is sent to the agent.
+  // A spoken question about the work sends nothing to the agent, and no status to Voice.
   x.cb.onTranscriptDone("user", "What is it doing? Which files changed?");
-  const facts = x.transport.sessionContexts.findLast((c) => c.text.startsWith("Agent status: ")).text;
+  assert.deepEqual(x.transport.sessionContexts, []);
+  const facts = JSON.stringify(x.state().activity);
+  assert.doesNotMatch(facts, /PRIVATE/);
   assert.match(facts, /src\/call\.ts/);
   assert.match(facts, /Fix reconnect/);
-  assert.match(facts, /Timeout.*retried/);
+  assert.match(facts, /Tests retried.*Timeout/);
   await x.control({ workId: "w1", watch: true });
   assert.equal(x.state().activity.ready, false);
   x.timeline(tool("next", check));

@@ -367,7 +367,10 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       /says not to ask the agent, do not hand off/,
       /Write each handoff as a complete request/,
       /Wait for a complete thought/,
-      /without predicting the result/,
+      /say at most once that the agent has it, then leave the floor to the user/,
+      /never state or guess a result, a finding, a decision or a question the agent has not sent/,
+      /an answer to something the agent asked goes to the agent/,
+      /never fold separate decisions into one approval/,
       /ask one short question/,
       /natural pause/,
       /without losing names, numbers, negations/,
@@ -1043,6 +1046,63 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(gate.isOutputEnabled(), true);
 
     assert.deepEqual(states, [false, true, false, true]);
+  });
+
+  it("plays Voice in full when the user's recognised words arrive late, as the service sends them", () => {
+    const gate = createPlaybackGate(() => {});
+    const user = (type) => ({ type, turn: { role: "user" } });
+    const voice = (type) => ({ type, turn: { role: "assistant" } });
+    const word = { type: "input_transcript.added", item: { text: " Hola" } };
+    const said = { type: "output_transcript.added", item: { text: " Sazón" } };
+    const heard = [];
+    // The order recorded from a real call: Voice begins its answer before
+    // the user's turn is closed, and later words of the user arrive while
+    // Voice is still speaking.
+    for (const event of [
+      { type: "session.started" },
+      word,
+      user("turn.created"),
+      word,
+      said,
+      user("turn.done"),
+      voice("turn.created"),
+      said,
+      word,
+      voice("turn.done"),
+      user("turn.created"),
+      word,
+      said,
+      user("turn.done"),
+      voice("turn.created"),
+      voice("turn.done"),
+    ]) {
+      gate.receiveEvent(event);
+      if (event === said) heard.push(gate.isOutputEnabled());
+    }
+    assert.deepEqual(heard, [true, true, true]);
+  });
+
+  it("Interrupt silences the rest of what Voice is saying, and nothing after it", () => {
+    const gate = createPlaybackGate(() => {});
+    const said = { type: "output_transcript.added", item: { text: " y" } };
+    const done = (role) => ({ type: "turn.done", turn: { role } });
+    gate.receiveEvent(said);
+    gate.interrupt();
+    // The user speaks, their turn ends, and Voice is still finishing its own.
+    gate.receiveEvent({ type: "input_transcript.added", item: { text: " Basta" } });
+    gate.receiveEvent(done("user"));
+    gate.receiveEvent(said);
+    assert.equal(gate.isOutputEnabled(), false);
+    gate.receiveEvent(done("assistant"));
+    gate.receiveEvent(said);
+    assert.equal(gate.isOutputEnabled(), true);
+    gate.receiveEvent(done("assistant"));
+
+    // Pressed while Voice is quiet, it holds nothing back.
+    gate.interrupt();
+    assert.equal(gate.isOutputEnabled(), false);
+    gate.receiveEvent(said);
+    assert.equal(gate.isOutputEnabled(), true);
   });
 
   it("hardens VoiceClientStore against canceled-start race, same-agent leak, stale session events, and syncContext override", async () => {

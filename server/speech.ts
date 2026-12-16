@@ -36,6 +36,10 @@ export class Speech {
   heard() {
     this.heardAt = Date.now();
   }
+  // Milliseconds since the last recognised word.
+  get quiet() {
+    return this.heardAt ? Date.now() - this.heardAt : undefined;
+  }
   // Calls `say` once it has been quiet long enough. `urgent` names the
   // answers, alerts and review notices waiting. Each new one starts the count
   // again, so none is said sooner than a full pause after it arrived. A spoken

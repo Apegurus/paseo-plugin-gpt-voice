@@ -26,7 +26,7 @@ function Duration({ started }: { started: string }) {
   return <>{elapsed(started)}</>;
 }
 const levels = [
-  ["on-demand", "Relay", "Hear requested answers. Ask for progress when you want it."],
+  ["on-demand", "Relay", "Hear requested answers. Follow progress in this panel."],
   ["important", "Important", "Also hear about failures, approvals and completed work."],
   ["milestones", "Milestones", "Hear meaningful progress and decisions that need your input."],
   ["detailed", "Companion", "Hear individual steps and a useful next suggestion when there’s a pause."],

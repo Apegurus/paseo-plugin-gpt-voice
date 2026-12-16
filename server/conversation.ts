@@ -3,7 +3,7 @@ export const initiative = {
     "Relay. Answer directly. Relay requested results faithfully. No unsolicited commentary or suggestions.",
   important: "Important. Also announce confirmed failures, blockers and approval requests once.",
   milestones:
-    "Milestones. Also announce a meaningful change in the work or a decision the user needs to make.",
+    "Milestones. Also pass on an agent step or a decision the user needs to make, once the agent or Paseo has given it to you.",
   detailed:
     "Companion. Include useful intermediate steps and offer one relevant next step at a natural break. Ask before acting.",
 };

@@ -58,7 +58,6 @@ async function open(t, options = {}, managerOptions = {}) {
     sent: () => host.runCalls.map((c) => c.text),
     task: (i = -1) => host.runCalls.at(i).text.split("Requested task:\n").at(-1),
     notes: () => host.sentMessages.map((m) => m.text).filter((m) => m.startsWith("[Voice Context Sync]")),
-    facts: () => transport.sessionContexts.filter((c) => c.text.startsWith("Agent status: ")),
     spoken: () => transport.sessionContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
     replies: () => transport.delegationContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
   };
@@ -313,13 +312,16 @@ test("a permission alert waits for the same pause as an answer", async (t) => {
   }
 });
 
-test("tool-heavy work cannot flood the voice context with status blocks", async (t) => {
+test("no work status is given to Voice, in a silence or when the user speaks", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const x = await open(t);
+  x.say("Compare the two fares.");
+  await x.ask("Compare the two fares.");
   await x.host.update({ status: "running", activeTurn: { turnId: "t" } });
   x.host.event({ type: "turn_started", turnId: "t" });
-  const before = x.facts().length;
-  for (let i = 0; i < 30; i++) {
+  // In test calls a status in a silence set Voice talking about the work, and
+  // one that came as the user spoke kept their answer from the agent.
+  for (let i = 0; i < 40; i++) {
     for (const status of ["running", "completed"])
       x.timeline({
         type: "tool_call",
@@ -330,21 +332,15 @@ test("tool-heavy work cannot flood the voice context with status blocks", async 
       });
     t.mock.timers.tick(1000);
   }
-  // Thirty steps in thirty seconds: the first change and at most one refresh.
-  assert.ok(x.facts().length - before <= 2, String(x.facts().length - before));
-  assert.ok(x.facts().every((c) => !/"when"/.test(c.text)));
-  // The user speaks: Voice gets the current step before it answers.
-  x.say("Hold on.");
-  const quiet = x.facts().length;
-  x.timeline({ type: "todo", items: [{ text: "Comparing the two fares", status: "in_progress" }] });
-  assert.equal(x.facts().length, quiet);
+  x.words("How");
   x.say("How is it going?");
-  assert.equal(x.facts().length, quiet + 1);
-  assert.match(x.facts().at(-1).text, /Comparing the two fares/);
-  // An outcome is never delayed.
   x.timeline({ type: "assistant_message", text: "Both fares compared." });
   await x.manager.onAgentTurnEnded(agentId, "completed", "t");
-  assert.match(x.facts().at(-1).text, /"outcome":"completed"/);
+  x.say("Thanks.");
+  const notes = x.transport.sessionContexts.filter((c) => c.channel === "commentary").map((c) => c.text);
+  assert.deepEqual(notes, []);
+  // The panel still shows the work.
+  assert.equal(x.state().activity.outcome, "completed");
 });
 
 test("a provider without turn identities still gets its answer spoken, once", async (t) => {
@@ -1139,21 +1135,7 @@ test("every text the plugin sends during a call names its source", async (t) => 
   assert.ok(notes.some((n) => n.startsWith("Paseo: Brainstorm is on. Do not hand off")));
   assert.ok(notes.some((n) => n.startsWith("Paseo: Brainstorm is off.")));
   // Nothing goes out without one of the four names, and the old separate cue is gone.
-  for (const n of notes) assert.match(n, /^(Paseo: |Agent: |Agent status: |Agent step: )/, n);
-});
-
-test("a status note lists only what is set", async (t) => {
-  const x = await open(t);
-  x.say("Check the fare.");
-  await x.ask("Check the fare to Lisbon.");
-  // The next word the user says brings the current status.
-  x.words("and");
-  const status = x.facts().at(-1).text;
-  assert.match(status, /^Agent status: \{/);
-  const state = JSON.parse(status.slice("Agent status: ".length));
-  assert.equal(state.active, true);
-  for (const key of ["gap", "approvals", "ready", "watching", "changes", "error", "retry"])
-    assert.ok(!(key in state), key);
+  for (const n of notes) assert.match(n, /^(Paseo: |Agent: |Agent step: )/, n);
 });
 
 test("a call that starts in Brainstorm is told so, and a Voice call is told nothing about modes", async (t) => {
@@ -1221,4 +1203,80 @@ test("a request sent from Review during a call reaches Voice in the chat update,
     serializeBoundedBriefing(update),
     /\{"from":"Voice, to the agent","text":"Switch to port 8080\."\},\{"from":"Agent","text":"Switched to port 8080\."\}/,
   );
+});
+
+test("the same words handed over twice with nothing new said are one request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const told = (x, id) => x.transport.delegationContexts.filter((c) => c.id === id).map((c) => c.text);
+  const again = async (x) => {
+    await x.ask("Check the fare to Lisbon");
+    t.mock.timers.tick(1500);
+    await settle(10);
+  };
+  for (const answered of [false, true]) {
+    // As recorded in a real call: once while the agent was still working,
+    // once just after it had answered.
+    const x = await open(t, answered ? { runHandler: () => ({ status: "idle", reply: "42 euros." }) } : {});
+    x.say("Check the fare to Lisbon");
+    await x.ask("Check the fare to Lisbon");
+    await settle(10);
+    await again(x);
+    assert.equal(x.sent().length, 1);
+    assert.deepEqual(told(x, "d2"), ["Paseo: The agent already has this request. Stay silent."]);
+    // Said again by the user, the same words are a new request.
+    x.say("Check the fare to Lisbon");
+    await x.ask("Check the fare to Lisbon");
+    assert.equal(x.sent().length, 2);
+    // Other words with nothing new said are still a request of their own.
+    await x.ask("And the fare to Porto");
+    t.mock.timers.tick(1500);
+    await settle(10);
+    assert.equal(x.sent().length, 3);
+    // So are the same words while the user's next sentence is still being recognised.
+    x.words("Yes");
+    await x.ask("And the fare to Porto");
+    t.mock.timers.tick(1500);
+    await settle(10);
+    assert.equal(x.sent().length, 4);
+  }
+});
+
+test("a repeated request waits for the first to be delivered, and goes out only if the first did not", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const outcome of ["delivered", "rejected", "unconfirmed"]) {
+    let release;
+    let first = true;
+    const x = await open(t, {
+      send: (text) =>
+        first && text.includes("Requested task:")
+          ? new Promise((resolve, reject) => {
+              first = false;
+              release = () =>
+                outcome === "delivered"
+                  ? resolve()
+                  : reject(new Error(outcome === "rejected" ? "sendAgentMessage rejected" : "socket closed"));
+            })
+          : undefined,
+    });
+    const told = () => x.transport.delegationContexts.filter((c) => c.id === "d2").map((c) => c.text);
+    x.say("Check the fare to Lisbon");
+    await x.ask("Check the fare to Lisbon");
+    await x.ask("Check the fare to Lisbon");
+    t.mock.timers.tick(1500);
+    await settle(10);
+    // Nothing is said about the repeat while the first is on its way.
+    assert.deepEqual(told(), []);
+    release();
+    await settle(20);
+    if (outcome === "rejected") {
+      assert.equal(x.host.runCalls.length, 2);
+      continue;
+    }
+    assert.equal(x.host.runCalls.length, 1);
+    assert.deepEqual(told(), [
+      outcome === "delivered"
+        ? "Paseo: The agent already has this request. Stay silent."
+        : "Paseo: This request was already handed over and its delivery is unconfirmed. Do not hand it over again. Stay silent.",
+    ]);
+  }
 });

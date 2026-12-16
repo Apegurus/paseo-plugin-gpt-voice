@@ -2,6 +2,7 @@ import { deliverReply, Speech, type SpokenReply } from "./speech";
 import { initiativeChange, initiativeInstruction } from "./conversation";
 import { Activity, approval } from "./activity";
 import { permissionReply } from "./routing";
+import { trace } from "./trace";
 import type { Approval } from "../shared/activity";
 import { randomUUID } from "node:crypto";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -40,8 +41,6 @@ const USER_WORDS_FRESH_MS = 2500;
 // A transcript can trail its speech. One that first appears this soon after
 // leaving Brainstorm is treated as Brainstorm speech.
 const BRAINSTORM_TAIL_MS = 1500;
-// Routine work steps reach the voice context at most this often.
-const FACTS_INTERVAL_MS = 30000;
 const MAX_TIMELINE_PAGES = 5;
 const TIMELINE_PAGE_LIMIT = 120;
 import { Journal, type Handle } from "./journal";
@@ -102,11 +101,12 @@ interface ActiveSession {
   brainstormNotes: boolean;
   activity: Activity;
   updates: NonNullable<VoiceSessionSnapshot["updates"]>;
-  facts?: { text: string; key: string; at: number };
   // The latest finalized user turn, and the one the last request went out with.
   userSeq: number;
   userAt: number;
   claimed: number;
+  // The last request handed over in this call, with the user turn it came after.
+  lastRequest?: { text: string; userSeq: number; op: Delivery };
   // The user's latest speech was private, even if it produced no turn.
   userPrivate: boolean;
   privateUntil: number;
@@ -457,10 +457,11 @@ export class VoiceSessionManager {
     await s.journal.flush();
     if (this.session !== s || s.abort.signal.aborted) throw new Error("Voice stopped while connecting.");
     s.status = "live";
+    trace("started", { call: s.id.slice(-8), updates: s.updates });
     this.renew(s);
     this.update(s);
     this.scheduleBriefingRefresh(s);
-    this.inform(s);
+    this.flushSpeech(s);
     return {
       sessionId: id,
       owner: s.owner,
@@ -480,11 +481,7 @@ export class VoiceSessionManager {
     if (this.session !== s || s.status !== "live") return;
     const first = !s.captions.has(role);
     s.captions.add(role);
-    if (role === "user") {
-      s.speech.heard();
-      // Someone started talking. Voice may be asked about the work next.
-      if (first) this.inform(s, true);
-    }
+    if (role === "user") s.speech.heard();
     // Speech that starts in Brainstorm stays private, even if the mode
     // changes before the sentence ends or before its transcript begins.
     if (s.mode !== "ordinary" || (first && Date.now() < s.privateUntil)) s.privateCaptions.add(role);
@@ -543,8 +540,6 @@ export class VoiceSessionManager {
     this.update(s);
     if (role !== "user") return;
     for (const send of s.waiting.splice(0)) send();
-    // Voice is about to answer. Give it the current state of the work.
-    this.inform(s, true);
   }
 
   // The few reasons a request stays with Voice. None of them reads the
@@ -573,9 +568,11 @@ export class VoiceSessionManager {
   private delegate(s: ActiveSession, d: VoiceDelegationEvent) {
     if (this.session !== s || s.status !== "live" || s.seen.has(d.delegationId)) return;
     s.seen.add(d.delegationId);
+    trace("handoff", { id: d.delegationId.slice(-6), result: "arrived", chars: d.prompt.length });
     const rev = s.modeRevision;
     const refusal = this.refusal(s, d.prompt);
     if (refusal) {
+      trace("handoff", { id: d.delegationId.slice(-6), result: "refused" });
       s.claimed = s.userSeq;
       this.reply(s, d.delegationId, refusal);
       return;
@@ -626,14 +623,38 @@ export class VoiceSessionManager {
     // Sent or refused, these words are spent. A later request waits for new ones.
     s.claimed = s.userSeq;
     if (refusal) {
+      trace("handoff", { id: d.delegationId.slice(-6), result: "refused" });
       this.reply(s, d.delegationId, refusal);
       return;
     }
+    // Voice sometimes hands the same words over twice. With nothing new said
+    // by the user, finished or still being recognised, that is one request,
+    // unless the first never went out.
+    const text = d.prompt.trim();
+    const last = s.lastRequest;
+    if (last?.text === text && last.userSeq === s.userSeq && !s.captions.has("user")) {
+      if (s.relayMessages.get(last.op.id)) {
+        void s.submissions.then(() => this.relay(s, d, ending, asked, rev));
+        return;
+      }
+      if (last.op.status === "accepted" || last.op.status === "unknown") {
+        trace("handoff", { id: d.delegationId.slice(-6), result: "repeat" });
+        s.transport?.sendDelegationContext(
+          d.delegationId,
+          "commentary",
+          last.op.status === "accepted"
+            ? "Paseo: The agent already has this request. Stay silent."
+            : "Paseo: This request was already handed over and its delivery is unconfirmed. Do not hand it over again. Stay silent.",
+        );
+        return;
+      }
+    }
     const generation = s.generation;
-    const candidate = createCandidate(s.journal, "queue", d.prompt.trim(), undefined, {
+    const candidate = createCandidate(s.journal, "queue", text, undefined, {
       userSeq: s.userSeq,
     });
     const op = candidate.delivery;
+    s.lastRequest = { text, userSeq: s.userSeq, op };
     void s.journal.save(op);
     const allowed = async () => {
       const settings = await this.readSettings();
@@ -650,6 +671,7 @@ export class VoiceSessionManager {
     s.submissions = dispatch(s.journal, candidate, allowed, s.submissions)
       .then(() => {
         s.relayMessages.set(op.id, null);
+        trace("handoff", { id: d.delegationId.slice(-6), result: op.status });
         this.update(s);
         if (!this.current(s)) return;
         if (op.status === "unknown") {
@@ -771,12 +793,12 @@ export class VoiceSessionManager {
         s.activity.end(row.turnId, "completed", answer.item.text);
         this.rememberReply(s, row.turnId, answer.seqEnd, answer.item.text);
         this.finish(s, op, id, "completed", answer.item.text);
-        this.inform(s);
+        this.flushSpeech(s);
         this.update(s);
       } else if (result.status === "error") {
         s.activity.end(row.turnId, "failed");
         this.finish(s, op, id, "failed", "");
-        this.inform(s);
+        this.flushSpeech(s);
       }
       return;
     }
@@ -834,7 +856,7 @@ export class VoiceSessionManager {
     }
     // Voice speaks the agent's own explanation of a failure when there is one.
     this.finish(s, s.journal.deliveries.get(w.key)!, w.id, outcome, outcome === "canceled" ? "" : said);
-    this.inform(s);
+    this.flushSpeech(s);
     this.update(s);
   }
   private rememberReply(s: ActiveSession, turn: string, seq: number, reply: string) {
@@ -930,7 +952,7 @@ export class VoiceSessionManager {
         void this.refetchActivity(s)
           .then(() => {
             this.update(s);
-            this.inform(s);
+            this.flushSpeech(s);
           })
           .catch(() => {});
         this.scheduleBriefingRefresh(s);
@@ -982,7 +1004,7 @@ export class VoiceSessionManager {
           return;
         if (s.activity.state.gap && s.activity.state.outcome) s.speech.clearProgress();
         if (step) this.queueSpeech(s, step, step.includes("failed"));
-        this.inform(s);
+        this.flushSpeech(s);
         this.update(s);
       }
     });
@@ -1025,7 +1047,7 @@ export class VoiceSessionManager {
           s.speech.clearProgress();
           this.scheduleBriefingRefresh(s);
         }
-        this.inform(s);
+        this.flushSpeech(s);
         this.update(s);
       }),
     );
@@ -1087,6 +1109,10 @@ export class VoiceSessionManager {
     for (const send of last) send(open);
     j.call.ended = new Date().toISOString();
     j.call.interrupted = !userEnd;
+    trace("closed", {
+      by: userEnd ? "user" : "drop",
+      sinceRenewal: Date.now() - (s.deadline - this.leaseMs),
+    });
     j.call.incomplete = !!s.captions.size;
     j.call.work =
       s.workState === "working" || s.pendingPermissions.size
@@ -1321,7 +1347,7 @@ export class VoiceSessionManager {
       s.degraded = input.degraded;
       if (!s.degraded) {
         this.scheduleBriefingRefresh(s);
-        this.inform(s);
+        this.flushSpeech(s);
       }
     }
     if (input.permissionId) {
@@ -1360,7 +1386,7 @@ export class VoiceSessionManager {
     if (!s || s.agentId !== agentId || !this.current(s)) return;
     s.pendingPermissions.set(requestId, details ?? approval({ id: requestId, name: toolName }));
     s.workState = "awaiting_permission";
-    this.inform(s);
+    this.flushSpeech(s);
     this.update(s);
   }
   async onAgentPermissionResolved(agentId: string, requestId: string, _behavior: string) {
@@ -1375,7 +1401,7 @@ export class VoiceSessionManager {
         if (op) void this.follow(s, op, id).catch(() => {});
       }
     }
-    this.inform(s);
+    this.flushSpeech(s);
     this.update(s);
   }
   async onAgentTurnEnded(agentId: string, outcome: string, turnId?: string | null) {
@@ -1469,7 +1495,7 @@ export class VoiceSessionManager {
     // A matched live result will speak for itself once send() resolves.
     if (announceCompletion && !this.awaitingAcceptance(s, turnId))
       this.queueSpeech(s, s.activity.state.step, true);
-    this.inform(s);
+    this.flushSpeech(s);
     this.update(s);
   }
   archive(agentId: string) {
@@ -1490,10 +1516,7 @@ export class VoiceSessionManager {
     this.subscribers.clear();
   }
   private beginWork(s: ActiveSession, id: string, started?: string | null) {
-    if (s.activity.start(id, started)) {
-      s.speech.clearProgress(true);
-      s.facts = undefined;
-    }
+    if (s.activity.start(id, started)) s.speech.clearProgress(true);
   }
   private async refetchActivity(s: ActiveSession) {
     const h = s.journal.handle;
@@ -1579,6 +1602,7 @@ export class VoiceSessionManager {
     ];
     speech.wait(urgent.length > 0 || speech.noticed, urgent, () => {
       if (!this.live(s) || !s.transport) return;
+      trace("floor", { quiet: speech.quiet });
       if (sendAlert() || sendReply()) {
         // An alert or a final answer supersedes stale progress.
         speech.clearProgress();
@@ -1595,38 +1619,6 @@ export class VoiceSessionManager {
       // Whatever is still waiting gets its own pause.
       this.flushSpeech(s);
     });
-  }
-  private inform(s: ActiveSession, now = false) {
-    if (!this.live(s)) return;
-    const a = s.activity;
-    const count = s.pendingPermissions.size;
-    a.readiness(count);
-    this.flushSpeech(s);
-    const state = {
-      outcome: a.state.outcome,
-      queued: a.state.queue,
-      gap: a.state.gap,
-      error: a.state.error,
-      retry: a.state.retry,
-      approvals: count,
-      ready: a.state.ready,
-      watching: a.state.watching,
-      active: !a.state.outcome && s.workState === "working",
-    };
-    // Only what is set. An absent field reads as none, false or zero.
-    const text = JSON.stringify(
-      { step: a.state.step, done: a.state.done.slice(-3), changes: a.state.changes.slice(-5), ...state },
-      (_, v) => (v === null || v === false || v === 0 || (Array.isArray(v) && !v.length) ? undefined : v),
-    );
-    if (text === s.facts?.text) return;
-    // A changed outcome, error or approval goes out at once. Routine steps
-    // wait for the next spoken turn or the interval, so tool-heavy work
-    // cannot fill the voice context with status blocks.
-    const key = JSON.stringify(state);
-    const at = Date.now();
-    if (!now && s.facts && key === s.facts.key && at - s.facts.at < FACTS_INTERVAL_MS) return;
-    s.facts = { text, key, at };
-    s.transport?.sendSessionContext("commentary", "Agent status: " + text);
   }
   private scheduleBriefingRefresh(session: ActiveSession): void {
     if (!this.canRefresh(session)) return;
