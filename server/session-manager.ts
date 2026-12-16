@@ -783,7 +783,7 @@ export class VoiceSessionManager {
   }
 
   // Without turn identities, one end notice is matched to one turn: the
-  // earliest request that was already sent when the notice arrived and whose
+  // earliest request Paseo had already accepted when the notice arrived and whose
   // own stretch, from its row to the next user message, shows agent activity.
   // Turns run one after another, so that is the turn that ended. A notice that
   // finds no such request belonged to some other turn. The answer is the last
@@ -822,11 +822,18 @@ export class VoiceSessionManager {
     const answer = stretch(w.at).findLast((e) => e.item.type === "assistant_message");
     const said = answer?.item.type === "assistant_message" ? answer.item.text : "";
     if (said) this.rememberReply(s, w.key, answer!.seqEnd, said);
+    // Earlier requests with nothing of their own ended with this turn or
+    // before it. Which is not known, so their outcome stays open in the record.
+    for (const earlier of order.slice(0, ended)) {
+      s.active.delete(earlier.key);
+      s.transport?.sendDelegationContext(
+        earlier.id,
+        "commentary",
+        "Paseo: No separate result for this request. Stay silent.",
+      );
+    }
     // Voice speaks the agent's own explanation of a failure when there is one.
     this.finish(s, s.journal.deliveries.get(w.key)!, w.id, outcome, outcome === "canceled" ? "" : said);
-    // Earlier requests with nothing of their own were taken in the same turn.
-    for (const grouped of order.slice(0, ended))
-      this.finish(s, s.journal.deliveries.get(grouped.key)!, grouped.id, outcome, "", w.key);
     this.inform(s);
     this.update(s);
   }
@@ -846,14 +853,7 @@ export class VoiceSessionManager {
     }
     return false;
   }
-  private finish(
-    s: ActiveSession,
-    op: Delivery,
-    id: string,
-    outcome: TurnOutcome,
-    reply: string,
-    turn = op.turnId ?? op.id,
-  ) {
+  private finish(s: ActiveSession, op: Delivery, id: string, outcome: TurnOutcome, reply: string) {
     if (!s.active.delete(op.id)) return;
     if (
       !s.active.size &&
@@ -865,6 +865,7 @@ export class VoiceSessionManager {
     void s.journal.save(op);
     // Paseo can group several user messages in one turn. Record every
     // delivery, but announce that turn's answer just once.
+    const turn = op.turnId ?? op.id;
     if (outcome === "canceled") {
       s.settledTurns.set(turn, outcome);
       return;
@@ -1385,8 +1386,8 @@ export class VoiceSessionManager {
       // A provider without turn identities still owes its answer.
       // The host may wait for this hook before it confirms a stop.
       const settled = outcome === "completed" || outcome === "canceled" ? outcome : "failed";
-      // A request made after this notice cannot be the turn that ended.
-      const sent = new Set([...s.active.keys(), ...s.relayMessages.keys()]);
+      // A request Paseo accepts after this notice cannot be the turn that ended.
+      const sent = new Set(s.active.keys());
       s.unidentified = s.unidentified.then(() => this.settleUnidentified(s, settled, sent)).catch(() => {});
       return;
     }

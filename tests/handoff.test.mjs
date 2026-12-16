@@ -701,9 +701,58 @@ test("without turn identities, two requests the agent took in one turn are answe
   assert.deepEqual(x.replies(), ["Agent: The fare is 42 euros."]);
   assert.ok(
     x.transport.delegationContexts.some(
-      (c) => c.text === "Paseo: Already answered in the same agent turn. Stay silent.",
+      (c) => c.text === "Paseo: No separate result for this request. Stay silent.",
     ),
   );
+  // Whether the first request ended with the second or before it is not known.
+  assert.deepEqual(
+    (await x.history()).receipt.operations.map((o) => o.execution),
+    ["unknown", "completed"],
+  );
+});
+
+test("without turn identities, a request still on its way does not take an earlier failure", async (t) => {
+  let hold = false;
+  const preflight = Promise.withResolvers();
+  const lookup = Promise.withResolvers();
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+    onRefetch(options) {
+      if (hold && options.limit === 5) return preflight.promise;
+      if (hold && options.limit === 120) {
+        hold = false;
+        return lookup.promise;
+      }
+    },
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  hold = true;
+  x.say("And the hotel.");
+  await x.ask("Check the hotel prices.");
+  assert.equal(x.sent().length, 1);
+  // The first request fails without a word while the second has not reached Paseo.
+  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  preflight.resolve();
+  await settle(12);
+  assert.equal(x.sent().length, 2);
+  x.timeline({ type: "assistant_message", text: "Looking for hotels." }, undefined);
+  lookup.resolve();
+  await settle();
+  assert.equal(x.state().activeDelegations, 2);
+  x.timeline({ type: "assistant_message", text: "Hotels start at 90 euros." }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.deepEqual(x.replies(), ["Agent: Hotels start at 90 euros."]);
+  // The earlier failure is not recorded as the later success.
+  assert.deepEqual(
+    (await x.history()).receipt.operations.map((o) => o.execution),
+    ["unknown", "completed"],
+  );
+  assert.equal(x.state().activeDelegations, 0);
 });
 
 test("a close that timed out sends nothing afterwards", async (t) => {
