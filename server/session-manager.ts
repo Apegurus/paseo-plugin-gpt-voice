@@ -49,7 +49,13 @@ import type { CallRef, ReviewInput, Receipt, Delivery, Turn } from "../shared/de
 
 type Mode = VoiceSessionSnapshot["mode"];
 type TurnOutcome = "completed" | "failed" | "canceled";
-type PendingRelay = { end?: { turnId: string; outcome: TurnOutcome; reply: string } };
+type PendingRelay = {
+  end?: { turnId: string; outcome: TurnOutcome; reply: string };
+  // Settles once this request is registered or turned down.
+  done?: Promise<void>;
+};
+// One request as Voice worded it: the copy that stands for it now.
+type Handed = { op: Delivery };
 interface CloseSummary {
   contextSynced: boolean;
   unsyncedTurns: number;
@@ -106,7 +112,7 @@ interface ActiveSession {
   userAt: number;
   claimed: number;
   // The requests handed over since the user's last finished turn, by their words.
-  handed: { userSeq: number; byText: Map<string, Delivery> };
+  handed: { userSeq: number; byText: Map<string, Handed> };
   // The user's latest speech was private, even if it produced no turn.
   userPrivate: boolean;
   privateUntil: number;
@@ -613,12 +619,12 @@ export class VoiceSessionManager {
     ending?: () => boolean,
     asked = false,
     rev = s.modeRevision,
-    again = false,
+    repeatOf?: Handed,
   ) {
     if (!this.current(s)) return;
     // A stop in progress finishes first. The request then counts as new work.
     if (s.canceling) {
-      void s.canceling.done.then(() => this.relay(s, d, ending, asked, rev, again));
+      void s.canceling.done.then(() => this.relay(s, d, ending, asked, rev, repeatOf));
       return;
     }
     const refusal = this.refusal(s, d.prompt, true, asked);
@@ -630,30 +636,27 @@ export class VoiceSessionManager {
       return;
     }
     // Voice sometimes hands the same words over twice. With nothing new said
-    // by the user, finished or still being recognised, that is one request,
-    // unless the first never went out. Once matched, the repeat is decided by
-    // what became of the first, whatever is said in the meantime.
+    // by the user, finished or still being recognised, that is one request.
+    // Once matched, a repeat is decided by what becomes of the copy that
+    // stands for the request, whatever is said in the meantime. If that copy
+    // did not go out, one repeat takes its place and the others follow it.
     const text = d.prompt.trim();
     if (s.handed.userSeq !== s.userSeq) s.handed = { userSeq: s.userSeq, byText: new Map() };
-    const first = again || s.captions.has("user") ? undefined : s.handed.byText.get(text);
-    if (first) {
-      const settle = () => {
-        if (!this.current(s)) return;
-        if (first.status !== "accepted" && first.status !== "unknown") {
-          this.relay(s, d, ending, asked, rev, true);
-          return;
-        }
-        trace("handoff", { id: d.delegationId.slice(-6), result: "repeat" });
-        s.transport?.sendDelegationContext(
-          d.delegationId,
-          "commentary",
-          first.status === "accepted"
-            ? "Paseo: The agent already has this request. Stay silent."
-            : "Paseo: This request was already handed over and its delivery is unconfirmed. Do not hand it over again. Stay silent.",
-        );
-      };
-      if (s.relayMessages.get(first.id)) void s.submissions.then(settle);
-      else settle();
+    const same = repeatOf ?? (s.captions.has("user") ? undefined : s.handed.byText.get(text));
+    const landing = same && s.relayMessages.get(same.op.id);
+    if (same && landing) {
+      void landing.done?.then(() => this.relay(s, d, ending, asked, rev, same));
+      return;
+    }
+    if (same && (same.op.status === "accepted" || same.op.status === "unknown")) {
+      trace("handoff", { id: d.delegationId.slice(-6), result: "repeat" });
+      s.transport?.sendDelegationContext(
+        d.delegationId,
+        "commentary",
+        same.op.status === "accepted"
+          ? "Paseo: The agent already has this request. Stay silent."
+          : "Paseo: This request was already handed over and its delivery is unconfirmed. Do not hand it over again. Stay silent.",
+      );
       return;
     }
     const generation = s.generation;
@@ -661,7 +664,8 @@ export class VoiceSessionManager {
       userSeq: s.userSeq,
     });
     const op = candidate.delivery;
-    s.handed.byText.set(text, op);
+    if (same) same.op = op;
+    else s.handed.byText.set(text, { op });
     void s.journal.save(op);
     const allowed = async () => {
       const settings = await this.readSettings();
@@ -735,6 +739,7 @@ export class VoiceSessionManager {
       .finally(() => {
         if (op.status !== "accepted") s.relayMessages.delete(op.id);
       });
+    pending.done = s.submissions;
     this.update(s);
   }
 
@@ -1424,11 +1429,11 @@ export class VoiceSessionManager {
       // A request Paseo accepts after this notice cannot be the turn that ended.
       // One it has accepted counts even while its record is being written,
       // and the notice then waits until that request is registered.
-      const landing = [...s.relayMessages]
-        .filter(([key, pending]) => pending && s.journal.deliveries.get(key)?.status === "accepted")
-        .map(([key]) => key);
-      const sent = new Set([...s.active.keys(), ...landing]);
-      const registered = landing.length ? s.submissions : undefined;
+      const landing = [...s.relayMessages].filter(
+        ([key, pending]) => pending && s.journal.deliveries.get(key)?.status === "accepted",
+      );
+      const sent = new Set([...s.active.keys(), ...landing.map(([key]) => key)]);
+      const registered = Promise.all(landing.map(([, pending]) => pending?.done));
       s.unidentified = s.unidentified
         .then(() => registered)
         .then(() => this.settleUnidentified(s, settled, sent))

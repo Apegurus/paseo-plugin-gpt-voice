@@ -1263,10 +1263,14 @@ test("a repeated request waits for the first to be delivered, and goes out only 
             })
           : undefined,
     });
-    const told = () => x.transport.delegationContexts.filter((c) => c.id === "d2").map((c) => c.text);
+    const told = (id = "d2") =>
+      x.transport.delegationContexts
+        .filter((c) => c.id === id && c.channel === "commentary")
+        .map((c) => c.text);
     x.say("Check the fare to Lisbon");
     await x.ask("Check the fare to Lisbon");
     await x.ask("Check the fare to Lisbon");
+    if (outcome === "rejected") await x.ask("Check the fare to Lisbon");
     t.mock.timers.tick(1500);
     await settle(10);
     // Nothing is said about the repeat while the first is on its way.
@@ -1277,7 +1281,9 @@ test("a repeated request waits for the first to be delivered, and goes out only 
     release();
     await settle(20);
     if (outcome === "rejected") {
+      // One repeat takes the place of the copy that did not go out. The other follows it.
       assert.equal(x.host.runCalls.length, 2);
+      assert.deepEqual(told("d3"), ["Paseo: The agent already has this request. Stay silent."]);
       continue;
     }
     assert.equal(x.host.runCalls.length, 1);
@@ -1318,4 +1324,38 @@ test("without turn identities, an answer is not lost while its request's record 
   await settle(12);
   assert.deepEqual(x.replies(), ["Agent: Hotels start at 90 euros."]);
   assert.equal(x.state().activeDelegations, 0);
+});
+
+test("without turn identities, a request still on its way does not hold back an earlier answer", async (t) => {
+  let hold = false;
+  const written = Promise.withResolvers();
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+    onAppend(item) {
+      const record = JSON.parse(Buffer.from(item.data?.chunk ?? "", "base64").toString() || "{}");
+      if (hold && record.delivery?.status === "accepted") return written.promise;
+    },
+    // The third request never gets Paseo's acknowledgement.
+    send: (text) => (text.includes("car rental") ? new Promise(() => {}) : undefined),
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  x.timeline({ type: "assistant_message", text: "The fare is 42 euros." }, undefined);
+  hold = true;
+  x.say("And the hotel.");
+  await x.ask("Check the hotel prices.");
+  await settle(12);
+  x.say("And a car.");
+  await x.ask("Check the car rental.");
+  await settle(12);
+  assert.equal(x.sent().length, 2);
+  await x.manager.onAgentTurnEnded(agentId, "completed", null);
+  await settle();
+  assert.deepEqual(x.replies(), []);
+  written.resolve();
+  await settle(12);
+  assert.equal(x.sent().length, 3);
+  assert.deepEqual(x.replies(), ["Agent: The fare is 42 euros."]);
 });
