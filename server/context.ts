@@ -676,10 +676,6 @@ export function formatDiscussion(turns: readonly SourceTurn[], debrief = false) 
   };
 }
 
-export function formatSpokenDiscussionBlock(turns: readonly VoiceTranscriptEntry[]) {
-  return formatDiscussion(turns).block;
-}
-
 export function composeDelivery(
   sessionId: string,
   turns: readonly SourceTurn[],
@@ -707,18 +703,4 @@ export function composeDelivery(
         discussion,
       ].join("\n");
   return { ...coverage, prompt };
-}
-
-export function buildDelegatedPrompt(prompt: string, turns: readonly VoiceTranscriptEntry[]) {
-  // A repeated phrase elsewhere in the call is an independent turn.
-  const last = turns.at(-1);
-  return composeDelivery(
-    "",
-    last?.role === "user" && last.text === prompt ? turns.slice(0, -1) : turns,
-    prompt,
-  ).prompt;
-}
-
-export function buildVoiceContextSyncPrompt(sessionId: string, turns: readonly VoiceTranscriptEntry[]) {
-  return turns.some((t) => t.role === "user") ? composeDelivery(sessionId, turns) : null;
 }

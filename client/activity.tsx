@@ -220,7 +220,9 @@ export function AgentActivity({
       setNote(
         input.permissionId
           ? "Request changed or resolved. Check Paseo."
-          : "Work changed. Review the current turn.",
+          : input.updates
+            ? "Could not change. Try again."
+            : "Work changed. Review the current turn.",
       );
     } finally {
       setBusy(false);

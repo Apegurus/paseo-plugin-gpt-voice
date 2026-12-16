@@ -146,6 +146,15 @@ test("credentials are redacted for the voice service; paths and ordinary words s
   assert.doesNotMatch(secret, /abcdefghijklmnop|1234567890abcdef|4f9a8b7c|0123456789abcdefghij/);
 });
 
+test("an agent answer is spoken with its ordinary words intact", async (t) => {
+  const reply = "The risk-assessment and task-management notes are done. Send a bearer token in the header.";
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
+  x.say("Finish the notes.");
+  await x.ask("Finish the notes.");
+  assert.deepEqual(x.replies(), [reply]);
+  assert.equal(x.state().lastAgentReply, reply);
+});
+
 test("with Brainstorm notes off, Brainstorm is the one privacy switch", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const x = await open(t, {}, brainstormPrivate);
@@ -239,6 +248,41 @@ test("an answer waits for as long as the user's words keep arriving", async (t) 
     /The next answer comes from the agent, not from you/,
   );
   t.mock.timers.tick(20000);
+  assert.deepEqual(x.replies(), [reply]);
+});
+
+test("a refusal waits for the pause and for playback like an answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t, {}, paused);
+  await x.control({ mode: "brainstorm", playback: false });
+  x.say("Change the plan.");
+  await x.ask("Change the plan.");
+  t.mock.timers.tick(20000);
+  assert.deepEqual(x.replies(), []);
+  await x.control({ playback: true });
+  x.words(" and another thing");
+  t.mock.timers.tick(1900);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
+  assert.equal(x.replies().length, 1);
+  assert.match(x.replies()[0], /^Nothing sent\. Brainstorm/);
+});
+
+test("an alert that arrives while an answer waits still gets its own full pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "The fare is 42 euros.";
+  const x = await open(t, { runHandler: () => ({ status: "idle", reply }) }, paused);
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  t.mock.timers.tick(1500);
+  await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
+  // The answer's two seconds are up. The alert has waited half a second.
+  t.mock.timers.tick(600);
+  assert.deepEqual(x.spoken(), []);
+  t.mock.timers.tick(1500);
+  assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(2000);
   assert.deepEqual(x.replies(), [reply]);
 });
 
@@ -786,4 +830,146 @@ test("the pause before an answer follows the setting", async (t) => {
     assert.deepEqual(x.replies(), [reply], String(answerDelay));
     t.mock.timers.reset();
   }
+});
+
+test("a request on its way across a round trip through Brainstorm is held", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const x = await open(t);
+  x.say("Something old.");
+  t.mock.timers.tick(5000);
+  // No new words yet, so the request waits for them.
+  await x.ask("Send the plan.");
+  await x.control({ mode: "brainstorm" });
+  await x.control({ mode: "ordinary" });
+  t.mock.timers.tick(1600);
+  await settle(20);
+  assert.equal(x.sent().length, 0);
+  assert.deepEqual(x.replies(), [
+    "Not sent to the agent. Brainstorm was switched on. The request is saved in Review.",
+  ]);
+});
+
+test("Brainstorm notes switched off during hang-up stay out of the notes", async (t) => {
+  let closing = false;
+  let reads = 0;
+  const x = await open(
+    t,
+    {},
+    { readSettings: async () => (closing ? { ...instant, syncBrainstormNotes: ++reads === 1 } : instant) },
+  );
+  x.say("We decided to ship on Friday.");
+  await x.control({ mode: "brainstorm" });
+  x.say("The budget is 50.");
+  closing = true;
+  await x.manager.stop(x.ref);
+  assert.doesNotMatch(x.notes().join("\n"), /budget is 50/);
+});
+
+test("without turn identities, a late failure notice leaves a later running request open", async (t) => {
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  x.say("And the hotel.");
+  await x.ask("Check the hotel prices.");
+  x.timeline(
+    {
+      type: "tool_call",
+      status: "running",
+      name: "shell",
+      callId: "c1",
+      detail: { type: "shell", command: "ls" },
+      error: null,
+    },
+    undefined,
+  );
+  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 1);
+  assert.deepEqual(x.replies(), ["The agent reported an error."]);
+  assert.deepEqual(
+    (await x.history()).receipt.operations.map((o) => o.execution),
+    ["failed", "unknown"],
+  );
+});
+
+test("notes confirmed by Check Paseo clear the call card's not-sent warning", async (t) => {
+  const x = await open(t, {
+    send() {
+      throw Error("transport lost");
+    },
+  });
+  x.say("Confirm a single receipt");
+  const result = await x.manager.stop(x.ref);
+  const op = result.receipt.operations[0];
+  assert.equal(result.receipt.call.syncHeld, true);
+  x.host.setQueue([{ id: op.id }]);
+  const { receipt } = await x.manager.review(x.host.api, {
+    ...x.ref,
+    revision: result.receipt.revision,
+    action: { type: "reconcile", deliveryId: op.id },
+  });
+  assert.equal(receipt.operations[0].status, "accepted");
+  assert.equal(receipt.call.syncHeld, false);
+  assert.equal(receipt.call.synced, 1);
+});
+
+test("a reworded request still marks the user's words as sent", async (t) => {
+  const x = await open(t);
+  x.say("Please check the fare");
+  await x.ask("Check the fare.");
+  await settle(10);
+  assert.equal(x.state().recentTranscript.at(-1).delegated, true);
+});
+
+test("a request carries nothing said after the user's words, and the words once", async (t) => {
+  const x = await open(t);
+  x.say("Compare fares");
+  x.voice("I will check now");
+  await x.ask("Compare fares");
+  assert.doesNotMatch(x.sent()[0], /I will check now/);
+  assert.equal(x.sent()[0].split("Compare fares").length - 1, 1);
+});
+
+test("a dropped call always ends with a closed event, after any closing snapshot", async (t) => {
+  const x = await open(t);
+  const events = [];
+  x.manager.subscribe(undefined, async (e) => {
+    events.push(e.type === "snapshot" ? (e.activeSession?.status ?? "none") : e.type);
+  });
+  x.say("Some earlier words");
+  await x.ask("Earlier request");
+  await settle(20);
+  // A request that was still waiting for its words goes out with the call.
+  x.cb.onDelegation({ delegationId: "late", prompt: "Check the fare" });
+  await x.manager.stop({ ...x.ref, interrupted: true });
+  await settle(20);
+  assert.equal(events.at(-1), "closed");
+});
+
+test("a finished sentence clears an earlier service error", async (t) => {
+  const x = await open(t);
+  x.cb.onError("boom");
+  assert.equal(x.state().lastError, "Voice service unavailable.");
+  x.say("Hello");
+  assert.equal(x.state().lastError, null);
+});
+
+test("without turn identities, a lone request whose tool was cut short still takes the notice", async (t) => {
+  const x = await open(t, {
+    anonymous: true,
+    runHandler: () => new Promise(() => {}),
+    waitHandler: () => new Promise(() => {}),
+  });
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  const tool = { type: "tool_call", status: "running", name: "shell", callId: "c1", error: null };
+  x.timeline({ ...tool, detail: { type: "shell", command: "ls" } }, undefined);
+  await x.manager.onAgentTurnEnded(agentId, "failed", null);
+  await settle();
+  assert.equal(x.state().activeDelegations, 0);
+  assert.deepEqual(x.replies(), ["The agent reported an error."]);
 });

@@ -161,6 +161,11 @@ export class Journal {
           if (op.edited || span.end < span.total) t.manual = true;
         } else t.held = true;
       }
+      // A reworded request has no exact source. Its label goes on the words behind it.
+      if (op.origin === "live" && op.status === "accepted" && !op.edited && !op.source) {
+        const asked = op.included.map((span) => turns.get(span.id)).findLast((t) => t?.role === "user");
+        if (asked) asked.delegated = true;
+      }
       const source = op.source && turns.get(op.source);
       if (source) {
         if (op.status === "accepted" || op.status === "discarded") {

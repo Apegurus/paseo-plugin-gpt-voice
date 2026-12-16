@@ -28,13 +28,12 @@ const {
   DEFAULT_SIDEBAND_MAX_CHARS,
   TRANSPORT_MAX_INITIAL_ITEMS,
   TRANSPORT_MAX_INITIAL_TOKENS,
-  buildDelegatedPrompt,
-  buildVoiceContextSyncPrompt,
+  composeDelivery,
   buildVoiceHistory,
   buildVoiceStartupContext,
   clipMessageHeadTail,
   computeBriefingUpdate,
-  formatSpokenDiscussionBlock,
+  formatDiscussion,
   normalizePromptText,
 } = await import("../server/context.ts");
 const {
@@ -342,6 +341,15 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       truncatedMessages: 2,
     });
     assert.match(defaultInstructions, /"Payments Refactor"\) running on codex\/gpt-6\.2-sol/);
+    // A title is someone's text too. A credential in it does not reach the voice service.
+    const titled = buildVoiceInstructions({
+      agentTitle: "Deploy with password=hunter2secret",
+      provider: "codex",
+      model: null,
+      earlierTurnsOmitted: 0,
+    });
+    assert.match(titled, /"Deploy with password=\[redacted\]"/);
+    assert.doesNotMatch(titled, /hunter2secret/);
     assert.match(defaultInstructions, /At least 14 earlier conversation turns were omitted/);
     assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
     assert.doesNotMatch(defaultInstructions, /\b(?:coding|developer|programmer) (?:agent|assistant)\b/i);
@@ -467,7 +475,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.ok(parsedBriefing.history.length >= 1);
   });
 
-  it("preserves the NEWEST spoken decisions in chronological order when formatSpokenDiscussionBlock exceeds MAX_SYNC_CHARS", () => {
+  it("preserves the NEWEST spoken decisions in chronological order when the discussion exceeds MAX_SYNC_CHARS", () => {
     const turns = [];
     for (let i = 1; i <= 15; i++) {
       turns.push({
@@ -478,7 +486,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
         observedAt: `2026-12-11T00:00:${String(i).padStart(2, "0")}Z`,
       });
     }
-    const block = formatSpokenDiscussionBlock(turns);
+    const block = formatDiscussion(turns).block;
     assert.ok(block.length <= 4500);
     assert.match(block, /MARKER_15/);
     assert.match(block, /MARKER_14/);
@@ -1119,13 +1127,13 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       { id: "2", sessionId: "vs_1", role: "assistant", text: "Got it, blue theme.", observedAt: "2026-12-11T00:00:01Z" },
       { id: "3", sessionId: "vs_1", role: "user", text: "Update CSS", observedAt: "2026-12-11T00:00:02Z" },
     ];
-    const delegated = buildDelegatedPrompt("Update CSS", turns);
+    const delegated = composeDelivery("", turns.slice(0, 2), "Update CSS").prompt;
     assert.match(delegated, /Use blue theme/);
     assert.match(delegated, /Got it, blue theme\./);
     assert.ok(!delegated.includes("- User (voice): Update CSS"));
 
     const remaining = turns.slice(0,2);
-    const sync = buildVoiceContextSyncPrompt("vs_1", remaining);
+    const sync = composeDelivery("vs_1", remaining);
     assert.ok(sync);
     assert.match(sync.prompt, /\[Voice Context Sync\]/);
     assert.match(sync.prompt, /Treat 'User \(voice\)' statements as the user's decisions and preferences/);

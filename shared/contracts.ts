@@ -156,13 +156,6 @@ export const voiceEventSchema = z.discriminatedUnion("type", [
     entry: voiceTranscriptEntrySchema,
   }),
   z.object({
-    type: z.literal("work_lifecycle"),
-    sessionId: z.string(),
-    agentId: z.string(),
-    workState: voiceWorkStateSchema,
-    detail: z.string(),
-  }),
-  z.object({
     type: z.literal("error"),
     sessionId: z.string(),
     agentId: z.string(),

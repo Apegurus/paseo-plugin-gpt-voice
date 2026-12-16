@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import "./ts-loader.mjs";
-const { buildVoiceContextSyncPrompt } = await import("../server/context.ts");
+const { composeDelivery } = await import("../server/context.ts");
 
 const sample = (n, width = 0) =>
   Array.from({ length: n }, (_, i) => ({
@@ -19,7 +19,7 @@ for (const [n, size] of [
 ]) {
   test("receipt exactly matches its message for " + n + " turns", () => {
     const turns = sample(n, size);
-    const result = buildVoiceContextSyncPrompt("session", turns);
+    const result = composeDelivery("session", turns);
     const sent = Array.from(result.prompt.matchAll(/- User \(voice\): note-(\d+)/g), (m) => m[1]);
     assert.equal(result.turnCount, sent.length);
     assert.ok(result.prompt.includes(result.preview));
@@ -37,7 +37,7 @@ for (const [n, size] of [
 }
 test("a long turn splits at a safe boundary and the pending suffix is identifiable", () => {
   const text = "a".repeat(1198) + "🎙️".repeat(100);
-  const result = buildVoiceContextSyncPrompt("call", [{ ...sample(1)[0], text }]);
+  const result = composeDelivery("call", [{ ...sample(1)[0], text }]);
   const range = result.included[0];
   assert.ok(range.end < text.length && range.end > 1100);
   assert.ok(result.prompt.includes(text.slice(0, range.end)));
@@ -343,6 +343,22 @@ test("an edited instruction leaves the original source for deliberate dispositio
   assert.equal(result.contextSynced, false);
   assert.equal((await x.history()).turns[0].delegated, false);
 });
+test("a long reviewed request can still be sent after a small edit", async () => {
+  const x = await setup();
+  x.cb.onTranscriptDone("user", "Use the long brief.");
+  const input = { ...x.ref, revision: (await x.history()).receipt.revision };
+  const { preview } = await x.manager.review(x.host.api, {
+    ...input,
+    action: { type: "preview", request: "x".repeat(31900), ids: [] },
+  });
+  assert.ok(preview.text.length > 32000 && preview.text.length < 40000);
+  await x.manager.review(x.host.api, {
+    ...input,
+    action: { type: "send", previewId: preview.id, text: preview.text + "!" },
+  });
+  assert.equal(x.host.runCalls.length + x.host.sentMessages.length, 1);
+  assert.equal((await x.history()).receipt.operations.at(-1).status, "accepted");
+});
 test("a later turn invalidates a preview without leaking its new content", async () => {
   const x = await setup();
   x.cb.onTranscriptDone("user", "original");
@@ -357,7 +373,8 @@ test("a later turn invalidates a preview without leaking its new content", async
       ...base,
       action: { type: "send", previewId: preview.id, text: preview.text },
     }),
-    /changed/,
+    // The review screen renews the request when it sees this wording (client/review.tsx).
+    /call changed/i,
   );
   assert.equal(x.host.sentMessages.length, 0);
   x.manager.dispose();

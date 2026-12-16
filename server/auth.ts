@@ -29,16 +29,16 @@ export function resolveCliBinary(name: string, envOverride?: string): string {
   return name;
 }
 
+// Error text comes from sign-in and network failures, so anything after
+// "Bearer" goes, however short. Conversation text uses scrubVoiceText alone,
+// which leaves ordinary words such as "risk-assessment" intact.
 export function sanitizeErrorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  return redactVoiceText(text).slice(0, 400);
-}
-
-export function redactVoiceText(text: string): string {
   return scrubVoiceText(text)
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
-    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted-jwt]");
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted-jwt]")
+    .slice(0, 400);
 }
 
 export function decodeJwtExpMs(token: string): number | null {

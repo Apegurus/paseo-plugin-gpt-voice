@@ -252,6 +252,7 @@ function VoiceSurface({
   const active = state.remoteSession;
   const ref = store.credentials();
   const own = !!active && ref?.sessionId === active.sessionId;
+  const ending = active?.status === "closing";
   const target = useAgent(agentId ?? "");
   const other = !!agentId && !!active && agentId !== active.agentId;
   const previous = state.receipt;
@@ -564,7 +565,9 @@ function VoiceSurface({
     : active
       ? own
         ? "Call in progress"
-        : "Voice in another window"
+        : ending
+          ? "Call ending…"
+          : "Voice in another window"
       : switching
         ? "Switch conversation"
         : receipt
@@ -636,11 +639,15 @@ function VoiceSurface({
         >
           {active && (
             <View style={{ gap: 6 }}>
-              <Heading theme={theme}>{own ? currentTitle : "Call in progress"}</Heading>
+              <Heading theme={theme}>
+                {own ? currentTitle : ending ? "Call ending" : "Call in progress"}
+              </Heading>
               <Label theme={theme} muted>
                 {own
                   ? [active.provider, active.model, active.modeLabel].filter(Boolean).join(" · ")
-                  : "Use the window that started voice to see captions or control audio."}
+                  : ending
+                    ? "You can start a new call once this one has finished."
+                    : "Use the window that started voice to see captions or control audio."}
               </Label>
               <Row>
                 <Button
@@ -913,7 +920,9 @@ export function VoiceSidebarFooterItem({ openPopover }: PluginSidebarItemProps) 
         !state.remoteSession
           ? "Last voice call"
           : !owner
-            ? "Voice in another window"
+            ? state.remoteSession.status === "closing"
+              ? "Voice call ending…"
+              : "Voice in another window"
             : state.muted
               ? "Voice muted · Options"
               : "Voice live · Options"

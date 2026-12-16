@@ -23,12 +23,12 @@ export class Speech {
   private timer?: ReturnType<typeof setTimeout>;
   private heardAt = 0;
   private since?: number;
-  private urgent = false;
+  private urgent = 0;
   private lastProgress?: number;
   private seen = new Set<string>();
   private notice?: { message: string; important: boolean };
-  // A call-level reply has no delegation ID.
-  readonly replies = new Map<string | null, SpokenReply>();
+  // Answers and notices waiting to be said, by hand-off.
+  readonly replies = new Map<string, SpokenReply>();
 
   private readonly quietMs: number;
   constructor(quietMs = 0) {
@@ -39,17 +39,18 @@ export class Speech {
   heard() {
     this.heardAt = Date.now();
   }
-  // Calls `say` once it has been quiet long enough. An answer or alert that
-  // joins an optional notice already waiting starts the count again.
-  wait(waiting: boolean, urgent: boolean, say: () => void) {
+  // Calls `say` once it has been quiet long enough. `urgent` counts the
+  // answers and alerts waiting. Each new one starts the count again, so none
+  // is said sooner than a full pause after it arrived.
+  wait(waiting: boolean, urgent: number, say: () => void) {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.muted || !waiting) {
       this.since = undefined;
-      this.urgent = false;
+      this.urgent = 0;
       return;
     }
-    if (this.since === undefined || (urgent && !this.urgent)) this.since = Date.now();
+    if (this.since === undefined || urgent > this.urgent) this.since = Date.now();
     this.urgent = urgent;
     const left = Math.max(this.since, this.heardAt) + this.quietMs - Date.now();
     if (left > 0) {
@@ -57,7 +58,7 @@ export class Speech {
       return;
     }
     this.since = undefined;
-    this.urgent = false;
+    this.urgent = 0;
     say();
   }
   clearProgress(newTurn = false) {
@@ -69,7 +70,7 @@ export class Speech {
     this.heard();
   }
   close() {
-    this.wait(false, false, () => {});
+    this.wait(false, 0, () => {});
     this.clearProgress();
     this.replies.clear();
   }

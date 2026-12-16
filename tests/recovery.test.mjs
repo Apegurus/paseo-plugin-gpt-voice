@@ -212,3 +212,63 @@ test("a late call refresh cannot replace a newer reviewed summary or cross calls
   }
   store.dispose();
 });
+
+test("a start retry never moves the conversation to another account", async () => {
+  for (const status of [401, 400]) {
+    let reads = 0;
+    const accounts = [];
+    const transport = createDirectGptLiveTransport(
+      { getCredentials: async () => ({ accessToken: "t", accountId: reads++ ? "B" : "A", expiresAtMs: null }) },
+      {
+        fetchImpl: async (_url, init) => {
+          accounts.push(init.headers["ChatGPT-Account-Id"]);
+          return new Response("", { status });
+        },
+      },
+    );
+    await assert.rejects(
+      transport.open({
+        offerSdp: "v=0",
+        instructions: "x",
+        initialItems: [
+          { role: "user", text: "one" },
+          { role: "assistant", text: "two" },
+        ],
+        callbacks: {},
+        signal: new AbortController().signal,
+      }),
+      /Codex account changed/,
+    );
+    assert.deepEqual(accounts, ["A"]);
+  }
+});
+
+test("the window that hangs up sees its call ending while the notes go out", async () => {
+  const { VoiceClientStore } = await import("../client/voice-store.ts");
+  const agentId = "agent_test_1";
+  let release;
+  const gate = new Promise((ok) => (release = ok));
+  const peer = { offerSdp: "v=0", async acceptAnswer() {}, isMuted: () => false, close() {} };
+  const store = new VoiceClientStore({ isSupported: () => true, createPeer: async () => peer });
+  const started = { owner: "owner", sessionId: "vs1", agentId, answerSdp: "v=0" };
+  store.attach({
+    subscribe: () => ({ ready: Promise.resolve(), release: async () => {} }),
+    rpc: async () => ({ ...started, receipt: { call: started } }),
+  });
+  await store.startForAgent(
+    agentId,
+    async () => started,
+    async () => ({ stopped: true }),
+  );
+  const live = { sessionId: "vs1", agentId, status: "live", revision: 1 };
+  store.setRemoteSession({ ...live, receipt: { call: started, revision: 1 } });
+  const stopping = store.stopActive(() => gate);
+  assert.equal(store.getSnapshot().remoteSession.status, "closing");
+  // The server's own picture of the closing call, as any window gets it.
+  store.setRemoteSession({ ...live, status: "closing", revision: 2 });
+  assert.equal(store.getSnapshot().remoteSession.status, "closing");
+  release({ stopped: true, receipt: { call: { ...started, ended: "x" }, revision: 2 } });
+  await stopping;
+  assert.equal(store.getSnapshot().remoteSession, null);
+  store.dispose();
+});

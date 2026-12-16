@@ -668,6 +668,10 @@ export class VoiceClientStore {
       localAgentId: null,
       muted: false,
       pinnedToExplorer: false,
+      // The server keeps the call while it sends the notes.
+      ...(result && this.state.remoteSession
+        ? { remoteSession: { ...this.state.remoteSession, status: "closing" as const } }
+        : {}),
     });
     if (!result) return;
     try {

@@ -116,7 +116,7 @@ export async function dispatch(
   }
 }
 async function submit(j: Journal, op: Delivery, text: string, allowed: Guard) {
-  if (text.length > 40000 || (op.request?.length ?? 0) > 32000) {
+  if (text.length > 40000) {
     op.reason = "Request too long. Edit before sending.";
     await j.save(op);
     return;
@@ -228,6 +228,12 @@ export class Reviews {
         const op = j.deliveries.get(a.deliveryId);
         if (!op) throw new Error(changed);
         await reconcile(j, op);
+        // The call card was written at hang-up, before this confirmation.
+        if (op.status === "accepted" && op.origin === "debrief") {
+          j.call.synced = op.included.length;
+          j.call.syncHeld = false;
+          await j.saveCall();
+        }
         if (op.status === "unknown") {
           op.checked = true;
           await j.save(op);
