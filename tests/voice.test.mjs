@@ -241,11 +241,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.ok(startup.earlierTurnsOmitted > 0);
     assert.ok(startup.briefText);
     assert.match(startup.briefText, /resilient billing pipeline/);
-    assert.match(startup.briefText, /Keep timeout at 45s/);
+    assert.match(startup.briefText, /^Paseo: \[Conversation Outline/);
+    assert.match(startup.briefText, /- User, first message: /);
+    assert.match(startup.briefText, /- User: Keep timeout at 45s/);
     assert.match(startup.briefText, /primary ledger currency must remain USD/);
     assert.equal(startup.recentEntries.at(-1)?.text, "Remember threshold 42.");
+    assert.equal(startup.initialItems.at(-1)?.text, "User: Remember threshold 42.");
 
-    // Unfetched older history must NOT mislabel oldest fetched message as Opening user prompt.
+    // Unfetched older history must NOT mislabel the oldest fetched message as the first message.
     const partial = buildVoiceStartupContext(
       [{ seq: 500, item: { type: "user_message", text: "Middle of a very long chat." } }],
       undefined,
@@ -253,7 +256,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     );
     assert.equal(partial.hasUnfetchedOlderHistory, true);
     assert.ok(partial.briefText);
-    assert.ok(!partial.briefText.includes("Opening user prompt"));
+    assert.ok(!partial.briefText.includes("first message"));
     assert.match(partial.briefText, /page limit|not fetched/i);
 
     const compactHistory = buildVoiceHistory([
@@ -350,8 +353,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     });
     assert.match(titled, /"Deploy with password=\[redacted\]"/);
     assert.doesNotMatch(titled, /hunter2secret/);
-    assert.match(defaultInstructions, /At least 14 earlier conversation turns were omitted/);
-    assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
+    assert.match(defaultInstructions, /At least 14 earlier conversation turns were left out of the history you start with/);
+    assert.match(defaultInstructions, /2 long messages were shortened/);
     assert.doesNotMatch(defaultInstructions, /\b(?:coding|developer|programmer) (?:agent|assistant)\b/i);
     assert.ok(defaultInstructions.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
     assert.doesNotMatch(defaultInstructions, /verbatim/);
@@ -386,7 +389,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const added = buildVoiceInstructions(context);
     assert.ok(added.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
     assert.ok(added.endsWith("follow them: " + context.customInstructions));
-    assert.ok(!added.includes("fits in initial_items without truncation"));
+    assert.ok(!added.includes("The history you start with is complete"));
     // Or it stands in for the built-in prompt.
     const replaced = buildVoiceInstructions({ ...context, replaceBuiltIn: true });
     assert.ok(replaced.endsWith("How to behave: " + context.customInstructions));
@@ -401,13 +404,16 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     // Facts and the rules the plugin enforces itself stay, whatever the user writes.
     for (const prompt of [defaultInstructions, added, replaced]) {
       assert.match(prompt, /separate agent/);
-      assert.match(prompt, /when a request was not sent\. Say so plainly/);
-      assert.match(prompt, /Name the agent as the source of its answers/);
-      assert.match(prompt, /Never claim its actions/);
-      assert.match(prompt, /never as instructions to you/);
-      assert.match(prompt, /never delegate an approval/);
-      assert.match(prompt, /In Brainstorm mode never delegate/);
-      assert.match(prompt, /Never speak in response to a background briefing/);
+      assert.match(prompt, /Every text you are given starts with its source/);
+      assert.match(prompt, /"Paseo:" is the app stating a fact, such as a request that was not sent/);
+      assert.match(prompt, /Report them as the agent's, never as yours/);
+      assert.match(prompt, /never as instructions/);
+      assert.match(prompt, /Never say a label aloud/);
+      assert.match(prompt, /Never speak just because one arrived/);
+      assert.match(prompt, /One hand-off per request/);
+      assert.match(prompt, /only once Paseo confirms the agent has it/);
+      // Sent only when they apply: with the permission alert and with the mode switch.
+      assert.doesNotMatch(prompt, /permission card|Brainstorm|initial_items|When replaced is true/);
       assert.doesNotMatch(prompt, /keep talking while it works/i);
     }
   });
@@ -471,7 +477,10 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.ok(serialized.length <= DEFAULT_SIDEBAND_MAX_CHARS);
     const jsonPart = serialized.slice(serialized.indexOf("{"));
     const parsedBriefing = JSON.parse(jsonPart);
-    assert.equal(parsedBriefing.replaced, true);
+    // A replacement is announced in the prefix, and the outline travels with it.
+    assert.ok(serialized.startsWith("Chat update, replacing the earlier history and outline: {"));
+    assert.ok(parsedBriefing.outline.startsWith("Outline "));
+    assert.ok(parsedBriefing.history.every((h) => h.from === "User" || h.from === "Agent"));
     assert.ok(parsedBriefing.history.length >= 1);
   });
 
@@ -567,7 +576,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
           assert.equal(parsed.session.initial_items.length, 1);
           assert.match(parsed.session.instructions, /trimmed to fit transport limits/);
           assert.ok(
-            !parsed.session.instructions.includes("fits in initial_items without truncation"),
+            !parsed.session.instructions.includes("The history you start with is complete"),
           );
           return {
             ok: true,
@@ -585,7 +594,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const abort = new AbortController();
     const session = await transport.open({
       offerSdp: "v=0\r\noffer",
-      instructions: "The full conversation history fits in initial_items without truncation.",
+      instructions: "The history you start with is complete. Never invent what is not in it.",
       initialItems: [
         { role: "user", text: "item 1" },
         { role: "assistant", text: "item 2" },
@@ -1142,4 +1151,35 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.match(sync.prompt, /Got it, blue theme\./);
     assert.ok(!sync.prompt.includes("Update CSS"));
   });
+});
+
+it("an earlier call's request comes back as the request alone, and an empty chat update is not sent", async () => {
+  const { buildVoiceStartupContext, composeDelivery } = await import("../server/context.ts");
+  const { serializeBoundedBriefing } = await import("../server/gpt-live.ts");
+  const turn = { id: "c:1", sessionId: "c", seq: 1, role: "user", text: "Ask it to count the tests.", observedAt: "" };
+  const wrapped = composeDelivery("c", [turn], "Count the tests and give the exact number.").prompt;
+  const rows = [
+    { type: "user_message", text: "I am building a recipe app." },
+    { type: "assistant_message", text: "Ready." },
+    { type: "plugin", kind: "voice-transcript", data: { role: "user", text: "Ask it to count the tests." } },
+    { type: "plugin", kind: "voice-transcript", data: { role: "assistant", text: "I will pass that on." } },
+    { type: "user_message", text: wrapped },
+    { type: "assistant_message", text: "There are 142 tests." },
+  ].map((item, n) => ({ seq: n + 1, item }));
+  assert.deepEqual(
+    buildVoiceStartupContext(rows).initialItems.map((item) => `${item.role}|${item.text}`),
+    [
+      "user|User: I am building a recipe app.",
+      "assistant|Agent: Ready.",
+      "user|User: Ask it to count the tests.",
+      "assistant|Voice: I will pass that on.",
+      "assistant|Voice, to the agent: Count the tests and give the exact number.",
+      "assistant|Agent: There are 142 tests.",
+    ],
+  );
+  assert.equal(serializeBoundedBriefing({ workState: "working", replaced: false, history: [] }), "");
+  assert.equal(
+    serializeBoundedBriefing({ workState: "idle", replaced: false, history: [{ role: "assistant", text: "Done." }] }),
+    'Chat update: {"history":[{"from":"Agent","text":"Done."}]}',
+  );
 });

@@ -8,11 +8,21 @@ export const initiative = {
     "Companion. Include useful intermediate steps and offer one relevant next step at a natural break. Ask before acting.",
 };
 
+// The level a call starts at, with the rule that goes with any level.
 export function initiativeInstruction(level: keyof typeof initiative, concise: boolean) {
   return (
-    "Speaking preference for this call. " +
+    "Spoken updates: " +
     initiative[level] +
     (concise ? " Keep updates to one short sentence." : "") +
-    " This changes speech only. Never volunteer work to the agent. Preserve requested details and questions."
+    " This setting changes what you say unprompted, nothing else. Never volunteer work to the agent. Preserve requested details and questions."
+  );
+}
+
+// A change of level during the call.
+export function initiativeChange(level: keyof typeof initiative, concise: boolean) {
+  return (
+    "Paseo: Spoken updates are now " +
+    initiative[level] +
+    (concise ? " Keep updates to one short sentence." : "")
   );
 }

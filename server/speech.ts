@@ -4,12 +4,9 @@ import type { VoiceTransportSession } from "./gpt-live";
 
 export type SpokenReply = { text: string; reviewId?: string; agentTurn?: string };
 
-// Source labels and delivery guidance travel separately. The speakable
-// payload stays the exact redacted answer, including its last words.
+// The text already names its source: "Agent:" for the agent's words, "Paseo:"
+// for a notice from the plugin.
 export function deliverReply(transport: VoiceTransportSession, id: string, reply: SpokenReply) {
-  if (reply.agentTurn) {
-    transport.sendDelegationContext(id, "commentary", "The next answer comes from the agent, not from you.");
-  }
   transport.sendDelegationContext(id, "speakable", reply.text);
 }
 

@@ -1379,7 +1379,7 @@ test("a muted listener gets the pending approval alert without a speech-start ev
   await new Promise((resolve) => setTimeout(resolve, 1850));
   const alerts = b.transport.sessionContexts.filter((c) => c.channel === "speakable");
   assert.equal(alerts.length, 1);
-  assert.match(alerts[0].text, /Permission required/);
+  assert.match(alerts[0].text, /^Paseo: The agent is waiting for a permission\./);
   assert.equal(b.host.runCalls.length, 0);
   await click("Hang up");
   assert.deepEqual(errors, []);

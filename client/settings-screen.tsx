@@ -279,7 +279,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               <SettingsSwitch
                 label="Include Brainstorm in the notes"
                 disabled={settings.saving || !draft.syncContextOnHangup}
-                hint="Brainstorm never sends requests during a call. With this on, what you said there is part of the notes. Turn it off to keep Brainstorm between you and Voice."
+                hint="Brainstorm never sends requests during a call. With this on, what you said there is part of the notes. With it off, the plugin sends none of it. Voice still remembers it until the call ends and may repeat it in a later request."
                 value={draft.syncContextOnHangup && draft.syncBrainstormNotes !== false}
                 onValueChange={(value) => update("syncBrainstormNotes", value)}
               />

@@ -40,7 +40,21 @@ export interface VoiceHistoryItem {
 export interface VoiceChatEntry extends VoiceHistoryItem {
   seq: number;
   fromVoice: boolean;
+  // A request Voice wrote for the agent in an earlier call.
+  request?: boolean;
 }
+
+// The four names Voice is given for the source of a text: User, Voice, Agent
+// and Paseo. Both chat roles are ambiguous to it: "assistant" is the agent in
+// the chat and Voice itself in a call.
+export function speaker(entry: { role: "user" | "assistant"; fromVoice?: boolean; request?: boolean }) {
+  if (entry.role === "user") return "User";
+  return entry.request ? "Voice, to the agent" : entry.fromVoice ? "Voice" : "Agent";
+}
+
+const REQUEST_INTRO =
+  "The user is on a voice call. Voice, their voice assistant, wrote the request below from what they said and will read your answer back to them.";
+const REQUEST_MARK = "\nRequested task:\n";
 
 export interface VoiceContextBudgetOptions {
   briefTokenBudget?: number;
@@ -229,6 +243,7 @@ function extractEntry(row: RawTimelineRow): {
   text: string;
   fromVoice: boolean;
   isVoiceSync: boolean;
+  request?: boolean;
 } | null {
   const { item } = row;
   if (item.type === "user_message" && typeof item.text === "string") {
@@ -236,6 +251,13 @@ function extractEntry(row: RawTimelineRow): {
     if (!trimmed) return null;
     if (isVoiceContextSyncMessage(trimmed) && /^\[Voice Context Sync\] session=vs_[\w-]+\n/.test(trimmed)) {
       return { role: "user", text: trimmed, fromVoice: true, isVoiceSync: true };
+    }
+    // An earlier call's request comes back as what Voice asked, without the
+    // wrapper and the discussion the agent got with it.
+    const mark = trimmed.startsWith(REQUEST_INTRO) ? trimmed.lastIndexOf(REQUEST_MARK) : -1;
+    if (mark >= 0) {
+      const text = trimmed.slice(mark + REQUEST_MARK.length).trim();
+      if (text) return { role: "assistant", text, fromVoice: true, isVoiceSync: false, request: true };
     }
     return { role: "user", text: trimmed, fromVoice: false, isVoiceSync: false };
   }
@@ -282,7 +304,12 @@ function collectNormalizedConversation(
       const lines = extracted.text
         .split("\n")
         .filter((line) => line.trimStart().startsWith("- "))
-        .map((line) => line.trim());
+        .map((line) =>
+          line
+            .trim()
+            .replace(/^- User \(voice\): /, "- User: ")
+            .replace(/^- Voice Assistant: /, "- Voice: "),
+        );
       if (lines.length > 0) voiceSyncBlocks.push(lines.join("\n"));
       continue;
     }
@@ -292,7 +319,8 @@ function collectNormalizedConversation(
       prev &&
       prev.role === extracted.role &&
       prev.text === extracted.text &&
-      prev.fromVoice !== extracted.fromVoice
+      prev.fromVoice !== extracted.fromVoice &&
+      !extracted.request
     ) {
       if (extracted.fromVoice) continue;
       entries.pop();
@@ -303,6 +331,7 @@ function collectNormalizedConversation(
       text: extracted.text,
       seq: row.seq,
       fromVoice: extracted.fromVoice,
+      ...(extracted.request ? { request: true } : {}),
     });
   }
 
@@ -336,16 +365,18 @@ function buildExtractiveBrief(options: {
   const countDetail =
     olderEntries.length > 0
       ? `${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} outside recent window`
-      : "earlier history beyond startup page limit";
-  sections.push(`[Conversation Outline — extractive, ${countDetail}]`);
+      : hasUnfetchedOlderHistory
+        ? "earlier history beyond startup page limit"
+        : "notes from earlier calls";
+  sections.push(`Paseo: [Conversation Outline — extractive, ${countDetail}]`);
 
   if (!hasUnfetchedOlderHistory) {
     const firstUser = allEntries.find((e) => e.role === "user");
     const firstAssistant = allEntries.find((e) => e.role === "assistant");
     const openingLines: string[] = [];
-    if (firstUser) openingLines.push(`- Opening user prompt: ${clipText(firstUser.text, 320)}`);
+    if (firstUser) openingLines.push(`- User, first message: ${clipText(firstUser.text, 320)}`);
     if (firstAssistant) {
-      openingLines.push(`- Opening assistant response: ${clipText(firstAssistant.text, 240)}`);
+      openingLines.push(`- ${speaker(firstAssistant)}, first reply: ${clipText(firstAssistant.text, 240)}`);
     }
     if (openingLines.length > 0) {
       appendWithinBudget(`Opening context:\n${openingLines.join("\n")}`);
@@ -362,9 +393,14 @@ function buildExtractiveBrief(options: {
       .flatMap((block) => block.split("\n"))
       .slice(-16)
       .map((line) => clipText(line, 240));
-    if (syncLines.length > 0) {
-      appendWithinBudget(`Previously synced voice notes:\n${syncLines.join("\n")}`);
+    // Long notes keep their newest lines instead of dropping out whole.
+    const kept: string[] = [];
+    for (const line of syncLines.toReversed()) {
+      const block = `Previously synced voice notes:\n${[line, ...kept].join("\n")}`;
+      if (estimateTextTokens([...sections, block].join("\n\n")) > briefTokenBudget) break;
+      kept.unshift(line);
     }
+    if (kept.length > 0) sections.push(`Previously synced voice notes:\n${kept.join("\n")}`);
   }
 
   if (olderEntries.length > 0) {
@@ -380,7 +416,7 @@ function buildExtractiveBrief(options: {
         const key = normalizePromptText(clipped);
         if (seen.has(key)) continue;
         seen.add(key);
-        cueLines.push(`- [${entry.role}] ${clipped}`);
+        cueLines.push(`- ${speaker(entry)}: ${clipped}`);
         if (cueLines.length >= 10) break;
       }
       if (cueLines.length >= 10) break;
@@ -540,7 +576,7 @@ export function buildVoiceStartupContext(
     initialItems.push({ role: "user", text: briefText });
   }
   for (const entry of recentEntries) {
-    initialItems.push({ role: entry.role, text: entry.text });
+    initialItems.push({ role: entry.role, text: `${speaker(entry)}: ${entry.text}` });
   }
 
   let evictedRecentCount = 0;
@@ -686,7 +722,7 @@ export function composeDelivery(
   const discussion = [coverage.notice, coverage.block].filter(Boolean).join("\n");
   const prompt = request
     ? [
-        "The user is on a voice call. Voice, their voice assistant, wrote the request below from what they said and will read your answer back to them.",
+        REQUEST_INTRO,
         discussion &&
           "Recent call discussion. The user's own words are authoritative where the request differs:",
         discussion,

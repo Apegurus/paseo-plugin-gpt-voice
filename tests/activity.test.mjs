@@ -139,7 +139,7 @@ test("Voice gets grounded facts for live questions, one review notice after sile
   x.timeline({ type: "assistant_message", text: "I propose keeping the old peer muted." });
   // A spoken question refreshes the facts Voice answers from. Nothing is sent to the agent.
   x.cb.onTranscriptDone("user", "What is it doing? Which files changed?");
-  const facts = x.transport.sessionContexts.findLast((c) => c.text.startsWith("Latest agent facts")).text;
+  const facts = x.transport.sessionContexts.findLast((c) => c.text.startsWith("Agent status: ")).text;
   assert.match(facts, /src\/call\.ts/);
   assert.match(facts, /Fix reconnect/);
   assert.match(facts, /Timeout.*retried/);
@@ -177,7 +177,7 @@ test("cancellation and unconfirmed handoffs never announce a review", async () =
     assert.equal(x.state().activity.ready, false);
     assert.deepEqual(
       x.transport.sessionContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
-      ["Turn completed"],
+      ["Agent step: Turn completed"],
     );
     await x.start("w2");
     assert.equal(x.state().activity.watching, false);
@@ -372,7 +372,7 @@ for (const timing of ["before cancel", "during cancel", "after cancel", "after c
     assert.equal(x.state().lastAgentReply, answer);
     t.mock.timers.tick(2100);
     await settle();
-    assert.deepEqual(spoken(), [{ id: "d1", channel: "speakable", text: answer }]);
+    assert.deepEqual(spoken(), [{ id: "d1", channel: "speakable", text: "Agent: " + answer }]);
     // Late or repeated hooks must not replace the answer or speak a second time.
     await x.manager.onAgentTurnEnded(agentId, "completed", next);
     x.timeline({ type: "assistant_message", text: "Stale response." }, "earlier");
@@ -439,7 +439,7 @@ for (const canceled of [true, false]) {
       stop.resolve({ canceled, message: canceled ? "Stopped" : "Already finished" });
       await cancel;
       await settle();
-      assert.deepEqual(answers(), canceled ? [] : [reply]);
+      assert.deepEqual(answers(), canceled ? [] : ["Agent: " + reply]);
       assert.equal(x.state().receipt.operations[0].execution, canceled ? "canceled" : "completed");
       assert.equal(x.state().activeDelegations, 0);
     },

@@ -57,7 +57,7 @@ async function open(t, options = {}, managerOptions = {}) {
     sent: () => host.runCalls.map((c) => c.text),
     task: (i = -1) => host.runCalls.at(i).text.split("Requested task:\n").at(-1),
     notes: () => host.sentMessages.map((m) => m.text).filter((m) => m.startsWith("[Voice Context Sync]")),
-    facts: () => transport.sessionContexts.filter((c) => c.text.startsWith("Latest agent facts")),
+    facts: () => transport.sessionContexts.filter((c) => c.text.startsWith("Agent status: ")),
     spoken: () => transport.sessionContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
     replies: () => transport.delegationContexts.filter((c) => c.channel === "speakable").map((c) => c.text),
   };
@@ -151,7 +151,7 @@ test("an agent answer is spoken with its ordinary words intact", async (t) => {
   const x = await open(t, { runHandler: () => ({ status: "idle", reply }) });
   x.say("Finish the notes.");
   await x.ask("Finish the notes.");
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
   assert.equal(x.state().lastAgentReply, reply);
 });
 
@@ -242,13 +242,11 @@ test("an answer waits for as long as the user's words keep arriving", async (t) 
   t.mock.timers.tick(400);
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(200);
-  assert.deepEqual(x.replies(), [reply]);
-  assert.match(
-    x.transport.delegationContexts.filter((c) => c.channel === "commentary").at(-1).text,
-    /The next answer comes from the agent, not from you/,
-  );
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
+  // The answer names its source itself. No separate cue travels with it.
+  assert.ok(x.transport.delegationContexts.every((c) => !/next answer comes from the agent/.test(c.text)));
   t.mock.timers.tick(20000);
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
 });
 
 test("a refusal waits for the pause and for playback like an answer", async (t) => {
@@ -265,7 +263,7 @@ test("a refusal waits for the pause and for playback like an answer", async (t) 
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(200);
   assert.equal(x.replies().length, 1);
-  assert.match(x.replies()[0], /^Nothing sent\. Brainstorm/);
+  assert.match(x.replies()[0], /^Paseo: Nothing sent\. Brainstorm/);
 });
 
 test("an alert that arrives while an answer waits still gets its own full pause", async (t) => {
@@ -280,10 +278,12 @@ test("an alert that arrives while an answer waits still gets its own full pause"
   t.mock.timers.tick(600);
   assert.deepEqual(x.spoken(), []);
   t.mock.timers.tick(1500);
-  assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
+  assert.deepEqual(x.spoken(), [
+    "Paseo: The agent is waiting for a permission. Only the user can decide it, on the Paseo permission card.",
+  ]);
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(2000);
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
 });
 
 test("a permission alert waits for the same pause as an answer", async (t) => {
@@ -299,7 +299,9 @@ test("a permission alert waits for the same pause as an answer", async (t) => {
     else t.mock.timers.tick(1900);
     assert.deepEqual(x.spoken(), []);
     t.mock.timers.tick(600);
-    assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
+    assert.deepEqual(x.spoken(), [
+      "Paseo: The agent is waiting for a permission. Only the user can decide it, on the Paseo permission card.",
+    ]);
     t.mock.timers.tick(20000);
     assert.equal(x.spoken().length, 1);
   }
@@ -357,7 +359,7 @@ test("a provider without turn identities still gets its answer spoken, once", as
   x.timeline({ type: "assistant_message", text: reply }, undefined);
   await x.manager.onAgentTurnEnded(agentId, "completed", null);
   await settle();
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
   assert.equal(x.state().activeDelegations, 0);
   assert.equal(x.state().lastAgentReply, reply);
   assert.equal((await x.history()).receipt.operations[0].execution, "completed");
@@ -480,14 +482,14 @@ test("without turn identities, one request's failure never settles a later reque
   await x.manager.onAgentTurnEnded(agentId, "failed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 1);
-  assert.deepEqual(x.replies(), ["The fare service is down."]);
+  assert.deepEqual(x.replies(), ["Agent: The fare service is down."]);
   await x.manager.onAgentTurnEnded(agentId, "failed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 1);
   x.timeline({ type: "assistant_message", text: "Hotels start at 90 euros." }, undefined);
   await x.manager.onAgentTurnEnded(agentId, "completed", null);
   await settle();
-  assert.deepEqual(x.replies(), ["The fare service is down.", "Hotels start at 90 euros."]);
+  assert.deepEqual(x.replies(), ["Agent: The fare service is down.", "Agent: Hotels start at 90 euros."]);
   assert.equal(x.state().activeDelegations, 0);
 });
 
@@ -557,7 +559,7 @@ test("without turn identities, the spoken answer is not repeated in background u
   const background = x.transport.briefings.flatMap((b) => b.history.map((h) => h.text));
   assert.deepEqual(background, ["Looking it up."]);
   t.mock.timers.tick(7000);
-  assert.deepEqual(x.replies(), ["The fare is 42 euros."]);
+  assert.deepEqual(x.replies(), ["Agent: The fare is 42 euros."]);
   // A turn that ends without a message still releases its request.
   x.say("Now book it.");
   await x.ask("Book the fare.");
@@ -569,7 +571,7 @@ test("without turn identities, the spoken answer is not repeated in background u
   await settle();
   assert.equal(x.state().activeDelegations, 0);
   t.mock.timers.tick(7100);
-  assert.equal(x.replies().at(-1), "The agent finished.");
+  assert.equal(x.replies().at(-1), "Paseo: The agent finished without a public answer.");
 });
 
 test("a Brainstorm transcript that first appears after the switch back stays private", async (t) => {
@@ -672,7 +674,7 @@ test("an answer is kept while the browser blocks playback", async (t) => {
   t.mock.timers.tick(1900);
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(200);
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
 });
 
 test("without turn identities, a request that ended silently does not hold back the next one", async (t) => {
@@ -690,7 +692,10 @@ test("without turn identities, a request that ended silently does not hold back 
   await x.manager.onAgentTurnEnded(agentId, "completed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 0);
-  assert.deepEqual(x.replies(), ["The agent finished.", "The fare is 42 euros."]);
+  assert.deepEqual(x.replies(), [
+    "Paseo: The agent finished without a public answer.",
+    "Agent: The fare is 42 euros.",
+  ]);
 });
 
 test("a close that timed out sends nothing afterwards", async (t) => {
@@ -779,10 +784,7 @@ test("a call starts at the saved spoken-update level and uses the saved prompt m
   const x = await open(t, {}, { readSettings: async () => settings });
   assert.equal(x.state().updates, "on-demand");
   const instructions = x.transport.getInstructions();
-  assert.match(
-    instructions,
-    /How to behave: Send every question to the agent\. Speaking preference for this call\. Relay\./,
-  );
+  assert.match(instructions, /How to behave: Send every question to the agent\. Spoken updates: Relay\./);
   assert.doesNotMatch(instructions, /Hand off to the agent whenever/);
 });
 
@@ -805,7 +807,7 @@ test("an answer waits for quiet counted from its own arrival and from the user's
   t.mock.timers.tick(1900);
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(200);
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
 });
 
 test("the pause before an answer follows the setting", async (t) => {
@@ -827,7 +829,7 @@ test("the pause before an answer follows the setting", async (t) => {
     assert.deepEqual(x.replies(), [], String(answerDelay));
     t.mock.timers.tick(200);
     await settle();
-    assert.deepEqual(x.replies(), [reply], String(answerDelay));
+    assert.deepEqual(x.replies(), ["Agent: " + reply], String(answerDelay));
     t.mock.timers.reset();
   }
 });
@@ -845,7 +847,7 @@ test("a request on its way across a round trip through Brainstorm is held", asyn
   await settle(20);
   assert.equal(x.sent().length, 0);
   assert.deepEqual(x.replies(), [
-    "Not sent to the agent. Brainstorm was switched on. The request is saved in Review.",
+    "Paseo: Not sent to the agent. Brainstorm was switched on. The request is saved in Review.",
   ]);
 });
 
@@ -889,7 +891,7 @@ test("without turn identities, a late failure notice leaves a later running requ
   await x.manager.onAgentTurnEnded(agentId, "failed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 1);
-  assert.deepEqual(x.replies(), ["The agent reported an error."]);
+  assert.deepEqual(x.replies(), ["Paseo: The agent reported an error."]);
   assert.deepEqual(
     (await x.history()).receipt.operations.map((o) => o.execution),
     ["failed", "unknown"],
@@ -971,5 +973,69 @@ test("without turn identities, a lone request whose tool was cut short still tak
   await x.manager.onAgentTurnEnded(agentId, "failed", null);
   await settle();
   assert.equal(x.state().activeDelegations, 0);
-  assert.deepEqual(x.replies(), ["The agent reported an error."]);
+  assert.deepEqual(x.replies(), ["Paseo: The agent reported an error."]);
+});
+
+test("long notes from one call still reach the next call's history", async (t) => {
+  const x = await open(t);
+  for (let i = 1; i <= 20; i++) x.say(`Decision ${i}: ` + "we keep the long explanation going ".repeat(9));
+  await x.manager.stop(x.ref);
+  assert.equal(x.notes().length, 1);
+  // Close and reopen. The new call starts from the chat, notes included.
+  await x.manager.start(x.host.api, { agentId, offerSdp: "v=0 synthetic" });
+  const outline = x.transport.getInitialItems()[0].text;
+  assert.match(outline, /Previously synced voice notes/);
+  assert.match(outline, /Decision 20:/);
+  // The newest lines that fit are kept, not all sixteen and not none.
+  const kept = outline.match(/Decision \d+:/g).length;
+  assert.ok(kept >= 8 && kept < 16, String(kept));
+});
+
+test("every text the plugin sends during a call names its source", async (t) => {
+  let finish;
+  const x = await open(t, { runHandler: () => new Promise((resolve) => (finish = resolve)) });
+  const said = () => [...x.transport.sessionContexts, ...x.transport.delegationContexts].map((c) => c.text);
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  assert.ok(said().includes("Paseo: The agent has this request. No result yet."));
+  finish({ status: "idle", reply: "The fare is 84 euros." });
+  await settle();
+  assert.deepEqual(x.replies(), ["Agent: The fare is 84 euros."]);
+  await x.control({ updates: "detailed", concise: true });
+  await x.control({ mode: "brainstorm" });
+  await x.control({ mode: "ordinary" });
+  const notes = said();
+  assert.ok(notes.some((n) => n.startsWith("Paseo: Spoken updates are now Companion.")));
+  assert.ok(notes.some((n) => n.startsWith("Paseo: Brainstorm is on. Do not hand off")));
+  assert.ok(notes.some((n) => n.startsWith("Paseo: Brainstorm is off.")));
+  // Nothing goes out without one of the four names, and the old separate cue is gone.
+  for (const n of notes) assert.match(n, /^(Paseo: |Agent: |Agent status: |Agent step: )/, n);
+});
+
+test("a status note lists only what is set", async (t) => {
+  const x = await open(t);
+  x.say("Check the fare.");
+  await x.ask("Check the fare to Lisbon.");
+  // The next word the user says brings the current status.
+  x.words("and");
+  const status = x.facts().at(-1).text;
+  assert.match(status, /^Agent status: \{/);
+  const state = JSON.parse(status.slice("Agent status: ".length));
+  assert.equal(state.active, true);
+  for (const key of ["gap", "approvals", "ready", "watching", "changes", "error", "retry"])
+    assert.ok(!(key in state), key);
+});
+
+test("a call that starts in Brainstorm is told so, and a Voice call is told nothing about modes", async (t) => {
+  const x = await open(t);
+  assert.doesNotMatch(x.transport.getInstructions(), /Brainstorm/);
+  const host = createFakePaseo({});
+  const transport = createFakeTransport();
+  const manager = new VoiceSessionManager(transport.adapter, brainstormPrivate);
+  t.after(() => manager.dispose());
+  await manager.start(host.api, { agentId, offerSdp: "v=0 synthetic", mode: "brainstorm" });
+  assert.match(
+    transport.getInstructions(),
+    /Paseo: Brainstorm is on\. Do not hand off until the user switches back\. What is said now is not sent to the agent\.$/,
+  );
 });

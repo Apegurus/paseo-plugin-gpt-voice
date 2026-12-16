@@ -256,7 +256,7 @@ test("a completed delegation during a connection gap updates its receipt and rep
   await x.finish(turnId);
   assert.equal(x.state().receipt.operations[0].execution, "completed");
   assert.equal(x.state().activeDelegations, 0);
-  assert.deepEqual(x.replies(), ["All 31 checks passed."]);
+  assert.deepEqual(x.replies(), ["Agent: All 31 checks passed."]);
   assert.equal(x.host.runCalls.length, 1);
 });
 test("a short reconnect preserves outstanding approval alerts but never reads a resolved one", async (t) => {
@@ -271,7 +271,7 @@ test("a short reconnect preserves outstanding approval alerts but never reads a 
     await x.control({ degraded: false });
     t.mock.timers.tick(600);
     assert.equal(x.spoken().length, resolved ? 0 : 1);
-    if (!resolved) assert.match(x.spoken()[0], /Permission required/);
+    if (!resolved) assert.match(x.spoken()[0], /^Paseo: The agent is waiting for a permission/);
     await x.manager.stop(x.ref);
   }
 });
@@ -295,7 +295,7 @@ test("the wait callback alone can settle a receipt offline without replay, even 
     assert.deepEqual(x.replies(), []);
     if (resume) await x.control({ degraded: false });
     await x.manager.stop(x.ref);
-    assert.deepEqual(x.replies(), resume ? ["Final line."] : []);
+    assert.deepEqual(x.replies(), resume ? ["Agent: Final line."] : []);
     assert.equal(x.host.runCalls.length, 1);
   }
 });
@@ -410,7 +410,7 @@ test("switching modes while Paseo acknowledges a message retains the eventual an
   await x.control({ mode: "brainstorm" });
   release();
   await settle();
-  assert.deepEqual(x.replies(), ["Checks passed."]);
+  assert.deepEqual(x.replies(), ["Agent: Checks passed."]);
   assert.equal((await x.manager.stop(x.ref)).contextSynced, false);
 });
 test("mode changes keep the answer to an already accepted message", async (t) => {
@@ -432,7 +432,7 @@ test("mode changes keep the answer to an already accepted message", async (t) =>
   await x.control({ mode: "ordinary" });
   finish({ status: "idle", reply: "Tests passed." });
   await settle();
-  assert.deepEqual(x.replies(), ["Tests passed."]);
+  assert.deepEqual(x.replies(), ["Agent: Tests passed."]);
   await x.manager.stop(x.ref);
   assert.doesNotMatch(x.host.sentMessages[0].text, /Private idea/);
 });
@@ -469,7 +469,7 @@ test("interrupt preserves a waiting answer while hang-up discards it without rep
     t.mock.timers.tick(1900);
     assert.deepEqual(x.replies(), []);
     t.mock.timers.tick(200);
-    assert.deepEqual(x.replies(), hangup ? [] : ["Your reservation is tentative."]);
+    assert.deepEqual(x.replies(), hangup ? [] : ["Agent: Your reservation is tentative."]);
     assert.equal(x.host.runCalls.length, 1);
     assert.equal((await x.history()).receipt.operations[0].execution, "completed");
   }
@@ -485,7 +485,7 @@ test("a shared host turn produces one attributed response for multiple accepted 
   x.timeline({ type: "assistant_message", text: "The second offer runs through June." }, "shared");
   await x.finish("shared");
   await x.finish("shared");
-  assert.deepEqual(x.replies(), ["The second offer runs through June."]);
+  assert.deepEqual(x.replies(), ["Agent: The second offer runs through June."]);
   assert.equal(x.state().activeDelegations, 0);
   assert.deepEqual(
     (await x.history()).receipt.operations.map((op) => op.execution),
@@ -509,13 +509,13 @@ test("the initiative slider controls suggestions and groups progress without res
   t.mock.timers.tick(2000);
   step("Comparing time zones");
   t.mock.timers.tick(1000);
-  assert.deepEqual(x.spoken(), ["Comparing dates"]);
+  assert.deepEqual(x.spoken(), ["Agent step: Comparing dates"]);
   t.mock.timers.tick(14000);
   step("Summarizing responses");
   t.mock.timers.tick(2000);
   step("Comparing dates");
   t.mock.timers.tick(2000);
-  assert.deepEqual(x.spoken(), ["Comparing dates", "Summarizing responses"]);
+  assert.deepEqual(x.spoken(), ["Agent step: Comparing dates", "Agent step: Summarizing responses"]);
   await x.control({ updates: "detailed", concise: true });
   assert.match(x.transport.sessionContexts.at(-1).text, /Companion.*next step.*short sentence/);
   const request = "Ask the agent to compare the dates";
@@ -578,7 +578,7 @@ test("a final answer fulfills its review watch before the first quiet media samp
   const reply = "The report is ready for review.";
   complete({ status: "idle", reply });
   await settle();
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
   assert.equal(x.state().activity.watching, false);
   t.mock.timers.tick(6000);
   assert.deepEqual(x.spoken(), []);
@@ -598,7 +598,7 @@ test("Voice's own unfinished caption neither delays an answer nor reaches the no
   t.mock.timers.tick(900);
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(200);
-  assert.deepEqual(x.replies(), ["The earlier train."]);
+  assert.deepEqual(x.replies(), ["Agent: The earlier train."]);
   const { receipt } = await x.manager.stop(x.ref);
   assert.equal(receipt.call.incomplete, true);
   assert.doesNotMatch(x.host.sentMessages[0].text, /Orphaned caption/);
@@ -615,7 +615,9 @@ test("an alert that joins a waiting progress notice gets its own full pause", as
   t.mock.timers.tick(1900);
   assert.deepEqual(x.spoken(), []);
   t.mock.timers.tick(200);
-  assert.deepEqual(x.spoken(), ["Permission required. Review the request in Paseo."]);
+  assert.deepEqual(x.spoken(), [
+    "Paseo: The agent is waiting for a permission. Only the user can decide it, on the Paseo permission card.",
+  ]);
   t.mock.timers.tick(20000);
   assert.equal(x.spoken().length, 1);
 });
@@ -697,7 +699,7 @@ test("a reply arriving mid-conversation reaches Voice once, only at the pause", 
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(4000);
   await settle();
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
   assert.doesNotMatch(background(), /42 euros|Check the reservation|Requested task/);
   assert.equal(x.host.runCalls.length, 1);
   assert.equal(x.spoken().length, 0);
@@ -726,7 +728,7 @@ test("chat refresh separates live handoffs by identity even before the completio
   await x.finish(turn);
   t.mock.timers.tick(1500);
   await settle();
-  assert.deepEqual(x.replies(), [reply]);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
   assert.deepEqual(updates(), [request, "The typed answer."]);
 
   // An unrelated agent turn with identical text is still a new update.
@@ -800,7 +802,7 @@ for (const mode of ["normal", "watch"]) {
     await settle();
     t.mock.timers.tick(5000);
     await settle();
-    assert.deepEqual(x.replies(), [reply]);
+    assert.deepEqual(x.replies(), ["Agent: " + reply]);
     assert.deepEqual(x.spoken(), []);
     assert.equal(x.state().activity.watching, false);
     assert.equal(x.state().receipt.operations[0].execution, "completed");
@@ -824,10 +826,10 @@ test("a pending result does not silence unrelated typed work", async (t) => {
   x.timeline({ type: "assistant_message", text: "The itinerary is ready for review." });
   await x.finish();
   t.mock.timers.tick(5000);
-  assert.deepEqual(x.spoken(), ["The work is ready for review."]);
+  assert.deepEqual(x.spoken(), ["Paseo: The work is ready for review."]);
   ack.resolve();
   await settle();
   t.mock.timers.tick(5000);
-  assert.deepEqual(x.replies(), ["The annual option saves €40."]);
+  assert.deepEqual(x.replies(), ["Agent: The annual option saves €40."]);
   assert.equal(x.state().lastAgentReply, "The itinerary is ready for review.");
 });

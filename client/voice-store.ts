@@ -138,8 +138,12 @@ export class VoiceClientStore {
       { owner: ref.owner, agentId: ref.agentId },
       (event) => {
         if (this.owner !== ref) return;
-        if (event.type === "snapshot" && event.activeSession?.sessionId === ref.sessionId)
+        if (event.type === "snapshot" && event.activeSession?.sessionId === ref.sessionId) {
+          // The snapshot holds the caption as it is now. A buffered one is older,
+          // and an empty final transcript sends nothing else to cancel it.
+          this.clearCaption();
           this.setRemoteSession(event.activeSession);
+        }
         if (event.type === "transcript_delta") this.caption(ref.sessionId, event.role, event.fullText);
         if (event.type === "transcript_done") this.clearCaption();
         if (event.type === "closed") this.handleRemoteClosed(event.sessionId);

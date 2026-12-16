@@ -272,3 +272,33 @@ test("the window that hangs up sees its call ending while the notes go out", asy
   assert.equal(store.getSnapshot().remoteSession, null);
   store.dispose();
 });
+
+test("a buffered caption does not come back after an empty final transcript", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  const { VoiceClientStore } = await import("../client/voice-store.ts");
+  const agentId = "agent_test_1";
+  const peer = { offerSdp: "v=0", async acceptAnswer() {}, isMuted: () => false, close() {} };
+  const store = new VoiceClientStore({ isSupported: () => true, createPeer: async () => peer });
+  const started = { owner: "owner", sessionId: "vs1", agentId, answerSdp: "v=0" };
+  const live = { sessionId: "vs1", agentId, status: "live", receipt: { call: started, revision: 1 } };
+  let push;
+  store.attach({
+    subscribe(_def, _input, handler) {
+      push = handler;
+      return { ready: Promise.resolve(), release: async () => {} };
+    },
+    rpc: async () => ({ ...live, revision: 1, liveCaptionRole: null, liveCaptionText: "" }),
+  });
+  await store.startForAgent(
+    agentId,
+    async () => started,
+    async () => ({ stopped: true }),
+  );
+  push({ type: "snapshot", activeSession: { ...live, revision: 2, liveCaptionRole: null, liveCaptionText: "" } });
+  push({ type: "transcript_delta", sessionId: "vs1", agentId, role: "user", delta: "uh", fullText: "uh" });
+  // The service closes the turn with no text. The server clears the caption and sends only a snapshot.
+  push({ type: "snapshot", activeSession: { ...live, revision: 3, liveCaptionRole: null, liveCaptionText: "" } });
+  t.mock.timers.tick(100);
+  assert.equal(store.getSnapshot().remoteSession.liveCaptionText, "");
+  store.dispose();
+});

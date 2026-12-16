@@ -81,13 +81,13 @@ function ConversationMode({
             it through.{" "}
             {notes
               ? "What you say there reaches your agent only in the notes when the call ends."
-              : "What you say there stays between you and Voice unless you select it yourself."}
+              : "The plugin sends none of it unless you select it yourself. Voice still remembers it until the call ends."}
           </Label>
           <Label theme={theme} small>
             Everything said in Voice can travel with a request and appears in the notes when the call ends.{" "}
             {notes
               ? "To keep Brainstorm out of the notes, turn off “Include Brainstorm in the notes” in Settings."
-              : "Use Brainstorm for anything the agent should never see."}
+              : "For anything the agent should never see, keep the whole call in Brainstorm."}
           </Label>
           <Label theme={theme} muted small>
             Both modes save the transcript here. Switching modes leaves existing work running. Approvals stay
@@ -322,7 +322,7 @@ function VoiceSurface({
         ? null
         : active.brainstormNotes
           ? "Brainstorm · No requests, notes when the call ends"
-          : "Brainstorm · Stays between you and Voice";
+          : "Brainstorm · No requests, no notes";
     const review = receipt?.unavailable
       ? "Recovery unavailable. Copy unsent text now."
       : receipt?.uncertain
