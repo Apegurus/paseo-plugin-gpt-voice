@@ -26,8 +26,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Unit tests
+      - name: Install Chromium
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Unit and browser tests
         run: npm test
+
+      - name: Exercise packaged entries in isolation
+        run: npm run test:production
 
       - name: Audit runtime boundary, DOM isolation, and overview policy
         run: |
@@ -46,7 +52,7 @@ jobs:
           }
           forbid_match "from ['\"](\.\./server|node:|@getpaseo/protocol|@getpaseo/plugin/client/host)" client index.client.tsx
           forbid_match "from ['\"](\.\./client|react|react-native|@getpaseo/plugin/client|@getpaseo/client|@getpaseo/protocol)" server index.server.ts
-          forbid_match "document\.|window\.|localStorage|navigator\.|className=|onClick=|<(div|span|p|a|button|input|textarea|select|form|table|tr|td|th|thead|tbody|ul|ol|li|h[1-6]|section|article|header|footer|nav|main|img|svg|iframe|pre|code|label|br|hr)([[:space:]/>])" client/playback-gate.ts client/settings-screen.tsx client/voice-store.ts client/voice-ui.tsx index.client.tsx
+          forbid_match "document\.|window\.|localStorage|navigator\.|className=|onClick=|<(div|span|p|a|button|input|textarea|select|form|table|tr|td|th|thead|tbody|ul|ol|li|h[1-6]|section|article|header|footer|nav|main|img|svg|iframe|pre|code|label|br|hr)([[:space:]/>])" $(find client -name "*.ts*" ! -name web.ts) index.client.tsx
           forbid_match "paseo plugin add|npm install|\bnpm i\b" OVERVIEW.md
 
       - name: Audit production dependencies

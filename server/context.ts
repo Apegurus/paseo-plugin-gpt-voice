@@ -18,6 +18,9 @@ export const DEFAULT_SIDEBAND_MAX_CHARS = 12_000;
 const MAX_SYNC_TURNS = 24;
 const MAX_SYNC_CHARS = 4500;
 const MAX_SINGLE_SYNC_TURN_CHARS = 1200;
+// Leave space for attribution, the acknowledgement instruction and the excerpt notice
+// inside the 40,000 character message limit. Keep live handoffs compact.
+const DEBRIEF_CHARS = 36_000;
 const ITEM_TOKEN_OVERHEAD = 6;
 const DECISION_CUE_RE =
   /\b(decid(?:e|ed|ing)|decision|constraint|require(?:d|ment)?|must|always|never|avoid|prefer|agreed|codename|milestone|port|timeout|limit|budget|target|architecture|rollback|version)\b/i;
@@ -37,7 +40,21 @@ export interface VoiceHistoryItem {
 export interface VoiceChatEntry extends VoiceHistoryItem {
   seq: number;
   fromVoice: boolean;
+  // A request Voice wrote for the agent in an earlier call.
+  request?: boolean;
 }
+
+// The four names Voice is given for the source of a text: User, Voice, Agent
+// and Paseo. Both chat roles are ambiguous to it: "assistant" is the agent in
+// the chat and Voice itself in a call.
+export function speaker(entry: { role: "user" | "assistant"; fromVoice?: boolean; request?: boolean }) {
+  if (entry.role === "user") return "User";
+  return entry.request ? "Voice, to the agent" : entry.fromVoice ? "Voice" : "Agent";
+}
+
+const REQUEST_INTRO =
+  "The user is on a voice call. Voice, their voice assistant, wrote the request below from what they said and will read your answer back to them.";
+const REQUEST_MARK = "\nRequested task:\n";
 
 export interface VoiceContextBudgetOptions {
   briefTokenBudget?: number;
@@ -80,7 +97,8 @@ export interface VoiceBriefingUpdate {
   earlierTurnsOmitted?: number;
   hasUnfetchedOlderHistory?: boolean;
   truncatedMessages?: number;
-  history: VoiceHistoryItem[];
+  // `request` marks what Voice or the Review screen asked the agent.
+  history: (VoiceHistoryItem & { request?: boolean })[];
 }
 
 export interface RawTimelineRow {
@@ -88,6 +106,8 @@ export interface RawTimelineRow {
   item: {
     type: string;
     text?: string;
+    messageId?: string;
+    clientMessageId?: string;
     kind?: string;
     data?: unknown;
   };
@@ -117,6 +137,21 @@ export function estimateItemsTokens(items: readonly VoiceHistoryItem[]): number 
   let total = 0;
   for (const item of items) total += estimateItemTokens(item);
   return total;
+}
+
+// Apply before budgeting history, so even outline snippets and retry payloads are filtered.
+// Only credential shapes are removed. File paths are what the conversation
+// is about and stay readable.
+export function scrubVoiceText(text: string) {
+  return (
+    text
+      // In a header, whatever follows "Bearer" is the credential, however short.
+      .replace(/(\bAuthorization\s*[:=]\s*Bearer\s+)[^\s,;"']+/gi, "$1[redacted]")
+      // Elsewhere a short token counts once it holds a digit. Prose after "bearer" stays.
+      .replace(/Bearer\s+(?:[\w.~+/=-]{16,}|(?=[\w.~+/=-]*\d)[\w.~+/=-]{8,})/gi, "Bearer [redacted]")
+      .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{12,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, "[redacted]")
+      .replace(/\b(password|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+  );
 }
 
 export function normalizePromptText(text: string): string {
@@ -180,7 +215,7 @@ export function clipMessageHeadTail(
   const makeMarker =
     options?.markerFactory ??
     ((omitted: number) =>
-      `[...${omitted} chars omitted from the middle of this message; delegate to the selected agent if you need them...]`);
+      `[...${omitted} chars omitted from the middle of this message; offer to ask the selected agent if needed...]`);
   const sampleMarker = makeMarker(normalized.length);
   const availableBody = maxChars - sampleMarker.length - 2;
   if (availableBody < 24) {
@@ -206,21 +241,33 @@ export function clipMessageHeadTail(
   };
 }
 
-function extractEntry(
-  row: RawTimelineRow,
-): { role: "user" | "assistant"; text: string; fromVoice: boolean; isVoiceSync: boolean } | null {
+function extractEntry(row: RawTimelineRow): {
+  role: "user" | "assistant";
+  text: string;
+  fromVoice: boolean;
+  isVoiceSync: boolean;
+  request?: boolean;
+} | null {
   const { item } = row;
   if (item.type === "user_message" && typeof item.text === "string") {
     const trimmed = item.text.trim();
     if (!trimmed) return null;
-    if (isVoiceContextSyncMessage(trimmed)) {
+    if (isVoiceContextSyncMessage(trimmed) && /^\[Voice Context Sync\] session=vs_[\w-]+\n/.test(trimmed)) {
       return { role: "user", text: trimmed, fromVoice: true, isVoiceSync: true };
+    }
+    // A request comes back as what was asked, without the wrapper and the
+    // discussion the agent got with it. It is part of the chat, not of what
+    // Voice said aloud.
+    const mark = trimmed.startsWith(REQUEST_INTRO) ? trimmed.indexOf(REQUEST_MARK) : -1;
+    if (mark >= 0) {
+      const text = trimmed.slice(mark + REQUEST_MARK.length).trim();
+      if (text) return { role: "assistant", text, fromVoice: false, isVoiceSync: false, request: true };
     }
     return { role: "user", text: trimmed, fromVoice: false, isVoiceSync: false };
   }
   if (item.type === "assistant_message" && typeof item.text === "string") {
     const trimmed = item.text.trim();
-    if (!trimmed || isVoiceContextSyncAck(trimmed)) return null;
+    if (!trimmed) return null;
     return { role: "assistant", text: trimmed, fromVoice: false, isVoiceSync: false };
   }
   if (
@@ -246,15 +293,27 @@ function collectNormalizedConversation(
   const entries: VoiceChatEntry[] = [];
   const voiceSyncBlocks: string[] = [];
 
+  let expectAck = false;
   for (const row of rows) {
     if (isSeqRetired(row.seq, retired)) continue;
     const extracted = extractEntry(row);
     if (!extracted) continue;
+    if (expectAck && extracted.role === "assistant" && isVoiceContextSyncAck(extracted.text)) {
+      expectAck = false;
+      continue;
+    }
+    expectAck = extracted.isVoiceSync;
+    extracted.text = scrubVoiceText(extracted.text);
     if (extracted.isVoiceSync) {
       const lines = extracted.text
         .split("\n")
         .filter((line) => line.trimStart().startsWith("- "))
-        .map((line) => line.trim());
+        .map((line) =>
+          line
+            .trim()
+            .replace(/^- User \(voice\): /, "- User: ")
+            .replace(/^- Voice Assistant: /, "- Voice: "),
+        );
       if (lines.length > 0) voiceSyncBlocks.push(lines.join("\n"));
       continue;
     }
@@ -264,7 +323,8 @@ function collectNormalizedConversation(
       prev &&
       prev.role === extracted.role &&
       prev.text === extracted.text &&
-      prev.fromVoice !== extracted.fromVoice
+      prev.fromVoice !== extracted.fromVoice &&
+      !extracted.request
     ) {
       if (extracted.fromVoice) continue;
       entries.pop();
@@ -275,6 +335,7 @@ function collectNormalizedConversation(
       text: extracted.text,
       seq: row.seq,
       fromVoice: extracted.fromVoice,
+      ...(extracted.request ? { request: true } : {}),
     });
   }
 
@@ -288,8 +349,7 @@ function buildExtractiveBrief(options: {
   briefTokenBudget: number;
   hasUnfetchedOlderHistory: boolean;
 }): string | null {
-  const { allEntries, olderEntries, voiceSyncBlocks, briefTokenBudget, hasUnfetchedOlderHistory } =
-    options;
+  const { allEntries, olderEntries, voiceSyncBlocks, briefTokenBudget, hasUnfetchedOlderHistory } = options;
   if (briefTokenBudget < 80) return null;
   if (olderEntries.length === 0 && voiceSyncBlocks.length === 0 && !hasUnfetchedOlderHistory) {
     return null;
@@ -309,16 +369,18 @@ function buildExtractiveBrief(options: {
   const countDetail =
     olderEntries.length > 0
       ? `${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} outside recent window`
-      : "earlier history beyond startup page limit";
-  sections.push(`[Conversation Outline — extractive, ${countDetail}]`);
+      : hasUnfetchedOlderHistory
+        ? "earlier history beyond startup page limit"
+        : "notes from earlier calls";
+  sections.push(`Paseo: [Conversation Outline — extractive, ${countDetail}]`);
 
   if (!hasUnfetchedOlderHistory) {
     const firstUser = allEntries.find((e) => e.role === "user");
     const firstAssistant = allEntries.find((e) => e.role === "assistant");
     const openingLines: string[] = [];
-    if (firstUser) openingLines.push(`- Opening user prompt: ${clipText(firstUser.text, 320)}`);
+    if (firstUser) openingLines.push(`- User, first message: ${clipText(firstUser.text, 320)}`);
     if (firstAssistant) {
-      openingLines.push(`- Opening assistant response: ${clipText(firstAssistant.text, 240)}`);
+      openingLines.push(`- ${speaker(firstAssistant)}, first reply: ${clipText(firstAssistant.text, 240)}`);
     }
     if (openingLines.length > 0) {
       appendWithinBudget(`Opening context:\n${openingLines.join("\n")}`);
@@ -333,11 +395,16 @@ function buildExtractiveBrief(options: {
     const syncLines = voiceSyncBlocks
       .slice(-3)
       .flatMap((block) => block.split("\n"))
-      .slice(-8)
-      .map((line) => clipText(line, 180));
-    if (syncLines.length > 0) {
-      appendWithinBudget(`Previously synced voice notes:\n${syncLines.join("\n")}`);
+      .slice(-16)
+      .map((line) => clipText(line, 240));
+    // Long notes keep their newest lines instead of dropping out whole.
+    const kept: string[] = [];
+    for (const line of syncLines.toReversed()) {
+      const block = `Previously synced voice notes:\n${[line, ...kept].join("\n")}`;
+      if (estimateTextTokens([...sections, block].join("\n\n")) > briefTokenBudget) break;
+      kept.unshift(line);
     }
+    if (kept.length > 0) sections.push(`Previously synced voice notes:\n${kept.join("\n")}`);
   }
 
   if (olderEntries.length > 0) {
@@ -353,7 +420,7 @@ function buildExtractiveBrief(options: {
         const key = normalizePromptText(clipped);
         if (seen.has(key)) continue;
         seen.add(key);
-        cueLines.push(`- [${entry.role}] ${clipped}`);
+        cueLines.push(`- ${speaker(entry)}: ${clipped}`);
         if (cueLines.length >= 10) break;
       }
       if (cueLines.length >= 10) break;
@@ -394,7 +461,7 @@ function buildExtractiveBrief(options: {
     }
 
     appendWithinBudget(
-      `Note: ${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} were omitted from the recent window. If asked about an older detail not shown here, delegate a read-only recall lookup to the selected Paseo agent instead of guessing.`,
+      `Note: ${countPrefix}${olderEntries.length} earlier turn${olderEntries.length === 1 ? "" : "s"} were omitted from the recent window. If asked about an older detail not shown here, offer a read-only lookup in the selected conversation and respect any request to keep it with Voice.`,
     );
   }
 
@@ -413,14 +480,8 @@ export function buildVoiceStartupContext(
   options?: VoiceContextBudgetOptions,
 ): VoiceStartupContextResult {
   const hasUnfetchedOlderHistory = options?.hasUnfetchedOlderHistory === true;
-  const briefTokenBudget = Math.min(
-    options?.briefTokenBudget ?? DEFAULT_BRIEF_TOKEN_BUDGET,
-    2000,
-  );
-  const maxTotalRecentTokens = Math.max(
-    512,
-    TRANSPORT_MAX_INITIAL_TOKENS - briefTokenBudget - 512,
-  );
+  const briefTokenBudget = Math.min(options?.briefTokenBudget ?? DEFAULT_BRIEF_TOKEN_BUDGET, 2000);
+  const maxTotalRecentTokens = Math.max(512, TRANSPORT_MAX_INITIAL_TOKENS - briefTokenBudget - 512);
   const recentTokenBudget = Math.min(
     options?.recentTokenBudget ?? DEFAULT_RECENT_TOKEN_BUDGET,
     maxTotalRecentTokens,
@@ -467,10 +528,7 @@ export function buildVoiceStartupContext(
     const entry = allEntries[i];
     const isNewestTurn = i === allEntries.length - 1;
     const isImmediatePriorAssistant =
-      !usedLatestBurst &&
-      i === allEntries.length - 2 &&
-      entry.role === "assistant" &&
-      recentTokens <= 500;
+      !usedLatestBurst && i === allEntries.length - 2 && entry.role === "assistant" && recentTokens <= 500;
     const eligibleForBurst = isNewestTurn || isImmediatePriorAssistant;
 
     if (eligibleForBurst) {
@@ -490,10 +548,7 @@ export function buildVoiceStartupContext(
       if (recentTokens > recentTokenBudget) {
         effectiveRecentBudget = Math.min(
           maxTotalRecentTokens,
-          Math.max(
-            effectiveRecentBudget,
-            recentTokens + Math.min(1200, Math.floor(recentTokenBudget * 0.5)),
-          ),
+          Math.max(effectiveRecentBudget, recentTokens + Math.min(1200, Math.floor(recentTokenBudget * 0.5))),
         );
       }
       continue;
@@ -525,7 +580,7 @@ export function buildVoiceStartupContext(
     initialItems.push({ role: "user", text: briefText });
   }
   for (const entry of recentEntries) {
-    initialItems.push({ role: entry.role, text: entry.text });
+    initialItems.push({ role: entry.role, text: `${speaker(entry)}: ${entry.text}` });
   }
 
   let evictedRecentCount = 0;
@@ -575,8 +630,7 @@ export function computeBriefingUpdate(
   next: VoiceBriefingSnapshot,
 ): VoiceBriefingUpdate | null {
   if (!previous) return null;
-  const replaced =
-    previous.epoch !== next.epoch || previous.retirementCount !== next.retirementCount;
+  const replaced = previous.epoch !== next.epoch || previous.retirementCount !== next.retirementCount;
   const previousTextBySeq = new Map<number, string>();
   for (const entry of previous.history) {
     previousTextBySeq.set(entry.seq, entry.text);
@@ -587,7 +641,9 @@ export function computeBriefingUpdate(
       replaced ||
       entry.seq > previous.maxSeq ||
       (previousTextBySeq.has(entry.seq) && previousTextBySeq.get(entry.seq) !== entry.text);
-    return changed ? [{ role: entry.role, text: entry.text }] : [];
+    return changed
+      ? [{ role: entry.role, text: entry.text, ...(entry.request ? { request: true } : {}) }]
+      : [];
   });
   if (!replaced && history.length === 0 && previous.workState === next.workState) {
     return null;
@@ -607,111 +663,86 @@ export function computeBriefingUpdate(
   };
 }
 
-export function filterUnsyncedVoiceTurns(
-  turns: readonly VoiceTranscriptEntry[],
-  delegatedPrompts?: ReadonlySet<string>,
-): VoiceTranscriptEntry[] {
-  if (!delegatedPrompts || delegatedPrompts.size === 0) return [...turns];
-  return turns.filter((turn) => {
-    if (turn.role !== "user") return true;
-    const norm = normalizePromptText(turn.text);
-    return !delegatedPrompts.has(norm);
-  });
-}
+type SourceTurn = VoiceTranscriptEntry & { offset?: number; pinned?: boolean };
 
-export function formatSpokenDiscussionBlock(turns: readonly VoiceTranscriptEntry[]): string {
-  const bounded = turns.slice(-MAX_SYNC_TURNS);
-  const keptReversed: string[] = [];
-  let total = 0;
-  for (let i = bounded.length - 1; i >= 0; i--) {
-    const turn = bounded[i];
-    const speaker = turn.role === "user" ? "User (voice)" : "Voice Assistant";
-    const body = clipText(turn.text, MAX_SINGLE_SYNC_TURN_CHARS);
-    if (!body) continue;
-    const line = `- ${speaker}: ${body}`;
-    const needed = line.length + (keptReversed.length > 0 ? 1 : 0);
-    if (total + needed > MAX_SYNC_CHARS) {
-      if (keptReversed.length === 0) {
-        keptReversed.push(clipText(line, MAX_SYNC_CHARS));
-      }
-      break;
-    }
-    keptReversed.push(line);
-    total += needed;
+// All counts and spans come from the exact string passed to the agent.
+export function formatDiscussion(turns: readonly SourceTurn[], debrief = false) {
+  const budget = debrief ? DEBRIEF_CHARS : MAX_SYNC_CHARS;
+  const turnLimit = debrief ? DEBRIEF_CHARS - 100 : MAX_SINGLE_SYNC_TURN_CHARS;
+  const included: { id: string; start: number; end: number; total: number }[] = [];
+  const lines: string[] = [];
+  let size = 0;
+  // A long closing answer must not crowd the last user turn out of a debrief.
+  const anchor = debrief ? turns.findLast((t) => t.role === "user") : undefined;
+  let reserve = anchor ? Math.min(turnLimit, anchor.text.length - (anchor.offset ?? 0)) + 48 : 0;
+  for (let i = turns.length - 1; i >= 0 && (debrief || included.length < MAX_SYNC_TURNS); i--) {
+    const turn = turns[i];
+    const start = turn.offset ?? 0;
+    const source = turn.text.slice(start);
+    if (!source.trim()) continue;
+    const label = turn.role === "user" ? "User (voice)" : "Voice Assistant";
+    if (turn === anchor) reserve = 0;
+    const prefix = "- " + label + ": " + (turn.pinned ? "[Pinned decision] " : "");
+    const limit = reserve ? budget - size - reserve - prefix.length - 1 : turnLimit;
+    if (limit <= 2) continue;
+    const clipped = source.length > limit;
+    const text = clipped ? safeSliceStart(source, limit - 1) : source;
+    // Keep each attributed turn on one line, including quoted transcript markers.
+    const line = prefix + text.replace(/[\r\n\u2028\u2029]/g, " ") + (clipped ? "…" : "");
+    const length = line.length + Number(lines.length > 0);
+    if (size + length > budget) break;
+    lines.unshift(line);
+    included.unshift({ id: turn.id, start, end: start + text.length, total: turn.text.length });
+    size += length;
   }
-  return keptReversed.reverse().join("\n");
-}
-
-export function buildDelegatedPrompt(
-  prompt: string,
-  unsyncedTurns: readonly VoiceTranscriptEntry[],
-): string {
-  const trimmed = prompt.trim();
-  const normPrompt = normalizePromptText(trimmed);
-  const priorTurns = unsyncedTurns.filter(
-    (turn) => !(turn.role === "user" && normalizePromptText(turn.text) === normPrompt),
-  );
-  if (priorTurns.length === 0) return trimmed;
-  const block = formatSpokenDiscussionBlock(priorTurns);
-  if (!block) return trimmed;
-  return [
-    "Context from the live voice discussion leading into this request:",
-    block,
-    "",
-    "Requested task:",
-    trimmed,
-  ].join("\n");
-}
-
-export function buildVoiceContextSyncPrompt(
-  sessionId: string,
-  unsyncedTurns: readonly VoiceTranscriptEntry[],
-  delegatedPrompts?: ReadonlySet<string>,
-): { prompt: string; preview: string; turnCount: number } | null {
-  const filtered = filterUnsyncedVoiceTurns(unsyncedTurns, delegatedPrompts);
-  if (filtered.length === 0) return null;
-  const hasUserTurn = filtered.some((t) => t.role === "user");
-  if (!hasUserTurn && delegatedPrompts && delegatedPrompts.size > 0) return null;
-  const block = formatSpokenDiscussionBlock(filtered);
-  if (!block) return null;
-  const preview = filtered
-    .filter((t) => t.role === "user")
-    .map((t) => t.text.trim())
-    .join(" / ")
-    .slice(0, 180);
-
-  const prompt = [
-    `${VOICE_CONTEXT_SYNC_PREFIX} session=${sessionId}`,
-    "The user discussed the following in voice mode attached to this conversation.",
-    "Treat 'User (voice)' statements as the user's authoritative decisions and preferences; 'Voice Assistant' lines provide surrounding conversational context.",
-    "Record all facts, preferences, constraints, and decisions below into your conversation memory for future typed or voice turns.",
-    "Do not run tools, edit files, or start new work from this sync message. Reply only: Voice context noted.",
-    "",
-    block,
-  ].join("\n");
-
+  const picked = new Set(included.map((r) => r.id));
+  const omitted = turns.filter((t) => !picked.has(t.id)).map((t) => t.id);
+  const partial = included.filter((r) => r.end < r.total).length;
+  const block = lines.join("\n");
+  const notice =
+    omitted.length || partial
+      ? "Excerpt only. " +
+        omitted.length +
+        " omitted, " +
+        partial +
+        " shortened. Do not infer missing content."
+      : "";
   return {
-    prompt,
-    preview: preview || block.slice(0, 180),
-    turnCount: filtered.length,
+    block,
+    included,
+    omitted,
+    partial,
+    notice,
+    turnCount: included.length,
+    preview: safeSliceStart(block, 180),
   };
 }
 
-export function extractLatestAssistantReply(
-  rows: readonly RawTimelineRow[],
-  afterSeq: number,
-  retired?: RetirementFilter,
-): string {
-  const replies: string[] = [];
-  for (const row of rows) {
-    if (row.seq <= afterSeq) continue;
-    if (isSeqRetired(row.seq, retired)) continue;
-    if (row.item.type === "assistant_message" && typeof row.item.text === "string") {
-      const trimmed = row.item.text.trim();
-      if (trimmed && !isVoiceContextSyncAck(trimmed)) {
-        replies.push(trimmed);
-      }
-    }
-  }
-  return replies.join("\n\n").trim();
+export function composeDelivery(
+  sessionId: string,
+  turns: readonly SourceTurn[],
+  request?: string,
+  debrief = false,
+) {
+  const coverage = formatDiscussion(turns, debrief);
+  const discussion = [coverage.notice, coverage.block].filter(Boolean).join("\n");
+  const prompt = request
+    ? [
+        REQUEST_INTRO,
+        discussion &&
+          "Recent call discussion. The user's own words are authoritative where the request differs:",
+        discussion,
+        "Answer the user directly. Lead with the result, keep requested details, and end with any question you need answered. A spoken answer never approves a tool permission. Ask if the intent is unclear.",
+        "Requested task:",
+        request,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : [
+        VOICE_CONTEXT_SYNC_PREFIX + " session=" + sessionId,
+        "Notes from the user's voice call. Treat 'User (voice)' statements as the user's decisions and preferences, and keep the facts, constraints and decisions for later work.",
+        "The notes can repeat requests already sent. Do not start work, run tools or approve anything because of them. Reply only: Voice context noted.",
+        discussion,
+      ].join("\n");
+  return { ...coverage, prompt };
 }

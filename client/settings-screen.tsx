@@ -1,17 +1,10 @@
+import { Button, column, Entry, Field, Fold, Heading, Label, Row, Section } from "./controls";
+import { Setup, DevicePanel } from "./audio";
 import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
-import {
-  ScrollView,
-  SettingsAction,
-  SettingsCard,
-  SettingsSection,
-  SettingsSelect,
-  SettingsSwitch,
-  TextInput,
-  useToast,
-} from "@getpaseo/plugin/client/ui";
+import { ScrollView, SettingsSelect, SettingsSwitch, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, View } from "react-native";
 import { voiceListVoicesRpc } from "../shared/contracts";
 import {
   DEFAULT_GPT_VOICE_SETTINGS,
@@ -24,14 +17,22 @@ import {
 } from "../shared/settings";
 
 const TOKEN_BUDGET_OPTIONS = [
-  { label: "Compact (~1,500 recent tokens)", value: "1500" },
-  { label: "Balanced (~2,500 recent tokens, default)", value: "2500" },
-  { label: "Extended (~3,500 recent tokens)", value: "3500" },
+  { label: "Compact · 1,500", value: "1500" },
+  { label: "Balanced · 2,500", value: "2500" },
+  { label: "Extended · 3,500", value: "3500" },
 ] as const;
 
+// The same four levels a call offers under Agent activity.
+const SPOKEN_UPDATE_OPTIONS: ReadonlyArray<{ label: string; value: GptVoiceSettings["spokenUpdates"] }> = [
+  { label: "Relay · Requested answers only", value: "on-demand" },
+  { label: "Important · Failures, approvals, completed work", value: "important" },
+  { label: "Milestones · Meaningful progress and decisions", value: "milestones" },
+  { label: "Companion · Steps and a next suggestion", value: "detailed" },
+];
+
 const BUSY_BEHAVIOR_OPTIONS: ReadonlyArray<{ label: string; value: ActiveTurnBehavior }> = [
-  { label: "Queue behind active turn (default)", value: "queue" },
-  { label: "Steer active turn immediately", value: "steer" },
+  { label: "Queue", value: "queue" },
+  { label: "Steer", value: "steer" },
 ];
 
 export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
@@ -41,12 +42,14 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const [draft, setDraft] = useState<GptVoiceSettings>(DEFAULT_GPT_VOICE_SETTINGS);
   const [draftRevision, setDraftRevision] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [showBuiltIn, setShowBuiltIn] = useState(false);
   const lastToastedError = useRef<string | null>(null);
 
   const voicesQuery = useQuery({
     queryKey: ["gpt-voice", "voices"],
     queryFn: () => listVoices({}),
-    staleTime: 5 * 60_000,
+    staleTime: 0,
   });
 
   const syncedRevision = settings.status === "ready" ? settings.revision : null;
@@ -87,33 +90,56 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     );
   }
 
+  const reset = resetting ? (
+    <View style={{ gap: 8 }}>
+      <Label theme={theme} warn>
+        Replace saved preferences and unsaved edits with the defaults? Device choices stay the same.
+      </Label>
+      <Row>
+        <Button
+          theme={theme}
+          label="Keep settings"
+          disabled={settings.saving}
+          onPress={() => setResetting(false)}
+        />
+        <Button
+          theme={theme}
+          danger
+          label="Reset settings"
+          disabled={settings.saving}
+          onPress={() => {
+            void settings.reset().then((ok) => {
+              if (!ok) return;
+              setDirty(false);
+              setDraftRevision(null);
+              setResetting(false);
+              toast.show("Settings reset", { variant: "success" });
+            });
+          }}
+        />
+      </Row>
+    </View>
+  ) : (
+    <Entry
+      theme={theme}
+      label="Reset to defaults"
+      icon="RotateCcw"
+      disabled={settings.saving}
+      onPress={() => setResetting(true)}
+    />
+  );
   if (settings.status === "error" || settings.status === "invalid") {
     return (
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: theme.colors.surface0,
-          padding: layout.compact ? 16 : 24,
-          gap: 12,
-        }}
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
+        contentContainerStyle={{ ...column, padding: 18, gap: 14 }}
       >
-        <Text style={{ color: theme.colors.statusDanger, fontSize: 14 }}>
-          Could not load GPT Voice settings: {settings.error}
-        </Text>
-        <SettingsCard>
-          <SettingsAction
-            label="Reset settings"
-            hint="Restore default GPT Voice settings."
-            actionLabel="Reset"
-            disabled={settings.saving}
-            onPress={() => {
-              void settings.reset().then((ok) => {
-                if (ok) toast.show("Settings reset", { variant: "success" });
-              });
-            }}
-          />
-        </SettingsCard>
-      </View>
+        <Heading theme={theme}>Settings unavailable</Heading>
+        <Label theme={theme} warn>
+          {settings.error}
+        </Label>
+        {reset}
+      </ScrollView>
     );
   }
 
@@ -124,6 +150,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
       ? voicesQuery.data.voices
       : VOICE_PRESET_OPTIONS.map((v) => ({ value: v.value, label: v.label }));
 
+  const replacing = draft.customInstructionsMode === "replace";
   const update = <K extends keyof GptVoiceSettings>(key: K, value: GptVoiceSettings[K]) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
     setDirty(true);
@@ -146,177 +173,247 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
     }
   };
 
-  const customLen = draft.customInstructions.length;
-
+  const c = theme.colors;
+  const padding = layout.compact ? 16 : 22;
+  const voice = voiceOptions.find((o) => o.value === draft.voice)?.label ?? draft.voice;
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
-      contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 16 }}
-    >
-      <SettingsSection title="Voice & Audio">
-        <SettingsCard>
-          <SettingsSelect
-            label="Voice"
-            hint="Choose the GPT-Live voice or inherit your ChatGPT account voice."
-            value={draft.voice}
-            options={voiceOptions}
-            onValueChange={(value) => update("voice", value)}
-          />
-        </SettingsCard>
-      </SettingsSection>
-
-      <SettingsSection title="Workspace & Context">
-        <SettingsCard>
-          <SettingsSwitch
-            label="Auto-open and follow in right Explorer sidebar"
-            hint="On desktop, open the Voice panel in the Explorer sidebar when a call starts and follow as you switch workspaces."
-            value={draft.autoOpenExplorer}
-            onValueChange={(value) => update("autoOpenExplorer", value)}
-          />
-          <SettingsSwitch
-            label="Sync voice-only decisions on hang-up"
-            hint="Queue a concise context-sync message into the selected agent when you end a call with unsynced spoken turns."
-            value={draft.syncContextOnHangup}
-            onValueChange={(value) => update("syncContextOnHangup", value)}
-          />
-          <SettingsSelect
-            label="When the agent is busy"
-            hint="How delegated voice requests behave if the bound agent is already mid-turn. Queue waits until the active turn finishes; Steer sends immediately (providers without native steering may interrupt or queue)."
-            value={draft.activeTurnBehavior}
-            options={BUSY_BEHAVIOR_OPTIONS}
-            onValueChange={(value) => {
-              if (value === "queue" || value === "steer") {
-                update("activeTurnBehavior", value);
-              }
-            }}
-          />
-          <SettingsSelect
-            label="Startup recent-history budget"
-            hint="Estimated token budget for recent conversation turns seeded into GPT-Live alongside the extractive outline."
-            value={String(draft.recentTokenBudget)}
-            options={TOKEN_BUDGET_OPTIONS.map((o) => ({ label: o.label, value: o.value }))}
-            onValueChange={(value) => {
-              const num = Number(value);
-              if (num === 1500 || num === 2500 || num === 3500) {
-                update("recentTokenBudget", num);
-              }
-            }}
-          />
-        </SettingsCard>
-      </SettingsSection>
-
-      <SettingsSection title="Voice Instructions">
-        <SettingsCard>
-          <View style={{ padding: 14, gap: 10 }}>
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 8,
-              }}
+    <View style={{ flex: 1, minHeight: 0, backgroundColor: c.surface0 }}>
+      <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ ...column, padding, gap: 20 }}>
+        <Heading theme={theme}>GPT Voice</Heading>
+        <Setup theme={theme} />
+        <Section theme={theme}>
+          <Fold
+            theme={theme}
+            label="Audio on this device"
+            icon="Headphones"
+            detail="Microphone, speaker and audio tests"
+          >
+            <Label theme={theme} muted small>
+              Changes here save immediately on this device.
+            </Label>
+            <DevicePanel theme={theme} />
+          </Fold>
+        </Section>
+        <Section theme={theme} title="Conversation defaults">
+          <View>
+            <Fold
+              theme={theme}
+              label="Voice"
+              icon="AudioLines"
+              value={draft.voice === "account-default" ? "Account default" : voice}
             >
-              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
-                Voice behavior prompt (optional)
-              </Text>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                {customLen} / {MAX_CUSTOM_INSTRUCTIONS_CHARS}
-              </Text>
-            </View>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
-              Leave empty to track the built-in default instructions. Customize tone, pacing,
-              language, or delegation preferences here—runtime agent binding, truncation safety,
-              and silent background-briefing rules are always appended automatically.
-            </Text>
-            <TextInput
-              multiline
-              numberOfLines={6}
-              maxLength={MAX_CUSTOM_INSTRUCTIONS_CHARS}
-              value={draft.customInstructions}
-              onChangeText={(text) => update("customInstructions", text)}
-              placeholder={DEFAULT_VOICE_BEHAVIOR_PROMPT}
-              placeholderTextColor={theme.colors.foregroundMuted}
-              style={{
-                minHeight: 132,
-                padding: 10,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface1,
-                color: theme.colors.foreground,
-                fontSize: 12,
-                lineHeight: 18,
-                textAlignVertical: "top",
-              }}
-            />
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              <Pressable
-                onPress={() => update("customInstructions", DEFAULT_VOICE_BEHAVIOR_PROMPT)}
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
-                  borderRadius: 8,
-                  backgroundColor: theme.colors.surface2,
-                }}
-              >
-                <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
-                  Load built-in default into editor
-                </Text>
-              </Pressable>
-              {draft.customInstructions.trim().length > 0 && (
-                <Pressable
-                  onPress={() => update("customInstructions", "")}
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                    borderRadius: 8,
-                    backgroundColor: theme.colors.surface2,
-                  }}
-                >
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
-                    Clear (use built-in default)
-                  </Text>
-                </Pressable>
-              )}
-            </View>
-          </View>
-        </SettingsCard>
-      </SettingsSection>
-
-      <SettingsSection title="Save">
-        <SettingsCard>
-          {hasRevisionConflict && (
-            <SettingsAction
-              label="Host settings changed externally"
-              hint="Reload the latest saved revision before saving your edits."
-              actionLabel="Reload latest"
-              disabled={settings.saving}
-              onPress={handleReloadLatest}
-            />
-          )}
-          <SettingsAction
-            label="Save changes"
-            hint={dirty ? "Unsaved changes apply to your next voice call." : "All changes saved."}
-            actionLabel={settings.saving ? "Saving…" : "Save"}
-            disabled={!dirty || settings.saving}
-            onPress={() => void handleSave()}
-          />
-          <SettingsAction
-            label="Reset to defaults"
-            hint="Restore default GPT Voice preferences."
-            actionLabel="Reset"
-            disabled={settings.saving}
-            onPress={() => {
-              void settings.reset().then((ok) => {
-                if (ok) {
-                  setDirty(false);
-                  toast.show("Settings reset", { variant: "success" });
+              <SettingsSelect
+                label="Speaking voice"
+                disabled={settings.saving}
+                hint={
+                  voicesQuery.data?.source === "account"
+                    ? "From your account."
+                    : voicesQuery.data?.source === "cached"
+                      ? "Saved account voices."
+                      : "Using presets until account voices are available."
                 }
-              });
-            }}
-          />
-        </SettingsCard>
-      </SettingsSection>
-    </ScrollView>
+                value={draft.voice}
+                options={voiceOptions}
+                onValueChange={(value) => update("voice", value)}
+              />
+              <SettingsSelect
+                label="Pause before an answer"
+                disabled={settings.saving}
+                hint="How long Voice waits after your last recognised word, and after an agent answer or alert arrives, before saying it. Choose longer if you pause to think mid-sentence."
+                value={String(draft.answerDelay ?? 2)}
+                options={[2, 3, 4].map((n) => ({ label: n + " seconds", value: String(n) }))}
+                onValueChange={(value) => {
+                  const seconds = Number(value);
+                  if (seconds === 2 || seconds === 3 || seconds === 4) update("answerDelay", seconds);
+                }}
+              />
+              <SettingsSelect
+                label="Spoken updates"
+                disabled={settings.saving}
+                hint="How much Voice volunteers while your agent works. New calls start here. Change it for one call under Agent activity."
+                value={draft.spokenUpdates ?? "milestones"}
+                options={SPOKEN_UPDATE_OPTIONS.map((o) => ({ ...o }))}
+                onValueChange={(value) => {
+                  const level = SPOKEN_UPDATE_OPTIONS.find((o) => o.value === value);
+                  if (level) update("spokenUpdates", level.value);
+                }}
+              />
+            </Fold>
+            <Fold
+              theme={theme}
+              label="Agent and sidebar"
+              icon="Activity"
+              value={draft.activeTurnBehavior === "queue" ? "Queue" : "Steer"}
+            >
+              <SettingsSelect
+                label="When the agent is busy"
+                disabled={settings.saving}
+                hint="Queue waits for the current turn. Steer sends immediately and can interrupt work on some providers."
+                value={draft.activeTurnBehavior}
+                options={BUSY_BEHAVIOR_OPTIONS}
+                onValueChange={(value) => {
+                  if (value === "queue" || value === "steer") update("activeTurnBehavior", value);
+                }}
+              />
+              <SettingsSwitch
+                label="Follow in Explorer"
+                disabled={settings.saving}
+                hint="Open voice in the desktop sidebar and follow workspace changes."
+                value={draft.autoOpenExplorer}
+                onValueChange={(value) => update("autoOpenExplorer", value)}
+              />
+            </Fold>
+            <Fold
+              theme={theme}
+              label="Sharing and history"
+              icon="Shield"
+              value={draft.syncContextOnHangup ? "Auto sync" : "Manual"}
+            >
+              <SettingsSwitch
+                label="Sync discussion notes on hang-up"
+                disabled={settings.saving}
+                hint="When a call ends or drops, queue notes of what was said, including live requests."
+                value={draft.syncContextOnHangup}
+                onValueChange={(value) => update("syncContextOnHangup", value)}
+              />
+              <SettingsSwitch
+                label="Include Brainstorm in the notes"
+                disabled={settings.saving || !draft.syncContextOnHangup}
+                hint="Brainstorm never sends requests during a call. With this on, what you said there is part of the notes. With it off, the plugin sends none of it. Voice still remembers it until the call ends and may repeat it in a later request."
+                value={draft.syncContextOnHangup && draft.syncBrainstormNotes !== false}
+                onValueChange={(value) => update("syncBrainstormNotes", value)}
+              />
+              <SettingsSelect
+                label="Recent history"
+                disabled={settings.saving}
+                hint="Estimated tokens shared with voice at the start of a call, alongside the outline."
+                value={String(draft.recentTokenBudget)}
+                options={TOKEN_BUDGET_OPTIONS.map((o) => ({ ...o }))}
+                onValueChange={(value) => {
+                  const num = Number(value);
+                  if (num === 1500 || num === 2500 || num === 3500) update("recentTokenBudget", num);
+                }}
+              />
+              <Label theme={theme} muted small>
+                Manual sync still saves the transcript in the chat. Direct requests can include discussion
+                context.
+              </Label>
+            </Fold>
+            <Fold
+              theme={theme}
+              label="Voice instructions"
+              icon="TextQuote"
+              detail="Voice and Brainstorm"
+              value={
+                !draft.customInstructions.trim() ? "Built-in" : replacing ? "Custom" : "Built-in and yours"
+              }
+            >
+              <Label theme={theme}>
+                Saved instructions apply to new calls in all conversations on this host. Your agent’s
+                instructions and permissions stay the same.
+              </Label>
+              <Label theme={theme} muted small>
+                The built-in prompt says when Voice hands off to your agent, how it words a request and how it
+                relays the answer.{" "}
+                {replacing
+                  ? "Your text is used instead of it."
+                  : "Your text is added after it and wins where the two differ."}{" "}
+                Permission, Brainstorm and attribution rules always apply.
+              </Label>
+              <Field
+                theme={theme}
+                multiline
+                numberOfLines={6}
+                maxLength={MAX_CUSTOM_INSTRUCTIONS_CHARS}
+                accessibilityLabel="Voice instructions"
+                editable={!settings.saving}
+                value={draft.customInstructions}
+                onChangeText={(text) => update("customInstructions", text)}
+                placeholder={replacing ? "How should Voice behave?" : "What should Voice do differently?"}
+              />
+              <Row spread>
+                {draft.customInstructions ? (
+                  <Button
+                    theme={theme}
+                    disabled={settings.saving}
+                    quiet
+                    label="Use built-in default"
+                    onPress={() => {
+                      update("customInstructions", "");
+                      update("customInstructionsMode", "add");
+                    }}
+                  />
+                ) : (
+                  <Button
+                    theme={theme}
+                    disabled={settings.saving}
+                    quiet
+                    label="Edit built-in prompt"
+                    onPress={() => {
+                      update("customInstructions", DEFAULT_VOICE_BEHAVIOR_PROMPT);
+                      update("customInstructionsMode", "replace");
+                    }}
+                  />
+                )}
+                <Label theme={theme} muted small>
+                  {draft.customInstructions.length} / {MAX_CUSTOM_INSTRUCTIONS_CHARS}
+                </Label>
+              </Row>
+              <SettingsSwitch
+                label="Replace the built-in prompt"
+                disabled={settings.saving}
+                hint="Off: your text is added to the built-in prompt. On: only your text says how Voice behaves."
+                value={replacing}
+                onValueChange={(value) => update("customInstructionsMode", value ? "replace" : "add")}
+              />
+              <Button
+                theme={theme}
+                quiet
+                label={showBuiltIn ? "Hide built-in prompt" : "Show built-in prompt"}
+                onPress={() => setShowBuiltIn(!showBuiltIn)}
+              />
+              {showBuiltIn && (
+                <Label theme={theme} muted small>
+                  {DEFAULT_VOICE_BEHAVIOR_PROMPT}
+                </Label>
+              )}
+            </Fold>
+          </View>
+        </Section>
+        <Section theme={theme}>{reset}</Section>
+      </ScrollView>
+      {dirty && (
+        <View style={{ borderTopWidth: 1, borderColor: c.border, backgroundColor: c.surface1 }}>
+          <View style={{ ...column, paddingVertical: 12, paddingHorizontal: padding, gap: 8 }}>
+            {hasRevisionConflict ? (
+              <>
+                <Label theme={theme} warn>
+                  Settings changed elsewhere. Reloading replaces your unsaved edits.
+                </Label>
+                <Button
+                  theme={theme}
+                  label="Reload latest"
+                  disabled={settings.saving}
+                  onPress={handleReloadLatest}
+                />
+              </>
+            ) : (
+              <Row spread>
+                <Label theme={theme} muted small>
+                  For your next call
+                </Label>
+                <Button
+                  theme={theme}
+                  primary
+                  label={settings.saving ? "Saving…" : "Save changes"}
+                  disabled={settings.saving}
+                  onPress={() => void handleSave()}
+                />
+              </Row>
+            )}
+          </View>
+        </View>
+      )}
+    </View>
   );
 }

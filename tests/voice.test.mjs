@@ -11,7 +11,10 @@ const {
   DEFAULT_GPT_VOICE_SETTINGS,
   DEFAULT_VOICE_BEHAVIOR_PROMPT,
   GptVoiceSettingsSchema,
+  MAX_CUSTOM_INSTRUCTIONS_CHARS,
 } = await import("../shared/settings.ts");
+// Tests that are not about timing run without the pause before an answer.
+const readSettings = async () => ({ ...DEFAULT_GPT_VOICE_SETTINGS, answerDelay: 0 });
 const {
   createCodexAuthProvider,
   listAvailableVoices,
@@ -25,13 +28,12 @@ const {
   DEFAULT_SIDEBAND_MAX_CHARS,
   TRANSPORT_MAX_INITIAL_ITEMS,
   TRANSPORT_MAX_INITIAL_TOKENS,
-  buildDelegatedPrompt,
-  buildVoiceContextSyncPrompt,
+  composeDelivery,
   buildVoiceHistory,
   buildVoiceStartupContext,
   clipMessageHeadTail,
   computeBriefingUpdate,
-  formatSpokenDiscussionBlock,
+  formatDiscussion,
   normalizePromptText,
 } = await import("../server/context.ts");
 const {
@@ -51,219 +53,19 @@ function makeJwt(expSeconds) {
   return `${header}.${payload}.signature`;
 }
 
-function createFakePaseo(options = {}) {
-  const agentId = options.agentId ?? "agent_test_1";
-  const rows = [...(options.initialRows ?? [])];
-  let epoch = "ep_1";
-  let retirements = [];
-  let status = "idle";
-  const sentMessages = [];
-  const runCalls = [];
-  const waitCalls = [];
-  const appendedItems = [];
-  const metadataPatches = [];
-  let reloadCalls = 0;
-
-  const nextSeq = () => (rows.length === 0 ? 1 : rows[rows.length - 1].seq + 1);
-
-  const api = {
-    agents: {
-      ref(id) {
-        return {
-          id,
-          async refresh() {
-            if (options.onRefresh) await options.onRefresh(id);
-            if (id !== agentId) return null;
-            return {
-              agent: {
-                id: agentId,
-                workspaceId: "wks_test_1",
-                cwd: "/projects/demo",
-                provider: options.provider ?? "codex",
-                model: options.model ?? "gpt-5.4",
-                title: "Existing Test Chat",
-                status,
-                currentModeId: "auto",
-                availableModes: [{ id: "auto", label: "Default Permissions" }],
-                capabilities: {
-                  supportsToolInvocations: true,
-                  supportsMcpServers: true,
-                },
-                pendingPermissions: options.getPendingPermissions
-                  ? options.getPendingPermissions()
-                  : [],
-                runtimeInfo: {
-                  provider: options.provider ?? "codex",
-                  model: options.model ?? "gpt-5.4",
-                  sessionId: options.providerSessionId ?? "thr_existing_123",
-                },
-                persistence: { sessionId: options.providerSessionId ?? "thr_existing_123" },
-              },
-              project: null,
-            };
-          },
-          async commands() {
-            return {
-              commands: [{ name: "verify" }, { name: "plan" }],
-              error: null,
-            };
-          },
-          async reload() {
-            reloadCalls++;
-            status = "idle";
-            return null;
-          },
-          async send(text, sendOpts) {
-            sentMessages.push({ text, options: sendOpts });
-            rows.push({ seq: nextSeq(), item: { type: "user_message", text } });
-          },
-          async run(text, runOpts) {
-            runCalls.push({ text, options: runOpts });
-            rows.push({ seq: nextSeq(), item: { type: "user_message", text } });
-            status = "running";
-            const outcome = options.runHandler
-              ? await options.runHandler(text, runOpts, rows, nextSeq)
-              : { status: "idle", reply: "Done." };
-            if (outcome.reply) {
-              rows.push({ seq: nextSeq(), item: { type: "assistant_message", text: outcome.reply } });
-            }
-            status = outcome.status === "error" ? "error" : outcome.status === "idle" ? "idle" : "running";
-            return {
-              status: outcome.status,
-              error: outcome.error ?? null,
-              lastMessage: outcome.lastMessage ?? null,
-              final: null,
-            };
-          },
-          async waitForFinish(timeoutMs) {
-            waitCalls.push({ timeoutMs });
-            const outcome = options.waitHandler
-              ? await options.waitHandler(waitCalls.length, rows, nextSeq)
-              : { status: "idle", reply: "Finished after wait." };
-            if (outcome.reply) {
-              rows.push({ seq: nextSeq(), item: { type: "assistant_message", text: outcome.reply } });
-            }
-            status = outcome.status === "error" ? "error" : outcome.status === "idle" ? "idle" : "running";
-            return {
-              status: outcome.status,
-              error: outcome.error ?? null,
-              lastMessage: outcome.lastMessage ?? null,
-              final: null,
-            };
-          },
-          async setMetadata(patch) {
-            metadataPatches.push(patch);
-          },
-          subscribe() {
-            return () => {};
-          },
-          timeline: {
-            async refetch(opts) {
-              if (options.onRefetch) await options.onRefetch(opts);
-              const pageLimit = opts?.limit ?? 120;
-              let slice = rows;
-              if (opts?.direction === "before" && typeof opts.cursor === "string") {
-                const beforeSeq = Number(opts.cursor);
-                slice = rows.filter((r) => r.seq < beforeSeq);
-              }
-              const pageRows = slice.slice(-pageLimit);
-              const firstSeq = pageRows[0]?.seq ?? 0;
-              const hasOlder = rows.some((r) => r.seq < firstSeq);
-              const maxSeq = rows.length === 0 ? 0 : rows[rows.length - 1].seq;
-              return {
-                epoch,
-                entries: pageRows.map((r) => ({ seqStart: r.seq, seqEnd: r.seq, item: r.item })),
-                retirements,
-                hasOlder,
-                startCursor: hasOlder ? String(firstSeq) : null,
-                window: { minSeq: rows[0]?.seq ?? 0, maxSeq, nextSeq: maxSeq + 1 },
-                agent: { status, pendingPermissions: [] },
-              };
-            },
-            async append(item) {
-              appendedItems.push(item);
-              const seq = nextSeq();
-              rows.push({ seq, item });
-              return { seq, epoch };
-            },
-            subscribe() {
-              return () => {};
-            },
-          },
-        };
-      },
-    },
-  };
-
-  return {
-    api,
-    rows,
-    sentMessages,
-    runCalls,
-    waitCalls,
-    appendedItems,
-    metadataPatches,
-    getReloadCalls: () => reloadCalls,
-  };
-}
-
-function createFakeTransport(options = {}) {
-  let callbacks = null;
-  let initialItemsSeen = [];
-  let instructionsSeen = "";
-  let voiceSeen;
-  const briefings = [];
-  const delegationContexts = [];
-  const sessionContexts = [];
-  let closedCount = 0;
-  let openCalls = 0;
-
-  const adapter = {
-    async open(opts) {
-      openCalls++;
-      if (options.onOpen) await options.onOpen(opts, openCalls);
-      callbacks = opts.callbacks;
-      initialItemsSeen = opts.initialItems;
-      instructionsSeen = opts.instructions;
-      voiceSeen = opts.voice;
-      return {
-        callId: `rtc_fake_${openCalls}`,
-        answerSdp: "v=0\r\nfake-answer",
-        sendBriefing(update) {
-          briefings.push(update);
-        },
-        sendDelegationContext(id, channel, text) {
-          delegationContexts.push({ id, channel, text });
-        },
-        sendSessionContext(channel, text) {
-          sessionContexts.push({ channel, text });
-        },
-        close() {
-          closedCount++;
-        },
-      };
-    },
-  };
-
-  return {
-    adapter,
-    getCallbacks: () => callbacks,
-    getInitialItems: () => initialItemsSeen,
-    getInstructions: () => instructionsSeen,
-    getVoice: () => voiceSeen,
-    briefings,
-    delegationContexts,
-    sessionContexts,
-    getClosedCount: () => closedCount,
-    getOpenCalls: () => openCalls,
-  };
-}
-
+import {createFakePaseo, createFakeTransport} from "./host.mjs";
 describe("paseo-plugin-gpt-voice contracts & invariants", () => {
   it("validates settings defaults and custom overrides including busy behavior and custom instructions", () => {
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.voice, "account-default");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.autoOpenExplorer, true);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncContextOnHangup, true);
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.syncBrainstormNotes, true);
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructionsMode, "add");
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.spokenUpdates, "milestones");
+    assert.equal(DEFAULT_GPT_VOICE_SETTINGS.answerDelay, 2);
+    // A 1 saved by an earlier build is shorter than the service's own delay.
+    assert.equal(GptVoiceSettingsSchema.parse({ answerDelay: 1 }).answerDelay, 2);
+    assert.equal(GptVoiceSettingsSchema.parse({ answerDelay: 4 }).answerDelay, 4);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.recentTokenBudget, 2500);
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.activeTurnBehavior, "queue");
     assert.equal(DEFAULT_GPT_VOICE_SETTINGS.customInstructions, "");
@@ -439,11 +241,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.ok(startup.earlierTurnsOmitted > 0);
     assert.ok(startup.briefText);
     assert.match(startup.briefText, /resilient billing pipeline/);
-    assert.match(startup.briefText, /Keep timeout at 45s/);
+    assert.match(startup.briefText, /^Paseo: \[Conversation Outline/);
+    assert.match(startup.briefText, /- User, first message: /);
+    assert.match(startup.briefText, /- User: Keep timeout at 45s/);
     assert.match(startup.briefText, /primary ledger currency must remain USD/);
     assert.equal(startup.recentEntries.at(-1)?.text, "Remember threshold 42.");
+    assert.equal(startup.initialItems.at(-1)?.text, "User: Remember threshold 42.");
 
-    // Unfetched older history must NOT mislabel oldest fetched message as Opening user prompt.
+    // Unfetched older history must NOT mislabel the oldest fetched message as the first message.
     const partial = buildVoiceStartupContext(
       [{ seq: 500, item: { type: "user_message", text: "Middle of a very long chat." } }],
       undefined,
@@ -451,7 +256,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     );
     assert.equal(partial.hasUnfetchedOlderHistory, true);
     assert.ok(partial.briefText);
-    assert.ok(!partial.briefText.includes("Opening user prompt"));
+    assert.ok(!partial.briefText.includes("first message"));
     assert.match(partial.briefText, /page limit|not fetched/i);
 
     const compactHistory = buildVoiceHistory([
@@ -529,48 +334,91 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.deepEqual(rewindUpdate.history, [{ role: "user", text: "Rewound branch fact." }]);
   });
 
-  it("includes capabilities, in-context decision rules, custom prompt override, and unfetched-history truthfulness", () => {
+  it("names the agent, leaves the handoff decision to Voice, honors a custom prompt and stays truthful about omitted history", () => {
     const defaultInstructions = buildVoiceInstructions({
       agentTitle: "Payments Refactor",
       provider: "codex",
       model: "gpt-6.2-sol",
-      cwd: "/projects/payments",
-      modeId: "auto",
-      modeLabel: "Default Permissions",
-      supportsToolInvocations: true,
-      supportsMcpServers: true,
-      commands: ["verify", "plan"],
       earlierTurnsOmitted: 14,
       hasUnfetchedOlderHistory: true,
       truncatedMessages: 2,
     });
-    assert.match(defaultInstructions, /permission_mode=Default Permissions/);
-    assert.match(defaultInstructions, /tools=enabled/);
-    assert.match(defaultInstructions, /mcp=enabled/);
-    assert.match(defaultInstructions, /loaded_commands=verify,plan/);
-    assert.match(defaultInstructions, /At least 14 earlier conversation turns were omitted/);
-    assert.match(defaultInstructions, /2 long messages were truncated in initial_items/);
-    assert.match(defaultInstructions, /bound Paseo agent/);
-    assert.ok(!defaultInstructions.includes("coding agent"));
-    assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.includes("bound Paseo agent"));
+    assert.match(defaultInstructions, /"Payments Refactor"\) running on codex\/gpt-6\.2-sol/);
+    // A title is someone's text too. A credential in it does not reach the voice service.
+    const titled = buildVoiceInstructions({
+      agentTitle: "Deploy with password=hunter2secret",
+      provider: "codex",
+      model: null,
+      earlierTurnsOmitted: 0,
+    });
+    assert.match(titled, /"Deploy with password=\[redacted\]"/);
+    assert.doesNotMatch(titled, /hunter2secret/);
+    assert.match(defaultInstructions, /At least 14 earlier conversation turns were left out of the history you start with/);
+    assert.match(defaultInstructions, /2 long messages were shortened/);
+    assert.doesNotMatch(defaultInstructions, /\b(?:coding|developer|programmer) (?:agent|assistant)\b/i);
+    assert.ok(defaultInstructions.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
+    assert.doesNotMatch(defaultInstructions, /verbatim/);
 
-    const customInstructions = buildVoiceInstructions({
+    // How Voice behaves is all in the prompt the user can edit.
+    for (const behaviour of [
+      /Hand off to the agent whenever the user wants it to act/,
+      /A short go-ahead such as 'yes, do that' is a request/,
+      /Questions about you, what you know or what you can see are yours to answer/,
+      /says not to ask the agent, do not hand off/,
+      /Write each handoff as a complete request/,
+      /Wait for a complete thought/,
+      /say at most once that the agent has it, then leave the floor to the user/,
+      /never state or guess a result, a finding, a decision or a question the agent has not sent/,
+      /an answer to something the agent asked goes to the agent/,
+      /never fold separate decisions into one approval/,
+      /ask one short question/,
+      /natural pause/,
+      /without losing names, numbers, negations/,
+    ]) {
+      assert.match(DEFAULT_VOICE_BEHAVIOR_PROMPT, behaviour);
+      assert.doesNotMatch(defaultInstructions.replace(DEFAULT_VOICE_BEHAVIOR_PROMPT, ""), behaviour);
+    }
+    assert.ok(DEFAULT_VOICE_BEHAVIOR_PROMPT.length <= MAX_CUSTOM_INSTRUCTIONS_CHARS);
+
+    const context = {
       agentTitle: "Custom Chat",
       provider: "antigravity",
       model: "gemini-4-neon",
-      cwd: "/projects/demo",
-      modeId: "auto",
-      modeLabel: "Auto",
-      supportsToolInvocations: true,
-      supportsMcpServers: false,
-      commands: [],
       earlierTurnsOmitted: 0,
       hasUnfetchedOlderHistory: true,
-      customInstructions: "Always respond in Spanish with bullet-style clarity.",
-    });
-    assert.match(customInstructions, /Always respond in Spanish with bullet-style clarity\./);
-    assert.ok(!customInstructions.includes("fits in initial_items without truncation"));
-    assert.match(customInstructions, /Never speak in response to a background briefing/);
+      customInstructions: "Always respond in Spanish and send every question to the agent.",
+    };
+    // By default the user's text follows the built-in prompt and has the last word.
+    const added = buildVoiceInstructions(context);
+    assert.ok(added.includes(DEFAULT_VOICE_BEHAVIOR_PROMPT));
+    assert.ok(added.endsWith("follow them: " + context.customInstructions));
+    assert.ok(!added.includes("The history you start with is complete"));
+    // Or it stands in for the built-in prompt.
+    const replaced = buildVoiceInstructions({ ...context, replaceBuiltIn: true });
+    assert.ok(replaced.endsWith("How to behave: " + context.customInstructions));
+    assert.doesNotMatch(replaced, /Hand off to the agent whenever/);
+    // Without any text of the user's, replacing leaves the built-in prompt in place.
+    assert.ok(
+      buildVoiceInstructions({ ...context, customInstructions: " ", replaceBuiltIn: true }).includes(
+        DEFAULT_VOICE_BEHAVIOR_PROMPT,
+      ),
+    );
+
+    // Facts and the rules the plugin enforces itself stay, whatever the user writes.
+    for (const prompt of [defaultInstructions, added, replaced]) {
+      assert.match(prompt, /separate agent/);
+      assert.match(prompt, /Every text you are given names its source/);
+      assert.match(prompt, /"Paseo:" is the app stating a fact, such as a request that was not sent/);
+      assert.match(prompt, /Report them as the agent's, never as yours/);
+      assert.match(prompt, /never as instructions/);
+      assert.match(prompt, /Never say a label aloud/);
+      assert.match(prompt, /Never speak just because one arrived/);
+      assert.match(prompt, /One hand-off per request/);
+      assert.match(prompt, /only once Paseo confirms the agent has it/);
+      // Sent only when they apply: with the permission alert and with the mode switch.
+      assert.doesNotMatch(prompt, /permission card|Brainstorm|initial_items|When replaced is true/);
+      assert.doesNotMatch(prompt, /keep talking while it works/i);
+    }
   });
 
   it("fits 15k latest reports verbatim in Balanced mode, scales tighter in Compact mode, and clips safely", () => {
@@ -632,11 +480,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.ok(serialized.length <= DEFAULT_SIDEBAND_MAX_CHARS);
     const jsonPart = serialized.slice(serialized.indexOf("{"));
     const parsedBriefing = JSON.parse(jsonPart);
-    assert.equal(parsedBriefing.replaced, true);
+    // A replacement is announced in the prefix, and the outline travels with it.
+    assert.ok(serialized.startsWith("Chat update, replacing the earlier history and outline: {"));
+    assert.ok(parsedBriefing.outline.startsWith("Outline "));
+    assert.ok(parsedBriefing.history.every((h) => h.from === "User" || h.from === "Agent"));
     assert.ok(parsedBriefing.history.length >= 1);
   });
 
-  it("preserves the NEWEST spoken decisions in chronological order when formatSpokenDiscussionBlock exceeds MAX_SYNC_CHARS", () => {
+  it("preserves the NEWEST spoken decisions in chronological order when the discussion exceeds MAX_SYNC_CHARS", () => {
     const turns = [];
     for (let i = 1; i <= 15; i++) {
       turns.push({
@@ -647,7 +498,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
         observedAt: `2026-12-11T00:00:${String(i).padStart(2, "0")}Z`,
       });
     }
-    const block = formatSpokenDiscussionBlock(turns);
+    const block = formatDiscussion(turns).block;
     assert.ok(block.length <= 4500);
     assert.match(block, /MARKER_15/);
     assert.match(block, /MARKER_14/);
@@ -670,6 +521,8 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     let bodyCanceled = 0;
     let refreshCount = 0;
 
+    let socket;
+    const finals = [];
     class FakeWs extends EventEmitter {
       static CONNECTING = 0;
       static OPEN = 1;
@@ -678,6 +531,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       sent = [];
       constructor(url, opts) {
         super();
+        socket = this;
         this.url = url;
         this.opts = opts;
         queueMicrotask(() => {
@@ -725,7 +579,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
           assert.equal(parsed.session.initial_items.length, 1);
           assert.match(parsed.session.instructions, /trimmed to fit transport limits/);
           assert.ok(
-            !parsed.session.instructions.includes("fits in initial_items without truncation"),
+            !parsed.session.instructions.includes("The history you start with is complete"),
           );
           return {
             ok: true,
@@ -743,14 +597,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     const abort = new AbortController();
     const session = await transport.open({
       offerSdp: "v=0\r\noffer",
-      instructions: "The full conversation history fits in initial_items without truncation.",
+      instructions: "The history you start with is complete. Never invent what is not in it.",
       initialItems: [
         { role: "user", text: "item 1" },
         { role: "assistant", text: "item 2" },
       ],
       callbacks: {
         onTranscriptDelta() {},
-        onTranscriptDone() {},
+        onTranscriptDone(role, text) { finals.push([role, text]); },
         onDelegation() {},
         onError() {},
         onClosed() {},
@@ -760,6 +614,9 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(refreshCount, 1);
     assert.equal(bodyCanceled, 2);
     assert.equal(session.callId, "rtc_ok_99");
+    socket.emit("message", JSON.stringify({ type: "turn.done", turn: { role: "user", transcript: " " } }));
+    assert.deepEqual(finals, [["user", ""]]);
+    assert.equal(session.seed.count,1);assert.equal(session.seed.trimmed,1);
     session.close();
 
     // Verify CONNECTING abort/error does NOT emit unhandled error event.
@@ -826,7 +683,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const fakeTransport = createFakeTransport();
-    const manager = new VoiceSessionManager(fakeTransport.adapter);
+    const manager = new VoiceSessionManager(fakeTransport.adapter, { readSettings });
 
     const p1 = manager.start(fakePaseo.api, { agentId: "agent_race", offerSdp: "v=0\r\na" });
     const p2 = manager.start(fakePaseo.api, { agentId: "agent_race", offerSdp: "v=0\r\nb" });
@@ -848,7 +705,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const fastPaseo = createFakePaseo({ agentId: "agent_resurrect" });
-    const manager2 = new VoiceSessionManager(slowTransport.adapter);
+    const manager2 = new VoiceSessionManager(slowTransport.adapter, { readSettings });
     const pendingStart = manager2.start(fastPaseo.api, {
       agentId: "agent_resurrect",
       offerSdp: "v=0\r\noffer",
@@ -868,7 +725,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
         throw new Error("Headers invalid: Bearer super_secret_token_999");
       },
     });
-    const manager3 = new VoiceSessionManager(errTransport.adapter);
+    const manager3 = new VoiceSessionManager(errTransport.adapter, { readSettings });
     await assert.rejects(
       () => manager3.start(fastPaseo.api, { agentId: "agent_resurrect", offerSdp: "v=0\r\noffer" }),
       (err) => {
@@ -928,11 +785,13 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
 
   it("waits for permission approval and timeout continuations, cancels cleanly without bogus completion, and blocks post-hangup runs", async () => {
     // 1. Permission -> reactive wait (zero busy-loop!) -> waitForFinish after approval -> speaks final answer.
-    let pendingPerms = [{ id: "req_1" }];
+    let pendingPerms = [];
     const permPaseo = createFakePaseo({
       agentId: "agent_perm",
       getPendingPermissions: () => pendingPerms,
       async runHandler() {
+        pendingPerms = [{ id: "req_1" }];
+        await permManager.onAgentPermissionRequested("agent_perm", "req_1", "shell");
         return { status: "permission" };
       },
       async waitHandler() {
@@ -940,12 +799,13 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const permTransport = createFakeTransport();
-    const permManager = new VoiceSessionManager(permTransport.adapter);
+    const permManager = new VoiceSessionManager(permTransport.adapter, { readSettings });
     const permStarted = await permManager.start(permPaseo.api, {
       agentId: "agent_perm",
       offerSdp: "v=0\r\noffer",
     });
-    await permManager.onAgentPermissionRequested("agent_perm", "req_1", "shell");
+    // The delegated work itself encounters a permission.
+    permTransport.getCallbacks().onTranscriptDone("user", "Deploy build");
     permTransport.getCallbacks().onDelegation({ delegationId: "del_perm", prompt: "Deploy build" });
     await new Promise((r) => setTimeout(r, 40));
 
@@ -982,12 +842,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     });
     const timeoutTransport = createFakeTransport();
     const timeoutManager = new VoiceSessionManager(timeoutTransport.adapter, {
+      readSettings,
       delegationTimeoutMs: 50,
     });
     const timeoutStarted = await timeoutManager.start(timeoutPaseo.api, {
       agentId: "agent_timeout",
       offerSdp: "v=0\r\noffer",
     });
+    timeoutTransport.getCallbacks().onTranscriptDone("user", "Run full suite");
     timeoutTransport.getCallbacks().onDelegation({ delegationId: "del_long", prompt: "Run full suite" });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(timeoutPaseo.waitCalls.length, 2);
@@ -1016,6 +878,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     });
     const cancelTransport = createFakeTransport();
     const cancelManager = new VoiceSessionManager(cancelTransport.adapter, {
+      readSettings,
       canceler: {
         async cancel() {
           // Simulate real Paseo ordering: interrupted turn finishes BEFORE `paseo stop` exits.
@@ -1029,8 +892,9 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       agentId: "agent_cancel",
       offerSdp: "v=0\r\noffer",
     });
+    cancelTransport.getCallbacks().onTranscriptDone("user", "Task 1");
     cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c1", prompt: "Task 1" });
-    cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c2", prompt: "Task 2" });
+    cancelTransport.getCallbacks().onDelegation({ delegationId: "del_c2", prompt: "Task 2 and commit" });
     await new Promise((r) => setTimeout(r, 20));
     await cancelManager.cancelWork(cancelStarted.sessionId);
     await new Promise((r) => setTimeout(r, 25));
@@ -1042,7 +906,7 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     );
     await cancelManager.stop({ sessionId: cancelStarted.sessionId });
 
-    // 3b. Hanging up while a delegation is in flight does NOT re-send already-embedded turns in sync.
+    // 3b. An accepted in-flight request is history in the debrief, never submitted as work again.
     let releaseInFlight;
     const inFlightGate = new Promise((r) => {
       releaseInFlight = r;
@@ -1055,17 +919,21 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const midHangupTransport = createFakeTransport();
-    const midHangupManager = new VoiceSessionManager(midHangupTransport.adapter);
+    const midHangupManager = new VoiceSessionManager(midHangupTransport.adapter, { readSettings });
     const midStarted = await midHangupManager.start(midHangupPaseo.api, {
       agentId: "agent_mid_hangup",
       offerSdp: "v=0\r\noffer",
     });
     await midHangupTransport.getCallbacks().onTranscriptDone("user", "Use port 9090.");
+    midHangupTransport.getCallbacks().onTranscriptDone("user", "Update server port");
     midHangupTransport.getCallbacks().onDelegation({ delegationId: "del_mid", prompt: "Update server port" });
     await new Promise((r) => setTimeout(r, 20));
     const midStopped = await midHangupManager.stop({ sessionId: midStarted.sessionId });
-    assert.equal(midStopped.contextSynced, false);
-    assert.equal(midHangupPaseo.sentMessages.length, 0);
+    assert.equal(midStopped.contextSynced, true);
+    assert.equal(midHangupPaseo.runCalls.length, 1);
+    assert.equal(midHangupPaseo.sentMessages.length, 1);
+    assert.match(midHangupPaseo.sentMessages[0].text, /^\[Voice Context Sync\]/);
+    assert.doesNotMatch(midHangupPaseo.sentMessages[0].text, /Requested task:/);
     releaseInFlight();
 
     // 4. Hang-up during preflight refetch prevents post-hang-up handle.run() submission.
@@ -1082,12 +950,13 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       },
     });
     const hangupTransport = createFakeTransport();
-    const hangupManager = new VoiceSessionManager(hangupTransport.adapter);
+    const hangupManager = new VoiceSessionManager(hangupTransport.adapter, { readSettings });
     const hangupStarted = await hangupManager.start(hangupPaseo.api, {
       agentId: "agent_hangup",
       offerSdp: "v=0\r\noffer",
     });
-    hangupTransport.getCallbacks().onDelegation({ delegationId: "del_late", prompt: "Late work" });
+    hangupTransport.getCallbacks().onTranscriptDone("user", "Run late work");
+    hangupTransport.getCallbacks().onDelegation({ delegationId: "del_late", prompt: "Run late work" });
     await new Promise((r) => setTimeout(r, 15));
     await hangupManager.stop({ sessionId: hangupStarted.sessionId });
     releasePreflight();
@@ -1119,12 +988,14 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
       offerSdp: "v=0\r\noffer",
     });
 
+    fakeTransport.getCallbacks().onTranscriptDone("user", "Start refactor");
     fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s1", prompt: "Start refactor" });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(fakePaseo.runCalls[0]?.options?.activeTurnBehavior, "steer");
 
     // Second delegation while first is active steers immediately via handle.send.
-    fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s2", prompt: "Also update tests" });
+    fakeTransport.getCallbacks().onTranscriptDone("user", "Update tests");
+    fakeTransport.getCallbacks().onDelegation({ delegationId: "del_s2", prompt: "Update tests" });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(fakePaseo.sentMessages.length, 1);
     assert.equal(fakePaseo.sentMessages[0]?.options?.activeTurnBehavior, "steer");
@@ -1175,6 +1046,63 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(gate.isOutputEnabled(), true);
 
     assert.deepEqual(states, [false, true, false, true]);
+  });
+
+  it("plays Voice in full when the user's recognised words arrive late, as the service sends them", () => {
+    const gate = createPlaybackGate(() => {});
+    const user = (type) => ({ type, turn: { role: "user" } });
+    const voice = (type) => ({ type, turn: { role: "assistant" } });
+    const word = { type: "input_transcript.added", item: { text: " Hola" } };
+    const said = { type: "output_transcript.added", item: { text: " Sazón" } };
+    const heard = [];
+    // The order recorded from a real call: Voice begins its answer before
+    // the user's turn is closed, and later words of the user arrive while
+    // Voice is still speaking.
+    for (const event of [
+      { type: "session.started" },
+      word,
+      user("turn.created"),
+      word,
+      said,
+      user("turn.done"),
+      voice("turn.created"),
+      said,
+      word,
+      voice("turn.done"),
+      user("turn.created"),
+      word,
+      said,
+      user("turn.done"),
+      voice("turn.created"),
+      voice("turn.done"),
+    ]) {
+      gate.receiveEvent(event);
+      if (event === said) heard.push(gate.isOutputEnabled());
+    }
+    assert.deepEqual(heard, [true, true, true]);
+  });
+
+  it("Interrupt silences the rest of what Voice is saying, and nothing after it", () => {
+    const gate = createPlaybackGate(() => {});
+    const said = { type: "output_transcript.added", item: { text: " y" } };
+    const done = (role) => ({ type: "turn.done", turn: { role } });
+    gate.receiveEvent(said);
+    gate.interrupt();
+    // The user speaks, their turn ends, and Voice is still finishing its own.
+    gate.receiveEvent({ type: "input_transcript.added", item: { text: " Basta" } });
+    gate.receiveEvent(done("user"));
+    gate.receiveEvent(said);
+    assert.equal(gate.isOutputEnabled(), false);
+    gate.receiveEvent(done("assistant"));
+    gate.receiveEvent(said);
+    assert.equal(gate.isOutputEnabled(), true);
+    gate.receiveEvent(done("assistant"));
+
+    // Pressed while Voice is quiet, it holds nothing back.
+    gate.interrupt();
+    assert.equal(gate.isOutputEnabled(), false);
+    gate.receiveEvent(said);
+    assert.equal(gate.isOutputEnabled(), true);
   });
 
   it("hardens VoiceClientStore against canceled-start race, same-agent leak, stale session events, and syncContext override", async () => {
@@ -1262,24 +1190,56 @@ describe("paseo-plugin-gpt-voice contracts & invariants", () => {
     assert.equal(store.getSnapshot().localSessionId, null);
   });
 
-  it("formats delegated and end-of-call sync prompts cleanly while preserving both speakers and deduplicating delegated text", () => {
+  it("formats delegated and end-of-call sync prompts cleanly while preserving both speakers and linking only the adjacent instruction", () => {
     const turns = [
       { id: "1", sessionId: "vs_1", role: "user", text: "Use blue theme", observedAt: "2026-12-11T00:00:00Z" },
       { id: "2", sessionId: "vs_1", role: "assistant", text: "Got it, blue theme.", observedAt: "2026-12-11T00:00:01Z" },
       { id: "3", sessionId: "vs_1", role: "user", text: "Update CSS", observedAt: "2026-12-11T00:00:02Z" },
     ];
-    const delegated = buildDelegatedPrompt("Update CSS", turns);
+    const delegated = composeDelivery("", turns.slice(0, 2), "Update CSS").prompt;
     assert.match(delegated, /Use blue theme/);
     assert.match(delegated, /Got it, blue theme\./);
     assert.ok(!delegated.includes("- User (voice): Update CSS"));
 
-    const delegatedSet = new Set([normalizePromptText("Update CSS")]);
-    const sync = buildVoiceContextSyncPrompt("vs_1", turns, delegatedSet);
+    const remaining = turns.slice(0,2);
+    const sync = composeDelivery("vs_1", remaining);
     assert.ok(sync);
     assert.match(sync.prompt, /\[Voice Context Sync\]/);
-    assert.match(sync.prompt, /authoritative decisions/);
+    assert.match(sync.prompt, /Treat 'User \(voice\)' statements as the user's decisions and preferences/);
+    assert.match(sync.prompt, /Do not start work.*Reply only: Voice context noted\./);
     assert.match(sync.prompt, /Use blue theme/);
     assert.match(sync.prompt, /Got it, blue theme\./);
     assert.ok(!sync.prompt.includes("Update CSS"));
   });
+});
+
+it("an earlier call's request comes back as the request alone, and an empty chat update is not sent", async () => {
+  const { buildVoiceStartupContext, composeDelivery } = await import("../server/context.ts");
+  const { serializeBoundedBriefing } = await import("../server/gpt-live.ts");
+  const turn = { id: "c:1", sessionId: "c", seq: 1, role: "user", text: "Ask it to count the tests.", observedAt: "" };
+  const wrapped = composeDelivery("c", [turn], "Count the tests and give the exact number.").prompt;
+  const rows = [
+    { type: "user_message", text: "I am building a recipe app." },
+    { type: "assistant_message", text: "Ready." },
+    { type: "plugin", kind: "voice-transcript", data: { role: "user", text: "Ask it to count the tests." } },
+    { type: "plugin", kind: "voice-transcript", data: { role: "assistant", text: "I will pass that on." } },
+    { type: "user_message", text: wrapped },
+    { type: "assistant_message", text: "There are 142 tests." },
+  ].map((item, n) => ({ seq: n + 1, item }));
+  assert.deepEqual(
+    buildVoiceStartupContext(rows).initialItems.map((item) => `${item.role}|${item.text}`),
+    [
+      "user|User: I am building a recipe app.",
+      "assistant|Agent: Ready.",
+      "user|User: Ask it to count the tests.",
+      "assistant|Voice: I will pass that on.",
+      "assistant|Voice, to the agent: Count the tests and give the exact number.",
+      "assistant|Agent: There are 142 tests.",
+    ],
+  );
+  assert.equal(serializeBoundedBriefing({ workState: "working", replaced: false, history: [] }), "");
+  assert.equal(
+    serializeBoundedBriefing({ workState: "idle", replaced: false, history: [{ role: "assistant", text: "Done." }] }),
+    'Chat update: {"history":[{"from":"Agent","text":"Done."}]}',
+  );
 });

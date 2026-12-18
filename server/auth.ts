@@ -1,4 +1,6 @@
-import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
+import { manifest } from "../shared/version";
+import { spawnProcess, terminateProcess, execCommand } from "@getpaseo/plugin/server";
+import { scrubVoiceText } from "./context";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +17,7 @@ export interface AuthProvider {
 }
 
 export interface VoiceCatalogResult {
+  source: "account" | "presets" | "cached";
   accountSelected: string | null;
   voices: Array<{ value: string; label: string }>;
 }
@@ -26,12 +29,15 @@ export function resolveCliBinary(name: string, envOverride?: string): string {
   return name;
 }
 
+// Error text comes from sign-in and network failures, so anything after
+// "Bearer" goes, however short. Conversation text uses scrubVoiceText alone,
+// which leaves ordinary words such as "risk-assessment" intact.
 export function sanitizeErrorText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  return text
+  return scrubVoiceText(text)
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
-    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted-jwt]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted-jwt]")
     .slice(0, 400);
 }
 
@@ -41,12 +47,10 @@ export function decodeJwtExpMs(token: string): number | null {
   try {
     const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padLen = (4 - (padded.length % 4)) % 4;
-    const payload = JSON.parse(
-      Buffer.from(padded + "=".repeat(padLen), "base64").toString("utf8"),
-    ) as { exp?: unknown };
-    return typeof payload.exp === "number" && Number.isFinite(payload.exp)
-      ? payload.exp * 1000
-      : null;
+    const payload = JSON.parse(Buffer.from(padded + "=".repeat(padLen), "base64").toString("utf8")) as {
+      exp?: unknown;
+    };
+    return typeof payload.exp === "number" && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
   } catch {
     return null;
   }
@@ -90,11 +94,11 @@ export interface CodexAppServerCallSpec {
 
 export async function runCodexAppServerCalls(
   calls: readonly CodexAppServerCallSpec[],
-  options?: { enableRealtime?: boolean; timeoutMs?: number; codexBin?: string },
+  options?: { timeoutMs?: number; codexBin?: string },
 ): Promise<Array<{ ok: true; value: unknown } | { ok: false; error: Error }>> {
   const timeoutMs = options?.timeoutMs ?? 15_000;
   const args = ["app-server", "--stdio"];
-  if (options?.enableRealtime) args.push("--enable", "realtime_conversation");
+
   const codexBin = options?.codexBin ?? resolveCliBinary("codex", process.env.PASEO_VOICE_CODEX_BIN);
 
   const child = spawnProcess(codexBin, args, {
@@ -193,7 +197,7 @@ export async function runCodexAppServerCalls(
 
   try {
     await request("initialize", {
-      clientInfo: { name: "paseo-plugin-gpt-voice", version: "0.1.0" },
+      clientInfo: { name: manifest.name, version: manifest.version },
       capabilities: { experimentalApi: true },
     });
     writeLine({ method: "initialized" });
@@ -221,10 +225,10 @@ export async function refreshViaCodexAppServer(
   timeoutMs = 15_000,
   options?: { codexBin?: string },
 ): Promise<void> {
-  const [res] = await runCodexAppServerCalls(
-    [{ method: "account/read", params: { refreshToken: true } }],
-    { timeoutMs, codexBin: options?.codexBin },
-  );
+  const [res] = await runCodexAppServerCalls([{ method: "account/read", params: { refreshToken: true } }], {
+    timeoutMs,
+    codexBin: options?.codexBin,
+  });
   if (!res || !res.ok) {
     throw res?.error ?? new Error("Codex token refresh failed.");
   }
@@ -232,6 +236,7 @@ export async function refreshViaCodexAppServer(
 
 export async function listAvailableVoices(options?: { codexBin?: string }): Promise<VoiceCatalogResult> {
   const fallback: VoiceCatalogResult = {
+    source: "presets",
     accountSelected: null,
     voices: VOICE_PRESET_OPTIONS.map((v) => ({ value: v.value, label: v.label })),
   };
@@ -241,7 +246,7 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
         { method: "account/voiceSettings/read", params: undefined },
         { method: "thread/realtime/listVoices", params: {} },
       ],
-      { enableRealtime: true, timeoutMs: 8_000, codexBin: options?.codexBin },
+      { timeoutMs: 8_000, codexBin: options?.codexBin },
     );
 
     const settingsRes = settingsOutcome?.ok
@@ -250,9 +255,7 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
           voices?: Array<{ voice?: string; name?: string }>;
         } | null)
       : null;
-    const listRes = listOutcome?.ok
-      ? (listOutcome.value as { voices?: { v3?: string[] } } | null)
-      : null;
+    const listRes = listOutcome?.ok ? (listOutcome.value as { voices?: { v3?: string[] } } | null) : null;
 
     const nameMap = new Map<string, string>();
     for (const v of settingsRes?.voices ?? []) {
@@ -271,9 +274,7 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
     const voices: Array<{ value: string; label: string }> = [
       {
         value: "account-default",
-        label: selectedLabel
-          ? `Account default (${selectedLabel})`
-          : "Account default (ChatGPT setting)",
+        label: selectedLabel ? `Account default (${selectedLabel})` : "Account default (ChatGPT setting)",
       },
     ];
     const seen = new Set<string>(["account-default"]);
@@ -281,11 +282,10 @@ export async function listAvailableVoices(options?: { codexBin?: string }): Prom
       const normalized = id.trim().toLowerCase();
       if (!normalized || seen.has(normalized)) continue;
       seen.add(normalized);
-      const display =
-        nameMap.get(normalized) ?? normalized.charAt(0).toUpperCase() + normalized.slice(1);
+      const display = nameMap.get(normalized) ?? normalized.charAt(0).toUpperCase() + normalized.slice(1);
       voices.push({ value: normalized, label: display });
     }
-    return { accountSelected: selectedLabel, voices };
+    return { source: "account", accountSelected: selectedLabel, voices };
   } catch {
     return fallback;
   }
@@ -300,6 +300,7 @@ export function createCodexAuthProvider(options?: {
   const refresh = options?.refresh ?? refreshViaCodexAppServer;
   const now = options?.now ?? Date.now;
 
+  let refreshing: Promise<void> | undefined;
   return {
     async getCredentials(req) {
       let creds = await readCodexAuthFile(authPath);
@@ -307,13 +308,64 @@ export function createCodexAuthProvider(options?: {
         req?.forceRefresh === true ||
         (creds.expiresAtMs !== null && creds.expiresAtMs - now() < REFRESH_MARGIN_MS);
       if (needsRefresh) {
-        await refresh();
+        refreshing ??= refresh().finally(() => {
+          refreshing = undefined;
+        });
+        const account = creds.accountId;
+        await refreshing;
         creds = await readCodexAuthFile(authPath);
+        if (creds.accountId !== account) throw new Error("Codex account changed. Start again.");
       }
       if (creds.expiresAtMs !== null && creds.expiresAtMs <= now()) {
         throw new Error("Codex ChatGPT sign-in has expired. Run `codex login` on the daemon host.");
       }
       return creds;
     },
+  };
+}
+
+export async function checkSetup() {
+  async function has(name: string, override?: string) {
+    try {
+      await execCommand(resolveCliBinary(name, override), ["--version"], { timeout: 3000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const [codex, paseo, auth] = await Promise.all([
+    has("codex", process.env.PASEO_VOICE_CODEX_BIN),
+    has("paseo", process.env.PASEO_VOICE_CLI_BIN),
+    readCodexAuthFile(resolveCodexAuthPath()).catch(() => null),
+  ]);
+  const login: "missing" | "expired" | "present" = !auth
+    ? "missing"
+    : auth.expiresAtMs !== null && auth.expiresAtMs <= Date.now()
+      ? "expired"
+      : "present";
+  return { codex, paseo, login };
+}
+
+export function voiceCatalog(
+  account = async () => (await readCodexAuthFile(resolveCodexAuthPath()).catch(() => null))?.accountId,
+  list: () => Promise<VoiceCatalogResult> = listAvailableVoices,
+) {
+  let cache: { account: string; until: number; value: Promise<VoiceCatalogResult> } | undefined;
+  return async (): Promise<VoiceCatalogResult> => {
+    const accountId = await account();
+    if (!accountId) {
+      cache = undefined;
+      return {
+        source: "presets",
+        accountSelected: null,
+        voices: VOICE_PRESET_OPTIONS.map((v) => ({ ...v })),
+      };
+    }
+    if (cache && cache.account === accountId && cache.until > Date.now()) {
+      const result = await cache.value;
+      return { ...result, source: result.source === "account" ? "cached" : result.source };
+    }
+    cache = { account: accountId, until: Date.now() + 60000, value: list() };
+    return cache.value;
   };
 }

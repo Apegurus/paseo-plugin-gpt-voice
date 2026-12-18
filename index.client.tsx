@@ -1,56 +1,37 @@
 import { settingsRpc } from "@getpaseo/plugin";
+import { GptVoiceSettingsSchema } from "./shared/settings";
+import { CALL_KIND, RECORD_KIND, callSchema, partSchema } from "./shared/delivery";
+import { CallCard, RecordFallback } from "./client/review";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { Platform } from "react-native";
+
 import {
   VOICE_CONTEXT_SYNC_KIND,
-  VOICE_CONTEXT_SYNC_PREFIX,
   VOICE_TRANSCRIPT_KIND,
   voiceContextSyncDataSchema,
   voiceEventsSubscription,
-  voiceStartRpc,
   voiceStopRpc,
+  voiceStartRpc,
   voiceTranscriptEntrySchema,
 } from "./shared/contracts";
-import { DEFAULT_GPT_VOICE_SETTINGS, gptVoiceSettings } from "./shared/settings";
+
 import { GptVoiceSettingsScreen } from "./client/settings-screen";
 import { voiceClientStore } from "./client/voice-store";
 import {
   VoiceComposerPill,
+  VoiceScreen,
   VoiceContextSyncTimelineItem,
   VoiceSidebarFooterItem,
   VoiceSidebarPanel,
   VoiceTranscriptTimelineItem,
 } from "./client/voice-ui";
 
-const voiceSettingsRpc = settingsRpc(gptVoiceSettings.id);
-
 function readExplorerTabIds(layout: ReturnType<PluginClientContext["workspaceLayout"]>): string[] {
   const explorerPane = layout.get().panes.find((p) => p.kind === "explorer");
   return explorerPane ? [...explorerPane.tabIds] : [];
 }
 
-async function resolveAutoOpenExplorer(
-  rpc: <I, O>(contract: { name: string }, input: I) => Promise<O>,
-): Promise<boolean> {
-  if (Platform.OS !== "web") return false;
-  try {
-    const res = (await (
-      rpc as (
-        contract: typeof voiceSettingsRpc.read,
-        input: Record<string, never>,
-      ) => Promise<{ status: string; values?: { autoOpenExplorer?: boolean } }>
-    )(voiceSettingsRpc.read, {})) as {
-      status?: string;
-      values?: { autoOpenExplorer?: boolean };
-    };
-    if (res?.status === "ready" && typeof res.values?.autoOpenExplorer === "boolean") {
-      return res.values.autoOpenExplorer;
-    }
-  } catch {}
-  return DEFAULT_GPT_VOICE_SETTINGS.autoOpenExplorer;
-}
-
 export default function contribute(client: PluginClientContext) {
+  voiceClientStore.attach(client);
   voiceClientStore.setExplorerBridge({
     open(workspaceId, intent) {
       const layout = client.workspaceLayout(workspaceId);
@@ -75,7 +56,7 @@ export default function contribute(client: PluginClientContext) {
 
   const eventSub = client.subscribe(voiceEventsSubscription, {}, (event) => {
     if (event.type === "snapshot") {
-      voiceClientStore.setRemoteSession(event.activeSession);
+      if (!voiceClientStore.credentials()) voiceClientStore.setRemoteSession(event.activeSession);
     } else if (event.type === "transcript_delta") {
       voiceClientStore.applyLiveCaption(event.sessionId, event.role, event.fullText);
     } else if (event.type === "error") {
@@ -85,6 +66,7 @@ export default function contribute(client: PluginClientContext) {
     }
   });
 
+  void eventSub.ready.catch(() => voiceClientStore.setRemoteError("Paseo unavailable. Reopen GPT Voice."));
   const stopSettings = client.addSettingsScreen({
     id: "gpt-voice",
     title: "GPT Voice",
@@ -127,83 +109,146 @@ export default function contribute(client: PluginClientContext) {
     Component: VoiceContextSyncTimelineItem,
   });
 
-  // Hide the raw [Voice Context Sync] user message; the server appends a single authoritative
-  // VOICE_CONTEXT_SYNC_KIND timeline card carrying the real turn count and timestamp.
-  const stopSyncUserTransformer = client.addTimelineTransformer({
-    id: "voice-context-sync-collapse",
+  const notes = client.addTimelineTransformer({
+    id: "voice-synced-notes",
     query: { itemType: "user_message" },
     transform({ item }) {
-      if (!item.text.trimStart().startsWith(VOICE_CONTEXT_SYNC_PREFIX)) return undefined;
-      return { items: [] };
+      if (
+        [item.clientMessageId, item.messageId].some((id) => id?.startsWith("voice-sync-")) &&
+        item.text.startsWith("[Voice Context Sync] session=vs_")
+      )
+        return { items: [] };
     },
   });
-
-  const stopSyncAckTransformer = client.addTimelineTransformer({
-    id: "voice-context-sync-ack-hide",
+  // The notes message is hidden, so its fixed acknowledgement is hidden too.
+  const acks = client.addTimelineTransformer({
+    id: "voice-synced-notes-ack",
     query: { itemType: "assistant_message" },
     transform({ item }) {
-      if (!/^voice context noted\.?$/i.test(item.text.trim())) return undefined;
-      return { items: [] };
+      if (/^voice context noted\.?$/i.test(item.text.trim())) return { items: [] };
     },
   });
-
+  const screen = client.addScreen({
+    id: "voice-home",
+    title: "GPT Voice",
+    Component: VoiceScreen,
+  });
+  const call = client.addTimelineRenderer({
+    kind: CALL_KIND,
+    version: 1,
+    schema: callSchema,
+    Component: CallCard,
+  });
+  const record = client.addTimelineRenderer({
+    kind: RECORD_KIND,
+    version: 1,
+    schema: partSchema,
+    Component: RecordFallback,
+  });
+  let viewRequest = 0;
+  const open = (agentId?: string, workspaceId?: string, view?: "work" | "options") =>
+    client.openScreen({
+      screenId: "voice-home",
+      params: {
+        ...(agentId ? { agentId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(view ? { [view]: "1", requestId: String(++viewRequest) } : {}),
+      },
+    });
+  const stop = () => voiceClientStore.stopActive((input) => client.rpc(voiceStopRpc, input));
   const stopSlash = client.addSlashCommand({
     name: "voice",
-    description: "Start or stop live GPT Voice for this conversation",
-    argumentHint: "[stop]",
     context: "agent",
-    async onSubmit({ agent, workspace, args, rpc }) {
+    description: "Start voice, open call options or stop voice",
+    argumentHint: "[stop]",
+    async onSubmit({ agent, workspace, args }) {
       if (args.trim().toLowerCase() === "stop") {
-        await voiceClientStore.stopActive((input) => rpc(voiceStopRpc, input));
+        if (voiceClientStore.credentials()?.agentId === agent.id) await stop();
         return;
       }
-      const autoOpenExplorer = await resolveAutoOpenExplorer(
-        rpc as unknown as <I, O>(contract: { name: string }, input: I) => Promise<O>,
-      );
-      await voiceClientStore.startForAgent(
+      open(
         agent.id,
-        (input) => rpc(voiceStartRpc, input),
-        (input) => rpc(voiceStopRpc, input),
-        { autoOpenExplorer, workspaceId: workspace.id },
+        workspace.id,
+        voiceClientStore.credentials()?.agentId === agent.id ? "options" : undefined,
       );
     },
   });
-
-  const stopCommand = client.addCommandCenterItem({
-    id: "toggle-gpt-voice",
-    title: "Toggle GPT Voice",
-    icon: "Mic",
-    context: "agent",
-    async onSelect({ agent, workspace, rpc }) {
-      const snap = voiceClientStore.getSnapshot();
-      if (snap.remoteSession?.agentId === agent.id) {
-        await voiceClientStore.stopActive((input) => rpc(voiceStopRpc, input));
-      } else {
-        const autoOpenExplorer = await resolveAutoOpenExplorer(
-          rpc as unknown as <I, O>(contract: { name: string }, input: I) => Promise<O>,
-        );
-        await voiceClientStore.startForAgent(
-          agent.id,
-          (input) => rpc(voiceStartRpc, input),
-          (input) => rpc(voiceStopRpc, input),
-          { autoOpenExplorer, workspaceId: workspace.id },
-        );
-      }
-    },
-  });
-
+  const actions = [
+    client.addAction({
+      id: "toggle-voice",
+      context: "agent",
+      title: "Start or end voice",
+      run: async ({ agent, workspace }) => {
+        if (voiceClientStore.credentials()?.agentId === agent.id) await stop();
+        else {
+          const policy = await client.rpc(settingsRpc("gpt-voice").read, {}).catch(() => null);
+          const parsed = policy?.status === "ready" ? GptVoiceSettingsSchema.safeParse(policy.values) : null;
+          if (
+            !parsed?.success ||
+            policy?.status !== "ready" ||
+            !voiceClientStore.canStartDirect(agent.id, policy.revision)
+          ) {
+            open(agent.id, workspace.id);
+            return;
+          }
+          await voiceClientStore.startForAgent(
+            agent.id,
+            (input) => client.rpc(voiceStartRpc, input),
+            (input) => client.rpc(voiceStopRpc, input),
+            { workspaceId: workspace.id, autoOpenExplorer: parsed.data.autoOpenExplorer },
+          );
+        }
+      },
+    }),
+    client.addAction({
+      id: "mute-voice",
+      context: "global",
+      title: "Mute or unmute voice",
+      run: () => voiceClientStore.toggleMute(),
+    }),
+    client.addAction({
+      id: "interrupt-voice",
+      context: "global",
+      title: "Interrupt speech",
+      run: () => voiceClientStore.interruptSpeech(),
+    }),
+    client.addAction({
+      id: "show-work",
+      context: "global",
+      title: "Show active work",
+      run: () => {
+        const active = voiceClientStore.getSnapshot().remoteSession;
+        open(active?.agentId, active?.workspaceId ?? undefined, "work");
+      },
+    }),
+  ];
+  for (const [action, key] of [
+    ["toggle-voice", "V"],
+    ["mute-voice", "M"],
+    ["interrupt-voice", "I"],
+    ["show-work", "W"],
+  ]) {
+    actions.push(client.addKeybinding({ action, combo: "Mod+Alt+Shift+" + key }));
+    actions.push(client.addCommandCenterItem({ id: action, action }));
+  }
   return () => {
     eventSub.release();
-    stopSettings();
-    stopPanel();
-    stopFooter();
-    stopPill();
-    stopTranscriptRenderer();
-    stopSyncRenderer();
-    stopSyncUserTransformer();
-    stopSyncAckTransformer();
-    stopSlash();
-    stopCommand();
+    for (const fn of [
+      stopSettings,
+      stopPanel,
+      stopFooter,
+      stopPill,
+      stopTranscriptRenderer,
+      stopSyncRenderer,
+      call,
+      record,
+      notes,
+      acks,
+      screen,
+      stopSlash,
+      ...actions,
+    ])
+      fn();
     voiceClientStore.dispose();
   };
 }
