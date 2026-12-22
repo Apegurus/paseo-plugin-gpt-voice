@@ -462,7 +462,9 @@ test("interrupt preserves a waiting answer while hang-up discards it without rep
     );
     x.say("Check my reservation");
     await x.ask("Check my reservation");
-    t.mock.timers.tick(1500);
+    // The hand-off holds the floor for Voice's acknowledgement: two seconds
+    // for the user's words to be recognised, then the pause.
+    t.mock.timers.tick(3500);
     if (hangup) await x.manager.stop(x.ref);
     else await x.control({ interrupt: true });
     // Interrupt takes the floor like a spoken word. The pause starts again.
@@ -584,7 +586,7 @@ test("a final answer fulfills its review watch before the first quiet media samp
   assert.deepEqual(x.spoken(), []);
 });
 
-test("Voice's own unfinished caption neither delays an answer nor reaches the notes", async (t) => {
+test("Voice's own unfinished caption holds an answer only for a pause after its last word, and never reaches the notes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const x = await open(t, { runHandler: () => ({ status: "idle", reply: "The earlier train." }) }, paused);
   x.cb.onTranscriptDelta("assistant", "Orphaned caption");
@@ -592,10 +594,11 @@ test("Voice's own unfinished caption neither delays an answer nor reaches the no
   x.words("Compare");
   x.say("Compare trains");
   await x.ask("Compare trains");
-  // Voice keeps captioning. Only the user's words hold the answer back.
+  // Voice keeps captioning and the turn never ends. Its last word counts as
+  // heard two seconds late, and the pause follows.
   t.mock.timers.tick(1000);
   x.cb.onTranscriptDelta("assistant", " still going");
-  t.mock.timers.tick(900);
+  t.mock.timers.tick(3900);
   assert.deepEqual(x.replies(), []);
   t.mock.timers.tick(200);
   assert.deepEqual(x.replies(), ["Agent: The earlier train."]);

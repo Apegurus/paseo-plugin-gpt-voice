@@ -2,6 +2,12 @@
 
 ## Unreleased · Phases 1–3
 
+### Voice's own speech counts in the pause · 22 December 2026
+
+- Anything Voice is asked to say (an agent answer, a refusal, a permission alert, a review notice, a spoken update) now waits while Voice itself is talking, and while it hands a request to the agent and acknowledges it. Until now only your words counted, so a result that arrived while Voice was speaking was handed over at once. Voice then ran on from its own question into the next answer, or packed several answers into one long turn, and you had to talk over it to answer.
+- After Voice stops, the pause starts two seconds late, because your first words take about that long to reach the plugin. You get as long to start answering Voice as you have between your own words: 4 seconds in all with the default setting.
+- The plugin log's `floor` line now also gives the time since Voice last spoke (`voice`).
+
 ### Conversation flow restored · 14 December 2026
 
 This entry supersedes the notes below wherever they describe phrase matching, pairing, spoken pause and resume, or a debrief limited to a clean hang-up.

@@ -10,15 +10,22 @@ export function deliverReply(transport: VoiceTransportSession, id: string, reply
   transport.sendDelegationContext(id, "speakable", reply.text);
 }
 
-// One rule for everything Voice is asked to say. The service reports the
-// user's speech only as recognised words, about two seconds after they are
-// spoken, so the quiet is counted from the latest of two moments: the last
-// word heard and the arrival of what is waiting.
+// The service reports the user's words about this long after they are said.
+const HEARD_LATE_MS = 2000;
+
+// One rule for everything Voice is asked to say: it waits for a pause in which
+// nobody has spoken. The quiet is counted from the latest of three moments:
+// the user's last recognised word, Voice's last word and the arrival of what
+// is waiting. The user's words reach the plugin about two seconds late, and
+// Voice's own words arrive as it says them, so Voice's count as if heard that
+// much later too. Once Voice stops, the user then has the same pause to start
+// talking as they have between their own words.
 export class Speech {
   // The browser cannot play audio. Nothing is handed over meanwhile.
   muted = false;
   private timer?: ReturnType<typeof setTimeout>;
   private heardAt = 0;
+  private voicedAt = -Infinity;
   private since?: number;
   private urgent: readonly string[] = [];
   private lastProgress?: number;
@@ -28,17 +35,29 @@ export class Speech {
   readonly replies = new Map<string, SpokenReply>();
 
   private readonly quietMs: number;
+  private readonly lateMs: number;
   constructor(quietMs = 0) {
     this.quietMs = quietMs;
+    // Without a pause there is no time to keep free for the user.
+    this.lateMs = quietMs ? HEARD_LATE_MS : 0;
   }
 
   // The user said a word, or took the floor with Interrupt.
   heard() {
     this.heardAt = Date.now();
   }
+  // Voice said a word, ended its turn or handed a request over. A hand-off
+  // starts Voice's turn: its acknowledgement follows.
+  voiced() {
+    this.voicedAt = Date.now();
+  }
   // Milliseconds since the user last took the floor, with a word or with Interrupt.
   get quiet() {
     return this.heardAt ? Date.now() - this.heardAt : undefined;
+  }
+  // Milliseconds since Voice last held the floor.
+  get voiceQuiet() {
+    return this.voicedAt > -Infinity ? Date.now() - this.voicedAt : undefined;
   }
   // Calls `say` once it has been quiet long enough. `urgent` names the
   // answers, alerts and review notices waiting. Each new one starts the count
@@ -54,7 +73,7 @@ export class Speech {
     }
     if (this.since === undefined || urgent.some((id) => !this.urgent.includes(id))) this.since = Date.now();
     this.urgent = urgent;
-    const left = Math.max(this.since, this.heardAt) + this.quietMs - Date.now();
+    const left = Math.max(this.since, this.heardAt, this.voicedAt + this.lateMs) + this.quietMs - Date.now();
     if (left > 0) {
       this.timer = setTimeout(() => this.wait(true, urgent, say), left);
       return;
