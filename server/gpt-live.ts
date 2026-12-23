@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import { DEFAULT_VOICE_BEHAVIOR_PROMPT, MAX_CUSTOM_INSTRUCTIONS_CHARS } from "../shared/settings";
 import { sanitizeErrorText, type AuthProvider } from "./auth";
+import { webSocketProxyAgent } from "./proxy";
 import { source, trace } from "./trace";
 import {
   DEFAULT_SIDEBAND_MAX_CHARS,
@@ -372,9 +373,12 @@ export function createDirectGptLiveTransport(
         throw new Error("OpenAI voice backend returned an invalid SDP answer.");
       }
 
-      const socket = new WsCtor(`${SIDEBAND_BASE}${callId}`, {
+      const sidebandUrl = `${SIDEBAND_BASE}${callId}`;
+      const proxyAgent = webSocketProxyAgent(sidebandUrl);
+      const socket = new WsCtor(sidebandUrl, {
         headers: attempt.headers,
         handshakeTimeout: 10_000,
+        ...(proxyAgent ? { agent: proxyAgent } : {}),
       });
 
       let closed = false;
