@@ -5,7 +5,7 @@
 ### Interrupt no longer shows a false warning
 
 - Pressing **Interrupt** while Voice spoke showed “Voice service unavailable.” until Voice finished that turn, 24 seconds in a test call, although the call was working. The plugin sent the voice service a stop message that it does not accept, and showed the refusal as an outage. The message is gone. **Interrupt** still silences the rest of what Voice is saying at once.
-- The voice service accepts no message that stops Voice, so Voice finishes that turn unheard. An answer or alert that is waiting is handed over after it and plays in full.
+- The voice service accepts no message that stops Voice, so Voice finishes that turn unheard. An answer or alert that is waiting still follows the usual pause, so it normally plays after that turn.
 - The README and the release specification no longer say that Voice receives a status block while the agent works. v0.1.0 had already removed it.
 
 ### Voice's own speech counts in the pause
