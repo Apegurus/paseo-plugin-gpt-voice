@@ -215,9 +215,11 @@ test("Chromium runs the client and server entries with synthetic audio and fake 
   await page.getByRole("progressbar", { name: "Output" }).waitFor();
   await click("Transcript");
   assert.equal(await page.evaluate(() => window.pc.mic.enabled), false);
+  assert.equal(await page.evaluate(() => window.speaker.enabled), true);
   await page.evaluate(() => window.action("interrupt-voice"));
-  assert.equal(await page.evaluate(() => window.packet.type), "response.cancel");
   assert.equal(await page.evaluate(() => window.speaker.enabled), false);
+  // The service answers a message it does not know with an error.
+  assert.equal(await page.evaluate(() => window.packet), undefined);
   await page.evaluate(() => window.pc.state("disconnected"));
   const connection = page.getByText(/^Reconnecting · /);
   await connection.waitFor();
@@ -536,7 +538,8 @@ test("live call keeps a two-column transcript and three controls in both panel s
   await healthy();
   await screen("voice-compact");
   await click("Interrupt speech");
-  assert.equal(await page.evaluate(() => window.packet.type), "response.cancel");
+  assert.equal(await page.evaluate(() => window.speaker.enabled), false);
+  assert.equal(await page.evaluate(() => window.packet), undefined);
   assert.equal((await b.rpc("voice.status", {})).activeSession.agentId, "agent_test_1");
   await page.evaluate(() => (window.peak = 0));
   await click("Mute");

@@ -544,13 +544,11 @@ export async function createWebVoicePeer(options: {
         status();
       },
       isMuted: () => muted,
+      // The service has no message that stops Voice, and answers one it does not
+      // know with an error. Voice finishes that turn unheard.
       interruptSpeech() {
         gate.interrupt();
         thinking = false;
-        if (channel.readyState === "open")
-          try {
-            channel.send(JSON.stringify({ type: "response.cancel" }));
-          } catch {}
       },
     };
   } catch (e) {
