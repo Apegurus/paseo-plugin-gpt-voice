@@ -1,6 +1,6 @@
 {
   "name": "paseo-plugin-gpt-voice",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Continuous, interruptible GPT-Live voice mode bound directly to the selected Paseo conversation using your ChatGPT Pro Codex sign-in.",
   "license": "MIT",
   "type": "module",

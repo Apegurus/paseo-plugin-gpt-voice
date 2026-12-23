@@ -1,12 +1,20 @@
-# Candidate notes
+# Changelog
 
-## Unreleased · Phases 1–3
+## v0.1.1 · 23 December 2026
 
-### Voice's own speech counts in the pause · 22 December 2026
+### Interrupt no longer shows a false warning
+
+- Pressing **Interrupt** while Voice spoke showed “Voice service unavailable.” until Voice finished that turn, 24 seconds in a test call, although the call was working. The plugin sent the voice service a stop message that it does not accept, and showed the refusal as an outage. The message is gone. **Interrupt** still silences the rest of what Voice is saying at once.
+- The voice service accepts no message that stops Voice, so Voice finishes that turn unheard. An answer or alert that is waiting is handed over after it and plays in full.
+- The README and the release specification no longer say that Voice receives a status block while the agent works. v0.1.0 had already removed it.
+
+### Voice's own speech counts in the pause
 
 - Anything Voice is asked to say (an agent answer, a refusal, a permission alert, a review notice, a spoken update) now waits while Voice itself is talking, and while it hands a request to the agent and acknowledges it. Until now only your words counted, so the pause could run out while Voice was still speaking and the result was handed over in the middle of its turn. Voice then ran on from its own question into the next answer, or packed several answers into one long turn, and you had to talk over it to answer.
 - After Voice stops, the pause starts two seconds late, because your first words take about that long to reach the plugin. You get as long to start answering Voice as you have between your own words: 4 seconds in all with the default setting.
 - The plugin log's `floor` line now also gives the time since Voice last spoke (`voice`).
+
+## v0.1.0 · 18 December 2026
 
 ### Conversation flow restored · 14 December 2026
 
@@ -81,9 +89,15 @@ The automated scenarios run on Linux with Node 24, plugin SDK 0.20.3, a represen
 
 Start with a disposable conversation and synthetic phrases. Ask the agent a question, answer a follow-up in your language and ask for a recap. Check for one accepted message per handoff, the actual answers and one notes-only debrief. Try Brainstorm, a pinned decision, a native permission and a disconnect while muted. Compare the receipt with the conversation and queue. Check a long call for omitted turns. Test **Cancel work** only on a dedicated test turn. Confirm that a separate accepted job survives hang-up.
 
-### Rollback
+## Rollback
 
 End the call, check pending submissions in Paseo and record the installed revision before updating. Choose the recovery target that matches the change you want to undo. Verify that the Git source can still supply that commit before proceeding.
+
+**Undo v0.1.1.** v0.1.0 uses the same settings and call records.
+
+```sh
+paseo plugin update gpt-voice --ref 2a142535a9c8aed48bc57872670a4f3cd4095e75
+```
 
 **Undo conversational routing.** The previous hands-free build uses the same stored settings. It lacks spoken handoff pauses. Select Brainstorm for sensitive discussion.
 
