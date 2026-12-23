@@ -489,6 +489,7 @@ export class VoiceSessionManager {
     const first = !s.captions.has(role);
     s.captions.add(role);
     if (role === "user") s.speech.heard();
+    else s.speech.voiced();
     // Speech that starts in Brainstorm stays private, even if the mode
     // changes before the sentence ends or before its transcript begins.
     if (s.mode !== "ordinary" || (first && Date.now() < s.privateUntil)) s.privateCaptions.add(role);
@@ -515,6 +516,8 @@ export class VoiceSessionManager {
     }
     s.lastError = null;
     if (role === "user") s.userPrivate = s.mode !== "ordinary" || privateCaption;
+    // The end of Voice's turn, cut short or not, is its last moment on the floor.
+    else s.speech.voiced();
     if (text.trim()) {
       const seq = s.journal.turns.size + 1;
       const turn = {
@@ -575,6 +578,8 @@ export class VoiceSessionManager {
   private delegate(s: ActiveSession, d: VoiceDelegationEvent) {
     if (this.session !== s || s.status !== "live" || s.seen.has(d.delegationId)) return;
     s.seen.add(d.delegationId);
+    // Voice is taking its turn. Nothing waiting is handed over on top of it.
+    s.speech.voiced();
     trace("handoff", { id: d.delegationId.slice(-6), result: "arrived", chars: d.prompt.length });
     const rev = s.modeRevision;
     const refusal = this.refusal(s, d.prompt);
@@ -1625,7 +1630,7 @@ export class VoiceSessionManager {
     ];
     speech.wait(urgent.length > 0 || speech.noticed, urgent, () => {
       if (!this.live(s) || !s.transport) return;
-      trace("floor", { quiet: speech.quiet });
+      trace("floor", { quiet: speech.quiet, voice: speech.voiceQuiet });
       if (sendAlert() || sendReply()) {
         // An alert or a final answer supersedes stale progress.
         speech.clearProgress();

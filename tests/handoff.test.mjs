@@ -277,9 +277,11 @@ test("an alert that arrives while an answer waits still gets its own full pause"
   const x = await open(t, { runHandler: () => ({ status: "idle", reply }) }, paused);
   x.say("Check the fare.");
   await x.ask("Check the fare to Lisbon.");
-  t.mock.timers.tick(1500);
+  // The hand-off holds the floor for four seconds: two for the user's words
+  // to be recognised, then the pause.
+  t.mock.timers.tick(3500);
   await x.manager.onAgentPermissionRequested(agentId, "p", "shell");
-  // The answer's two seconds are up. The alert has waited half a second.
+  // The answer's four seconds are up. The alert has waited half a second.
   t.mock.timers.tick(600);
   assert.deepEqual(x.spoken(), []);
   t.mock.timers.tick(1500);
@@ -885,6 +887,88 @@ test("the pause before an answer follows the setting", async (t) => {
     assert.deepEqual(x.replies(), ["Agent: " + reply], String(answerDelay));
     t.mock.timers.reset();
   }
+});
+
+test("an answer that arrives while Voice is talking waits until Voice stops, then for the pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "The 9:30 train has two seats left.";
+  let finish;
+  const x = await open(t, { runHandler: () => new Promise((resolve) => (finish = resolve)) }, paused);
+  x.say("Check the morning trains to Porto.");
+  await x.ask("Check seats on the morning trains to Porto.");
+  t.mock.timers.tick(10000);
+  // Voice is relaying something else when the answer arrives.
+  const said = ["The hotel ", "has a room ", "with a view. ", "Should I book it?"];
+  for (const [i, words] of said.entries()) {
+    x.cb.onTranscriptDelta("assistant", words);
+    if (i === 1) {
+      finish({ status: "idle", reply });
+      await settle();
+    }
+    t.mock.timers.tick(1500);
+    assert.deepEqual(x.replies(), [], words);
+  }
+  x.voice(said.join(""));
+  // The user may already be answering. Their first word reaches the plugin
+  // about two seconds late, so the pause starts two seconds after Voice stops.
+  t.mock.timers.tick(3900);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
+});
+
+test("after Voice asks a question, a waiting answer gives way to the user's reply", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "Both trains take bikes.";
+  let finish;
+  const x = await open(t, { runHandler: () => new Promise((resolve) => (finish = resolve)) }, paused);
+  x.say("Check the morning trains to Porto.");
+  await x.ask("Check seats on the morning trains to Porto.");
+  t.mock.timers.tick(10000);
+  finish({ status: "idle", reply });
+  await settle();
+  x.voice("Do you want the window seat or the aisle?");
+  // The user answers a second after Voice stops. Their first word is
+  // recognised two seconds after that.
+  t.mock.timers.tick(3000);
+  assert.deepEqual(x.replies(), []);
+  x.words("The window, please");
+  t.mock.timers.tick(1900);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
+});
+
+test("a new request holds a waiting answer back until Voice has acknowledged it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const reply = "The museum opens at ten on Saturday.";
+  let finish;
+  let runs = 0;
+  const x = await open(
+    t,
+    { runHandler: () => (runs++ ? new Promise(() => {}) : new Promise((resolve) => (finish = resolve))) },
+    paused,
+  );
+  x.say("When does the museum open?");
+  await x.ask("Check the museum's opening hours on Saturday.");
+  t.mock.timers.tick(10000);
+  // The answer arrives while the user is making a new request.
+  x.words("Yes, the earlier one.");
+  finish({ status: "idle", reply });
+  await settle();
+  t.mock.timers.tick(800);
+  x.say("Yes, the earlier one. Also check the return train.");
+  await x.ask("Book the earlier train and check the return times.");
+  // Two seconds after the user's last word, Voice is starting its acknowledgement.
+  t.mock.timers.tick(1300);
+  assert.deepEqual(x.replies(), []);
+  x.cb.onTranscriptDelta("assistant", "The earlier one, ");
+  t.mock.timers.tick(1500);
+  x.voice("The earlier one, and I'll ask about the return.");
+  t.mock.timers.tick(3900);
+  assert.deepEqual(x.replies(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(x.replies(), ["Agent: " + reply]);
 });
 
 test("a request on its way across a round trip through Brainstorm is held", async (t) => {

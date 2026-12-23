@@ -219,7 +219,7 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               <SettingsSelect
                 label="Pause before an answer"
                 disabled={settings.saving}
-                hint="How long Voice waits after your last recognised word, and after an agent answer or alert arrives, before saying it. Choose longer if you pause to think mid-sentence."
+                hint="How long Voice waits after your last recognised word, after an agent answer or alert arrives, and two seconds more after it stops talking itself, before saying it. Choose longer if you pause to think mid-sentence."
                 value={String(draft.answerDelay ?? 2)}
                 options={[2, 3, 4].map((n) => ({ label: n + " seconds", value: String(n) }))}
                 onValueChange={(value) => {

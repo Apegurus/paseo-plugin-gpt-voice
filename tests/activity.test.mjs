@@ -372,7 +372,8 @@ for (const timing of ["before cancel", "during cancel", "after cancel", "after c
     const spoken = () => x.transport.delegationContexts.filter((c) => c.channel === "speakable");
     assert.deepEqual(spoken(), []);
     assert.equal(x.state().lastAgentReply, answer);
-    t.mock.timers.tick(2100);
+    // The hand-off holds the floor for Voice's acknowledgement, then the pause.
+    t.mock.timers.tick(4100);
     await settle();
     assert.deepEqual(spoken(), [{ id: "d1", channel: "speakable", text: "Agent: " + answer }]);
     // Late or repeated hooks must not replace the answer or speak a second time.
