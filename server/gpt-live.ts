@@ -38,6 +38,7 @@ export interface VoiceTransportSession {
   sendBriefing(update: VoiceBriefingUpdate): void;
   sendDelegationContext(delegationId: string, channel: "commentary" | "speakable", text: string): void;
   sendSessionContext(channel: "commentary" | "speakable", text: string): void;
+  forgetUserSpeech?(): void;
   close(): void;
 }
 

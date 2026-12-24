@@ -17,7 +17,7 @@ export interface AuthProvider {
 }
 
 export interface VoiceCatalogResult {
-  source: "account" | "presets" | "cached";
+  source: "account" | "presets" | "cached" | "live-api";
   accountSelected: string | null;
   voices: Array<{ value: string; label: string }>;
 }

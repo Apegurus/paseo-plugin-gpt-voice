@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Public GPT-Live API transport
+
+- Added an optional second transport for the public GPT-Live API. Set `PASEO_VOICE_API_KEY` (with `PASEO_VOICE_API_BASE_URL` defaulting to `https://api.openai.com`) or only `PASEO_VOICE_API_BASE_URL` for a compatible intermediary that adds the key, and `PASEO_VOICE_API_MODEL` (default `gpt-live-1.2`) on the daemon. When neither is set, the existing Codex sign-in route is unchanged.
+- In API mode the voice list comes from the documented GPT-Live voices and **Check setup** does not require the Codex CLI or a ChatGPT sign-in. The API key never appears in errors or logs.
+
 ## v0.1.1 · 23 December 2026
 
 ### Interrupt no longer shows a false warning

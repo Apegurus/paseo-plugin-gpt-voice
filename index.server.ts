@@ -14,13 +14,26 @@ import { anchorRpc, historyRpc, reviewRpc } from "./shared/delivery";
 import { gptVoiceSettings } from "./shared/settings";
 import { createCodexAuthProvider, voiceCatalog, checkSetup } from "./server/auth";
 import { createDirectGptLiveTransport, type VoiceTransportAdapter } from "./server/gpt-live";
+import {
+  checkLiveApiSetup,
+  createLiveApiTransport,
+  liveApiVoiceCatalog,
+  resolveLiveApiConfig,
+  type LiveApiConfig,
+} from "./server/live-api";
 import { approval } from "./server/activity";
 import { VoiceSessionManager } from "./server/session-manager";
 
 export default function contribute(server: PluginServerContext) {
+  const liveApi = resolveLiveApiConfig();
+  if (liveApi) return registerVoice(server, createLiveApiTransport(liveApi), { liveApi });
   return registerVoice(server, createDirectGptLiveTransport(createCodexAuthProvider()));
 }
-export function registerVoice(server: PluginServerContext, transport: VoiceTransportAdapter) {
+export function registerVoice(
+  server: PluginServerContext,
+  transport: VoiceTransportAdapter,
+  options?: { liveApi?: LiveApiConfig },
+) {
   const settingsStore = server.registerSettings(gptVoiceSettings);
   const manager = new VoiceSessionManager(transport, {
     async readSettings() {
@@ -46,8 +59,8 @@ export function registerVoice(server: PluginServerContext, transport: VoiceTrans
   server.handle(voiceStopRpc, (input) => manager.stop(input));
   server.handle(voiceCancelWorkRpc, (input) => manager.cancelWork(input.sessionId, input, input.workId));
   server.handle(voiceStatusRpc, (input) => manager.getStatus(input.agentId, input.owner));
-  server.handle(voiceListVoicesRpc, voiceCatalog());
-  server.handle(setupRpc, checkSetup);
+  server.handle(voiceListVoicesRpc, options?.liveApi ? async () => liveApiVoiceCatalog() : voiceCatalog());
+  server.handle(setupRpc, options?.liveApi ? () => checkLiveApiSetup(options.liveApi!) : checkSetup);
 
   server.handle(voiceEventsSubscription, (input, { push, signal }) => {
     if (signal.aborted) return;

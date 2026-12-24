@@ -206,11 +206,13 @@ export function GptVoiceSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                 label="Speaking voice"
                 disabled={settings.saving}
                 hint={
-                  voicesQuery.data?.source === "account"
-                    ? "From your account."
-                    : voicesQuery.data?.source === "cached"
-                      ? "Saved account voices."
-                      : "Using presets until account voices are available."
+                  voicesQuery.data?.source === "live-api"
+                    ? "From the GPT-Live API."
+                    : voicesQuery.data?.source === "account"
+                      ? "From your account."
+                      : voicesQuery.data?.source === "cached"
+                        ? "Saved account voices."
+                        : "Using presets until account voices are available."
                 }
                 value={draft.voice}
                 options={voiceOptions}
