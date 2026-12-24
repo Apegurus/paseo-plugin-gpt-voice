@@ -130,7 +130,7 @@ export const voiceListVoicesRpc = defineRpc({
   name: "voice.list-voices",
   input: z.object({}),
   output: z.object({
-    source: z.enum(["account", "presets", "cached"]),
+    source: z.enum(["account", "presets", "cached", "live-api"]),
     accountSelected: z.string().nullable(),
     voices: z.array(z.object({ value: z.string(), label: z.string() })),
   }),
@@ -203,5 +203,7 @@ export const setupRpc = defineRpc({
     codex: z.boolean(),
     paseo: z.boolean(),
     login: z.enum(["missing", "expired", "present"]),
+    transport: z.enum(["codex", "live-api"]).optional(),
+    apiConfigured: z.boolean().optional(),
   }),
 });

@@ -537,6 +537,7 @@ export class VoiceSessionManager {
         s.userSeq = seq;
         s.userAt = Date.now();
       }
+      if (role === "user" && turn.private) s.transport?.forgetUserSpeech?.();
       void s.journal.append(turn).then(() => {
         if (s.journal.failed) this.update(s);
       });
@@ -1359,6 +1360,7 @@ export class VoiceSessionManager {
       s.mode = input.mode;
       s.modeRevision++;
       s.speech.clearProgress();
+      s.transport?.forgetUserSpeech?.();
       s.transport?.sendSessionContext("commentary", this.modeNote(s));
     }
     if (input.concise !== undefined) s.concise = input.concise;

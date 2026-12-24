@@ -269,18 +269,25 @@ export function Setup({ theme }: { theme: Theme }) {
     ];
     if (remote.status === "fulfilled") {
       const host = remote.value;
-      rows.push(
-        ["Codex", host.codex ? "Codex CLI found." : "Add Codex to the daemon PATH."],
-        ["Paseo", host.paseo ? "Paseo CLI found." : "Add Paseo CLI to the daemon PATH."],
-        [
-          "Login",
-          host.login === "present"
-            ? "Sign-in found. Voice access untested."
-            : host.login === "expired"
-              ? "Expired login. Reauthenticate with Codex."
-              : "Sign in to ChatGPT through Codex on this host.",
-        ],
-      );
+      if (host.transport === "live-api") {
+        rows.push(
+          ["Voice API", "Public GPT-Live API configured on the daemon. No Codex sign-in needed."],
+          ["Paseo", host.paseo ? "Paseo CLI found." : "Add Paseo CLI to the daemon PATH."],
+        );
+      } else {
+        rows.push(
+          ["Codex", host.codex ? "Codex CLI found." : "Add Codex to the daemon PATH."],
+          ["Paseo", host.paseo ? "Paseo CLI found." : "Add Paseo CLI to the daemon PATH."],
+          [
+            "Login",
+            host.login === "present"
+              ? "Sign-in found. Voice access untested."
+              : host.login === "expired"
+                ? "Expired login. Reauthenticate with Codex."
+                : "Sign in to ChatGPT through Codex on this host.",
+          ],
+        );
+      }
     } else {
       rows.push(["Host", "Setup check unavailable. Confirm the daemon is connected."]);
     }

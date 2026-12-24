@@ -12,6 +12,10 @@ These screenshots use the browser test host and synthetic examples. Paseo suppli
 
 Use Paseo desktop or secure web (HTTPS or localhost) with plugins enabled. The manifest requires Paseo 0.20.3 or later. The daemon needs `codex` and `paseo` on its command path, a valid ChatGPT sign-in in Codex and access to the private voice service. Check **Settings → Plugins → GPT Voice → Check setup**. A local login check cannot establish upstream access.
 
+### Public GPT-Live API (optional)
+
+By default the daemon uses the Codex sign-in route above. To use the public GPT-Live API instead, set environment variables for the daemon and restart it: `PASEO_VOICE_API_KEY` for a project API key, `PASEO_VOICE_API_BASE_URL` for the API root (default `https://api.openai.com` when a key is set, without a trailing `/v1`), and `PASEO_VOICE_API_MODEL` (default `gpt-live-1.2`). With only a base URL, the plugin sends no `Authorization` header, because a compatible intermediary adds the key. In this mode **Check setup** and the voice list do not use Codex or a ChatGPT sign-in. When neither variable is set, nothing changes and the Codex route is used. The key is kept on the daemon and never appears in plugin errors or logs.
+
 OpenAI receives live audio, negotiation data, voice instructions (including the selected conversation's title and its agent's provider and model) and bounded conversation context. The selected Paseo conversation stores finalized transcripts, delivery receipts, pins and recovery text. Anyone with access to that conversation can read them. When a call ends, including one that drops, the notes of what was said go to the conversation's agent by default, Brainstorm included. To keep Brainstorm out of them, open **Sharing and history** and turn off **Include Brainstorm in the notes**. For manual sync, turn off **Sync discussion notes on hang-up**. Save changes before starting. Read [Security and privacy](SECURITY.md) before trusting a plugin on a shared daemon.
 
 ## Choose how voice works
