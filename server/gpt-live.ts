@@ -1,7 +1,7 @@
+import https from "node:https";
 import WebSocket from "ws";
 import { DEFAULT_VOICE_BEHAVIOR_PROMPT, MAX_CUSTOM_INSTRUCTIONS_CHARS } from "../shared/settings";
 import { sanitizeErrorText, type AuthProvider } from "./auth";
-import { webSocketProxyAgent } from "./proxy";
 import { source, trace } from "./trace";
 import {
   DEFAULT_SIDEBAND_MAX_CHARS,
@@ -374,11 +374,17 @@ export function createDirectGptLiveTransport(
       }
 
       const sidebandUrl = `${SIDEBAND_BASE}${callId}`;
-      const proxyAgent = webSocketProxyAgent(sidebandUrl);
+      // `ws` uses Node's https agent rather than undici's dispatcher. Native
+      // `proxyEnv` (Node 24.5+) applies HTTP(S)_PROXY / NO_PROXY during CONNECT
+      // (including timeouts on unresponsive proxies) and older Node versions
+      // ignore it and connect directly.
+      const proxyAgent = new https.Agent({
+        proxyEnv: process.env,
+      } as https.AgentOptions & { proxyEnv: NodeJS.ProcessEnv });
       const socket = new WsCtor(sidebandUrl, {
         headers: attempt.headers,
         handshakeTimeout: 10_000,
-        ...(proxyAgent ? { agent: proxyAgent } : {}),
+        agent: proxyAgent,
       });
 
       let closed = false;

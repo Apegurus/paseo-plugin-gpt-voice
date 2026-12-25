@@ -33,7 +33,6 @@
     "test:production": "node tests/production.mjs"
   },
   "dependencies": {
-    "https-proxy-agent": "^7.0.6",
     "ws": "^8.20.0"
   },
   "devDependencies": {
